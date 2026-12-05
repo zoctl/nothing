@@ -67,6 +67,7 @@ func TestInCgroup(t *testing.T) {
 		"12:memory:/k8s.io/nothing-web-1-main\n":                        true,
 		"0::/system.slice/cri-containerd-nothing-web-1-main.scope\n":    true,
 		"0::/kubepods.slice/k8s.io:cri-containerd:nothing-web-1-main\n": true,
+
 		"0::/user.slice\n": false,
 		"":                 false,
 	} {

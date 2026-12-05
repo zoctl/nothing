@@ -632,9 +632,11 @@ func TestServers(t *testing.T) {
 	}
 	c.startServerWith("s5:4650", []string{"s2:4650", "s3:4650", "s4:4650"}, 2*time.Second)
 	c.servers["s5:4650"].Join(ctx, []string{"http://s3:4650", "http://s4:4650"})
+	// s2 can be gone by the next look: the leader drops it as soon as
+	// s5 makes four.
 	for _, id := range []string{"s3:4650", "s4:4650", "s5:4650"} {
 		c.eventually(id+" has s5", 10*time.Second, func() error {
-			if got := c.servers[id].Raft().Peers(); len(got) != 4 {
+			if got := c.servers[id].Raft().Peers(); !slices.Contains(got, "s5:4650") {
 				return fmt.Errorf("%v", got)
 			}
 			return nil
