@@ -435,6 +435,11 @@ the answer's `X-Nothing-Index` is the next N.
 | `internal/e2e` | whole clusters in one process over an in-memory network |
 | `deploy/` | the zgap package |
 
+## Security
+
+Report a hole privately, as `SECURITY.md` says. It also lists what the
+cluster token can do, which is everything.
+
 ## License
 
 Apache License 2.0 (`LICENSE`), Copyright 2026 Zoxobit LLC. `NOTICE` lists
