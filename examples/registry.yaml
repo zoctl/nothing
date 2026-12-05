@@ -1,0 +1,16 @@
+# A container registry from an image, on a node labelled ssd=true with a
+# volume named registry in its agent config. Runs on containerd on Linux
+# and on Apple's container on macOS, whichever the node has.
+kind: Service
+name: registry
+spec:
+  placement:
+    nodes: {ssd: "true"}
+  ports: ["http:5000"]
+  run:
+    image: docker.io/library/registry:2
+  env:
+    REGISTRY_STORAGE_DELETE_ENABLED: "true"
+  volumes:
+    - {volume: registry, path: /var/lib/registry}
+  ready: {tcp: true}

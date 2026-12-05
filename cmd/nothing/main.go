@@ -1,0 +1,671 @@
+// Command nothing is a cluster scheduler in one binary: run it as
+// `nothing agent` on every node, and use the rest of its commands to
+// apply YAML and look at the cluster.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/zoctl/nothing/internal/agent"
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/server"
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+var version = "dev"
+
+const usage = `nothing: one binary that runs services and jobs across a cluster.
+
+  nothing agent [-config FILE]           run this node's agent (/etc/nothing/agent.yaml)
+  nothing apply [-dry] -f FILE|DIR|-...  create or change what the YAML describes
+  nothing check -f FILE|DIR|-...         check YAML without a cluster
+  nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
+                                         every kind when there's no KIND
+  nothing delete KIND NAME | -f FILE...  delete objects
+  nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
+  nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
+                                         one instance's log, or every live instance's
+                                         whose name matches (all with none), each line
+                                         after its name; -n the last lines, -f follows
+  nothing top [-d 2s] [-n N] [-s cpu|mem|name|node|restarts] [-a] [-node NODE]
+                                         every node's CPU, memory and load, and its
+                                         instances' use, refreshed like htop (q quits)
+  nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
+                                         that change with the cluster, Enter goes in,
+                                         d describes, l logs, ctrl-d deletes, ? for keys
+  nothing run SCHEDULE                   run a schedule's job now
+  nothing secret reveal NAME             a secret's values
+  nothing secret set NAME KEY < FILE     one value from stdin, the others kept; the
+                                         secret is made when there's none
+  nothing node drain|cordon|uncordon NODE
+  nothing raft                           Raft status of the server answering
+  nothing raft add|remove HOST:PORT      add a server to Raft or take one out
+  nothing token                          print a new random cluster token
+  nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets
+  nothing cert ca|request|sign|check     a CA and the nodes' certificates, for tls in the agent config
+  nothing version
+
+Kinds: services, jobs, schedules, routes, secrets, configs, pools,
+nodes, instances (singular and short forms work: svc, inst).
+
+The commands find the cluster on their own on any machine with an agent:
+the servers, CA and token in its config (/etc/nothing/agent.yaml, or
+NOTHING_CONFIG), the token only when this user can read it. NOTHING_ADDR
+(comma-separated URLs), NOTHING_TOKEN and NOTHING_CACERT override them.
+`
+
+func main() {
+	// The agent's containerd runs name this binary as their runc (node.Runc).
+	if filepath.Base(os.Args[0]) == "runc" {
+		err := node.Runc(os.Args[1:])
+		fmt.Fprintln(os.Stderr, "nothing runc:", err)
+		os.Exit(1)
+	}
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := dispatch(ctx, os.Stdout, os.Args[1], os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "nothing:", err)
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized && os.Getenv("NOTHING_TOKEN") == "" {
+			fmt.Fprintln(os.Stderr, "nothing: set NOTHING_TOKEN, or run where the agent's token file is readable")
+		}
+		os.Exit(1)
+	}
+}
+
+// files is a repeatable -f.
+type files []string
+
+func (f *files) String() string     { return strings.Join(*f, ",") }
+func (f *files) Set(v string) error { *f = append(*f, v); return nil }
+
+func parse(fs *flag.FlagSet, args []string) []string {
+	// Flags may come after the arguments too.
+	var rest []string
+	for {
+		fs.Parse(args)
+		if fs.NArg() == 0 {
+			return rest
+		}
+		rest = append(rest, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) error {
+	switch cmd {
+	case "agent":
+		fs := flag.NewFlagSet("agent", flag.ExitOnError)
+		path := fs.String("config", "/etc/nothing/agent.yaml", "agent config file")
+		parse(fs, args)
+		cfg, err := agent.Load(*path)
+		if err != nil {
+			return err
+		}
+		return agent.Run(ctx, cfg, version)
+	case "apply":
+		fs := flag.NewFlagSet("apply", flag.ExitOnError)
+		var fl files
+		fs.Var(&fl, "f", "YAML file, directory or - (repeatable)")
+		dry := fs.Bool("dry", false, "only say what would change")
+		rest := parse(fs, args)
+		fl = append(fl, rest...)
+		return apply(ctx, out, cli(), fl, *dry)
+	case "check":
+		fs := flag.NewFlagSet("check", flag.ExitOnError)
+		var fl files
+		fs.Var(&fl, "f", "YAML file, directory or - (repeatable)")
+		fl = append(fl, parse(fs, args)...)
+		if len(fl) == 0 {
+			return errors.New("usage: nothing check -f FILE...")
+		}
+		objs, err := spec.ReadFiles(fl)
+		if err != nil {
+			return err
+		}
+		for _, o := range objs {
+			fmt.Fprintf(out, "%s ok\n", o.Ref())
+		}
+		return nil
+	case "get":
+		return get(ctx, out, cli(), args)
+	case "ui":
+		return runUI(ctx, out, cli(), args)
+	case "top":
+		c := cli()
+		c.HTTP.Timeout = 10 * time.Second
+		return top(ctx, out, c, args)
+	case "delete":
+		fs := flag.NewFlagSet("delete", flag.ExitOnError)
+		var fl files
+		fs.Var(&fl, "f", "delete what these files describe")
+		rest := parse(fs, args)
+		c := cli()
+		if len(fl) > 0 {
+			objs, err := spec.ReadFiles(fl)
+			if err != nil {
+				return err
+			}
+			for _, o := range objs {
+				if err := del(ctx, out, c, o.Kind, o.Name); err != nil && !api.IsNotFound(err) {
+					return err
+				}
+			}
+			return nil
+		}
+		if len(rest) != 2 {
+			return errors.New("usage: nothing delete KIND NAME | -f FILE")
+		}
+		return del(ctx, out, c, rest[0], rest[1])
+	case "rollback":
+		fs := flag.NewFlagSet("rollback", flag.ExitOnError)
+		to := fs.Uint64("to", 0, "generation (the one before when 0)")
+		rest := parse(fs, args)
+		if len(rest) != 2 {
+			return errors.New("usage: nothing rollback KIND NAME [-to GEN]")
+		}
+		var r server.ApplyResult
+		path := "/v1/objects/" + url.PathEscape(rest[0]) + "/" + url.PathEscape(rest[1]) + "/rollback?generation=" + strconv.FormatUint(*to, 10)
+		if err := cli().Do(ctx, http.MethodPost, path, nil, &r); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s rolled back, now generation %d\n", r.Ref, r.Generation)
+		return nil
+	case "logs":
+		return logs(ctx, out, os.Stderr, cli(), args)
+	case "run":
+		if len(args) != 1 {
+			return errors.New("usage: nothing run SCHEDULE")
+		}
+		var r map[string]string
+		if err := cli().Do(ctx, http.MethodPost, "/v1/schedules/"+url.PathEscape(args[0])+"/run", nil, &r); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Job/%s created\n", r["job"])
+		return nil
+	case "secret":
+		if len(args) == 3 && args[0] == "set" {
+			v, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return err
+			}
+			return secretSet(ctx, out, cli(), args[1], args[2], string(v))
+		}
+		if len(args) != 2 || args[0] != "reveal" {
+			return errors.New("usage: nothing secret reveal NAME | secret set NAME KEY < FILE")
+		}
+		var o spec.Object
+		if err := cli().Do(ctx, http.MethodGet, "/v1/objects/Secret/"+url.PathEscape(args[1])+"?reveal=1", nil, &o); err != nil {
+			return err
+		}
+		var s spec.SecretSpec
+		json.Unmarshal(o.Spec, &s)
+		return printYAML(out, s.Data)
+	case "node":
+		if len(args) != 2 {
+			return errors.New("usage: nothing node drain|cordon|uncordon NODE")
+		}
+		var ns spec.NodeSpec
+		switch args[0] {
+		case "drain":
+			ns = spec.NodeSpec{Unschedulable: true, Drain: true}
+		case "cordon":
+			ns = spec.NodeSpec{Unschedulable: true}
+		case "uncordon":
+		default:
+			return errors.New("usage: nothing node drain|cordon|uncordon NODE")
+		}
+		if err := cli().Do(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(args[1])+"/spec", ns, nil); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
+		return nil
+	case "raft":
+		var st any
+		switch {
+		case len(args) == 0:
+			if err := cli().Do(ctx, http.MethodGet, "/v1/status", nil, &st); err != nil {
+				return err
+			}
+		case len(args) == 2 && (args[0] == "add" || args[0] == "remove"):
+			path := map[string]string{"add": "/v1/raft/join", "remove": "/v1/raft/remove"}[args[0]]
+			if err := cli().Do(ctx, http.MethodPost, path, map[string]string{"id": args[1]}, &st); err != nil {
+				return err
+			}
+		default:
+			return errors.New("usage: nothing raft [add|remove HOST:PORT]")
+		}
+		return printJSON(out, st)
+	case "token":
+		if len(args) > 0 && args[0] == "-scrape" {
+			tok := cli().Token
+			if tok == "" {
+				return errors.New("token -scrape: needs NOTHING_TOKEN or a readable agent token")
+			}
+			fmt.Fprintln(out, server.ScrapeToken(tok))
+			return nil
+		}
+		var b [32]byte
+		rand.Read(b[:])
+		fmt.Fprintln(out, hex.EncodeToString(b[:]))
+		return nil
+	case "cert":
+		if len(args) > 0 && args[0] == "issue" {
+			return certIssue(ctx, cli(), args[1:])
+		}
+		return cert(os.Stdin, out, args)
+	case "version", "-v", "--version":
+		fmt.Fprintln(out, "nothing", version)
+		return nil
+	case "help", "-h", "--help":
+		fmt.Fprint(out, usage)
+		return nil
+	}
+	return fmt.Errorf("unknown command %q; try nothing help", cmd)
+}
+
+func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dry bool) error {
+	if len(paths) == 0 {
+		return errors.New("usage: nothing apply [-dry] -f FILE|DIR|-")
+	}
+	objs, err := spec.ReadFiles(paths)
+	if err != nil {
+		return err
+	}
+	if len(objs) == 0 {
+		return errors.New("no objects in those files")
+	}
+	path := "/v1/apply"
+	if dry {
+		path += "?dry=1"
+	}
+	var rs []server.ApplyResult
+	if err := c.Do(ctx, http.MethodPost, path, objs, &rs); err != nil {
+		return err
+	}
+	for _, r := range rs {
+		suffix := ""
+		if dry && r.Action != "unchanged" {
+			suffix = " (dry run)"
+		}
+		fmt.Fprintf(out, "%s %s%s\n", r.Ref, r.Action, suffix)
+	}
+	return nil
+}
+
+// secretSet puts one key in a Secret and keeps the rest: the value comes
+// from stdin, so it's on no command line, and only the key is printed.
+func secretSet(ctx context.Context, out io.Writer, c *api.Client, name, key, value string) error {
+	if key == "" {
+		return errors.New("secret set: an empty key")
+	}
+	if value == "" {
+		return fmt.Errorf("secret set: %s's value on stdin is empty", key)
+	}
+	for try := 1; ; try++ {
+		o := spec.Object{Meta: spec.Meta{Kind: spec.KindSecret, Name: name}}
+		var s spec.SecretSpec
+		var cur spec.Object
+		switch err := c.Do(ctx, http.MethodGet, "/v1/objects/Secret/"+url.PathEscape(name)+"?reveal=1", nil, &cur); {
+		case err == nil:
+			o.Labels, o.Owner, o.Set = cur.Labels, cur.Owner, cur.Set
+			if err := json.Unmarshal(cur.Spec, &s); err != nil {
+				return fmt.Errorf("secret %s: %w", name, err)
+			}
+		case !api.IsNotFound(err):
+			return err
+		}
+		if s.Data == nil {
+			s.Data = spec.StringMap{}
+		}
+		if s.Data[key] == value {
+			fmt.Fprintf(out, "Secret/%s %s unchanged\n", name, key)
+			return nil
+		}
+		s.Data[key] = value
+		b, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		o.Spec = b
+		// Only over the secret as it was read: somebody setting another
+		// key meanwhile keeps theirs, and this goes again on top of it.
+		err = c.Do(ctx, http.MethodPost, "/v1/apply?generation="+strconv.FormatUint(cur.Generation, 10), []*spec.Object{&o}, nil)
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Status == http.StatusConflict && try < 5 {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Secret/%s %s set\n", name, key)
+		return nil
+	}
+}
+
+func del(ctx context.Context, out io.Writer, c *api.Client, kind, name string) error {
+	if err := c.Do(ctx, http.MethodDelete, "/v1/objects/"+url.PathEscape(kind)+"/"+url.PathEscape(name), nil, nil); err != nil {
+		return err
+	}
+	k, _ := spec.KnownKind(kind)
+	fmt.Fprintf(out, "%s/%s deleted\n", k, name)
+	return nil
+}
+
+func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
+	fs := flag.NewFlagSet("get", flag.ExitOnError)
+	sel := fs.String("l", "", "label selector, a=b,c=d")
+	format := fs.String("o", "", "yaml or json; a table when empty")
+	watch := fs.Bool("w", false, "print again on every change")
+	rest := parse(fs, args)
+	if len(rest) == 0 {
+		if *watch {
+			return errors.New("get -w needs a KIND")
+		}
+		return getAll(ctx, out, c, *sel, *format)
+	}
+	if len(rest) > 2 {
+		return errors.New("usage: nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]")
+	}
+	kind, ok := spec.KnownKind(rest[0])
+	if !ok {
+		return fmt.Errorf("no kind %q", rest[0])
+	}
+	var index uint64
+	for {
+		var objs []*spec.Object
+		var err error
+		if len(rest) == 2 {
+			var o spec.Object
+			index, err = c.Get(ctx, fmt.Sprintf("/v1/objects/%s/%s?index=%d&wait=5m", kind, url.PathEscape(rest[1]), index), &o)
+			objs = []*spec.Object{&o}
+		} else {
+			index, err = c.Get(ctx, fmt.Sprintf("/v1/objects/%s?selector=%s&index=%d&wait=5m", kind, url.QueryEscape(*sel), index), &objs)
+		}
+		if err != nil {
+			return err
+		}
+		switch *format {
+		case "json":
+			if len(rest) == 2 {
+				err = printJSON(out, objs[0])
+			} else {
+				err = printJSON(out, objs)
+			}
+		case "yaml":
+			err = printObjectsYAML(out, objs)
+		case "":
+			err = table(out, kind, "NAME", objs)
+		default:
+			return fmt.Errorf("-o %s: yaml or json", *format)
+		}
+		if err != nil || !*watch {
+			return err
+		}
+		fmt.Fprintln(out)
+	}
+}
+
+// getAll prints every kind that has objects, a table each, the kind
+// heading its name column; yaml and json put them all in one list.
+func getAll(ctx context.Context, out io.Writer, c *api.Client, sel, format string) error {
+	if format != "" && format != "yaml" && format != "json" {
+		return fmt.Errorf("-o %s: yaml or json", format)
+	}
+	var all []*spec.Object
+	first := true
+	for _, kind := range spec.Kinds {
+		var objs []*spec.Object
+		if _, err := c.Get(ctx, fmt.Sprintf("/v1/objects/%s?selector=%s", kind, url.QueryEscape(sel)), &objs); err != nil {
+			return err
+		}
+		if len(objs) == 0 {
+			continue
+		}
+		if format != "" {
+			all = append(all, objs...)
+			continue
+		}
+		if !first {
+			fmt.Fprintln(out)
+		}
+		first = false
+		if err := table(out, kind, strings.ToUpper(kind), objs); err != nil {
+			return err
+		}
+	}
+	switch format {
+	case "json":
+		if all == nil {
+			all = []*spec.Object{}
+		}
+		return printJSON(out, all)
+	case "yaml":
+		return printObjectsYAML(out, all)
+	}
+	return nil
+}
+
+func printJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func printYAML(out io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	var raw any
+	json.Unmarshal(b, &raw)
+	enc := yaml.NewEncoder(out)
+	enc.SetIndent(2)
+	if err := enc.Encode(raw); err != nil {
+		return err
+	}
+	return enc.Close()
+}
+
+func printObjectsYAML(out io.Writer, objs []*spec.Object) error {
+	for i, o := range objs {
+		if i > 0 {
+			fmt.Fprintln(out, "---")
+		}
+		if err := printYAML(out, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func age(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	d := time.Since(t).Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return d.String()
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// table prints objs of one kind, title heading the name column.
+func table(out io.Writer, kind, title string, objs []*spec.Object) error {
+	rows, err := tableRows(kind, title, objs)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	for _, r := range rows {
+		fmt.Fprintln(w, strings.Join(r, "\t"))
+	}
+	return w.Flush()
+}
+
+// tableRows is table's cells: the heading, then a row for each of objs
+// in turn.
+func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
+	var rows [][]string
+	row := func(cols ...any) {
+		r := make([]string, len(cols))
+		for i, c := range cols {
+			r[i] = fmt.Sprint(c)
+		}
+		rows = append(rows, r)
+	}
+	switch kind {
+	case spec.KindService:
+		row(title, "READY", "UPDATED", "GEN", "AGE", "MESSAGE")
+		for _, o := range objs {
+			s, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			want := "every"
+			if !s.Spec.Every {
+				want = strconv.Itoa(s.Spec.ReplicaCount())
+			}
+			row(s.Name, fmt.Sprintf("%d/%s", s.Status.Ready, want), s.Status.Updated, s.Generation, age(s.Created), dash(s.Status.Message))
+		}
+	case spec.KindJob:
+		row(title, "PHASE", "TRIES", "STARTED", "FINISHED", "MESSAGE")
+		for _, o := range objs {
+			j, err := spec.Decode[spec.JobSpec, spec.JobStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			row(j.Name, dash(j.Status.Phase), j.Status.Attempts, age(j.Status.Started), age(j.Status.Finished), dash(j.Status.Message))
+		}
+	case spec.KindSchedule:
+		row(title, "CRON", "LAST", "NEXT", "LAST JOB", "MESSAGE")
+		for _, o := range objs {
+			s, err := spec.Decode[spec.ScheduleSpec, spec.ScheduleStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			next := "-"
+			if !s.Status.Next.IsZero() {
+				next = "in " + time.Until(s.Status.Next).Round(time.Second).String()
+			}
+			if s.Spec.Suspend {
+				next = "suspended"
+			}
+			row(s.Name, s.Spec.Cron, age(s.Status.Last), next, dash(s.Status.LastJob), dash(s.Status.Message))
+		}
+	case spec.KindRoute:
+		row(title, "HOST", "PATH", "SERVICE", "PORT")
+		for _, o := range objs {
+			r, err := spec.Decode[spec.RouteSpec, struct{}](o)
+			if err != nil {
+				return nil, err
+			}
+			row(r.Name, r.Spec.Host, r.Spec.Path, r.Spec.Service, dash(r.Spec.Port))
+		}
+	case spec.KindPool:
+		row(title, "CLOUD", "NODES", "DESIRED", "MIN", "MAX", "CHANGED", "MESSAGE")
+		for _, o := range objs {
+			p, err := spec.Decode[spec.PoolSpec, spec.PoolStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			where := "-"
+			if a := p.Spec.AWS; a != nil {
+				where = "aws " + a.Region + "/" + a.Group
+			} else if g := p.Spec.GCP; g != nil {
+				where = "gcp " + g.Zone + "/" + g.Group
+			}
+			row(p.Name, where, p.Status.Nodes, p.Status.Desired, p.Spec.Min, p.Spec.Max, age(p.Status.Changed), dash(p.Status.Message))
+		}
+	case spec.KindSecret, spec.KindConfig:
+		row(title, "KEYS", "AGE")
+		for _, o := range objs {
+			var s spec.ConfigSpec
+			json.Unmarshal(o.Spec, &s)
+			keys := make([]string, 0, len(s.Data))
+			for k := range s.Data {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			row(o.Name, dash(strings.Join(keys, ",")), age(o.Updated))
+		}
+	case spec.KindNode:
+		row(title, "READY", "IP", "RUNTIMES", "OS", "VERSION", "LABELS", "MESSAGE")
+		for _, o := range objs {
+			n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			ready := "yes"
+			if !n.Status.Ready {
+				ready = "no"
+			}
+			if n.Spec.Drain {
+				ready += ",draining"
+			} else if n.Spec.Unschedulable {
+				ready += ",cordoned"
+			}
+			row(n.Name, ready, n.Status.IP, strings.Join(n.Status.Runtimes, ","), n.Status.OS+"/"+n.Status.Arch,
+				dash(n.Status.Version), dash(spec.Selector(n.Labels).String()), dash(n.Status.Message))
+		}
+	case spec.KindInstance:
+		row(title, "OWNER", "NODE", "PHASE", "READY", "RESTARTS", "AGE", "MESSAGE")
+		for _, o := range objs {
+			in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			phase := dash(in.Status.Phase)
+			if in.Spec.Desired == spec.DesiredStop && !in.Status.Terminal() {
+				phase += ",stopping"
+			}
+			ready := "no"
+			if in.Status.Ready {
+				ready = "yes"
+			}
+			msg := in.Status.Message
+			if msg == "" {
+				msg = in.Spec.Reason
+			}
+			row(in.Name, in.Owner, in.Spec.Node, phase, ready, in.Status.Restarts, age(in.Created), dash(msg))
+		}
+	}
+	return rows, nil
+}

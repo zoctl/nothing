@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/build/
+*.zgap
+cover.out
+
+# Agent instructions stay local.
+AGENTS.md
+CLAUDE.md

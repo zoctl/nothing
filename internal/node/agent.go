@@ -1,0 +1,856 @@
+// Package node is the agent on each node: it heartbeats to the servers,
+// runs the instances placed on its node, reports their status, answers
+// the cluster's DNS zone, and serves their logs.
+package node
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/user"
+	"path/filepath"
+	goruntime "runtime"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/dns"
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+type Config struct {
+	Name    string
+	IP      string
+	Address string // this agent's API, for logs
+	Labels  map[string]string
+	Volumes map[string]string // name: path on this node
+	CPU     int               // millicores to offer; 0 for no limit
+	Memory  int               // MiB to offer; 0 for no limit
+	Version string
+	DataDir string // instances live in <DataDir>/instances
+	API     *api.Client
+	Token   string // what callers of this agent's API must send
+
+	// Runtimes are what can run here; nil finds them (Detect).
+	Runtimes  []Runtime
+	Namespace string    // containerd namespace (k8s.io, where zgap imports images)
+	Zone      *dns.Zone // kept up to date when set
+	// OnSync gets every Node, Instance, Secret (open), Config and Route
+	// after each change, for the ingress.
+	OnSync func(objs []*spec.Object)
+
+	HeartbeatEvery time.Duration // 10s
+	// StaleFor is how long a watch that answers from before the last one
+	// is left aside (1m). See watch.
+	StaleFor time.Duration
+	// LeaveWithin is how long a stopping agent takes at most to tell
+	// the servers that nothing here is ready any more (5s). See leave.
+	LeaveWithin time.Duration
+	LogMax      int64 // bytes per log before it rotates (10 MiB)
+	Logf        func(format string, args ...any)
+	// Check runs one probe; tests replace it.
+	Check func(ctx context.Context, p *spec.Probe, ip string, port int) error
+}
+
+type Agent struct {
+	cfg     Config
+	fetchHC *http.Client
+	rts     map[string]Runtime
+
+	rtMu    sync.RWMutex // rts and cfg.Runtimes, which AddRuntime grows
+	mu      sync.Mutex
+	runners map[string]*runner
+	dirty   map[string]StatusUpdate
+	values  map[string]map[string]string // Kind/name: data
+	seenVer map[string]uint64            // Kind/name: version, for secrets and configs
+	mine    map[string]bool              // the instances the last sync found placed here; nil before the first
+	sweep   bool                         // a directory of one that's gone couldn't be removed: look again
+	closing bool
+	kick    chan struct{}
+	resync  chan struct{} // a runner ended for another to start: sync again without waiting for a change
+	wg      sync.WaitGroup
+
+	seen                 map[seenKey]seenObj // the last watch's nodes and instances, decoded; sync's alone
+	seenSpare            map[seenKey]seenObj // the one before, to fill for the next
+	seenNodes, seenInsts int                 // how many of each the last watch had
+}
+
+// StatusUpdate is what an agent reports for one instance.
+type StatusUpdate struct {
+	Name   string              `json:"name"`
+	UID    uint64              `json:"uid"`
+	Status spec.InstanceStatus `json:"status"`
+}
+
+// Heartbeat is what an agent sends every HeartbeatEvery.
+type Heartbeat struct {
+	Labels map[string]string `json:"labels,omitempty"`
+	Status spec.NodeStatus   `json:"status"`
+}
+
+// Watch is a blocking list of objects, as /v1/watch answers.
+type Watch struct {
+	Index   uint64         `json:"index"`
+	Objects []*spec.Object `json:"objects"`
+	// Unchanged, to a watcher that asked with unchanged=1, is nothing new
+	// since its index: no objects come, and the ones it has still hold.
+	Unchanged bool `json:"unchanged,omitempty"`
+	// Delta, to a watcher that asked with delta=1, is an answer with only
+	// the objects written since its index in Objects, and every object
+	// there is named in Live, in a full answer's order.
+	Delta bool   `json:"delta,omitempty"`
+	Live  []Have `json:"live,omitempty"`
+}
+
+// Have names one object a watcher should have, and at which write.
+type Have struct {
+	Ref     string `json:"ref"` // Kind/name
+	UID     uint64 `json:"uid"`
+	Version uint64 `json:"version"`
+}
+
+// Merge is the full list a delta stands for, given the objects the
+// watcher had; false when they don't add up to it (another history, a
+// server that left one out), and the watcher asks for everything.
+func (w *Watch) Merge(had []*spec.Object) ([]*spec.Object, bool) {
+	by := make(map[string]*spec.Object, len(had)+len(w.Objects))
+	for _, o := range had {
+		by[o.Ref()] = o
+	}
+	for _, o := range w.Objects {
+		by[o.Ref()] = o
+	}
+	out := make([]*spec.Object, 0, len(w.Live))
+	for _, h := range w.Live {
+		o := by[h.Ref]
+		if o == nil || o.UID != h.UID || o.Version != h.Version {
+			return nil, false
+		}
+		out = append(out, o)
+	}
+	return out, true
+}
+
+var checkHC = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func New(cfg Config) *Agent {
+	if cfg.HeartbeatEvery == 0 {
+		cfg.HeartbeatEvery = 10 * time.Second
+	}
+	if cfg.LogMax == 0 {
+		cfg.LogMax = 10 << 20
+	}
+	if cfg.StaleFor == 0 {
+		cfg.StaleFor = time.Minute
+	}
+	if cfg.LeaveWithin == 0 {
+		cfg.LeaveWithin = 5 * time.Second
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.Check == nil {
+		cfg.Check = check
+	}
+	if cfg.Namespace == "" {
+		cfg.Namespace = "k8s.io"
+	}
+	if cfg.Runtimes == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cfg.Runtimes = Detect(ctx, cfg.Namespace)
+		cancel()
+	}
+	a := &Agent{cfg: cfg, fetchHC: &http.Client{Timeout: 30 * time.Minute}, rts: map[string]Runtime{},
+		runners: map[string]*runner{}, dirty: map[string]StatusUpdate{}, values: map[string]map[string]string{},
+		seenVer: map[string]uint64{}, kick: make(chan struct{}, 1), resync: make(chan struct{}, 1)}
+	for _, rt := range cfg.Runtimes {
+		a.rts[rt.Name()] = rt
+	}
+	return a
+}
+
+// ExecRuntime, Containerd and AppleContainer make runtimes for Config.
+func ExecRuntime() Runtime                     { return execRuntime{} }
+func Containerd(ctr, namespace string) Runtime { return containerd{ctr: ctr, namespace: namespace} }
+
+// ContainerdRunc is Containerd with runc, a RuncLink, as its runc.
+func ContainerdRunc(ctr, namespace, runc string) Runtime {
+	return containerd{ctr: ctr, namespace: namespace, runc: runc}
+}
+func AppleContainer(cli string) Runtime { return appleContainer{cli: cli} }
+
+// AppleContainerAs is Apple's container for an agent run as root: the CLI
+// runs as the user name, in their launchd session, where the services
+// are. It's plain AppleContainer when the agent already runs as them.
+func AppleContainerAs(cli, name string) (Runtime, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	if uid == os.Getuid() {
+		return appleContainer{cli: cli}, nil
+	}
+	if os.Getuid() != 0 {
+		return nil, fmt.Errorf("container as %s: the agent runs as uid %d, not root", name, os.Getuid())
+	}
+	return appleContainer{cli: cli, as: &owner{uid: uid, gid: gid, name: u.Username}}, nil
+}
+
+// AddRuntime offers rt from now on, for one that answered late (Apple's
+// container starts at login, after the agent).
+func (a *Agent) AddRuntime(rt Runtime) {
+	a.rtMu.Lock()
+	defer a.rtMu.Unlock()
+	if _, ok := a.rts[rt.Name()]; ok {
+		return
+	}
+	a.rts[rt.Name()] = rt
+	a.cfg.Runtimes = append(slices.Clone(a.cfg.Runtimes), rt)
+}
+
+func (a *Agent) runtimes() []Runtime {
+	a.rtMu.RLock()
+	defer a.rtMu.RUnlock()
+	return a.cfg.Runtimes
+}
+
+// RuntimeNames lists what the agent can run.
+func (a *Agent) RuntimeNames() []string {
+	var out []string
+	for _, rt := range a.runtimes() {
+		out = append(out, rt.Name())
+	}
+	return out
+}
+
+// runtimeFor picks the runtime for a run; nil when the node has none.
+func (a *Agent) runtimeFor(r *spec.Run) Runtime {
+	want := r.RuntimeOf()
+	if want != spec.RuntimeImage {
+		a.rtMu.RLock()
+		defer a.rtMu.RUnlock()
+		return a.rts[want]
+	}
+	for _, rt := range a.runtimes() {
+		if rt.Name() != spec.RuntimeExec {
+			return rt
+		}
+	}
+	return nil
+}
+
+func (a *Agent) value(kind, name, key string) (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v, ok := a.values[kind+"/"+name][key]
+	return v, ok
+}
+
+// Run works until ctx ends, then stops every run it started, leaving the
+// servers believing they run: an agent restart (an upgrade) starts the
+// same instances again instead of the controllers replacing them. Running,
+// but not ready: the servers are told so first (leave), and the runs get
+// their signals after.
+//
+// The heartbeats go on until the last run has stopped. Runs get as long
+// as their stop timeouts, which together can be more than a node may go
+// silent: it was called down while it stopped them, and what it ran was
+// replaced on other nodes after all.
+func (a *Agent) Run(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Join(a.cfg.DataDir, "instances"), 0o711); err != nil {
+		return err
+	}
+	beat, stopBeat := context.WithCancel(context.WithoutCancel(ctx))
+	beats := make(chan struct{})
+	go func() { defer close(beats); a.heartbeats(beat) }()
+	// What the runs live by: it ends once the servers know.
+	runs, stopRuns := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRuns()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); a.watch(ctx, runs) }()
+	go func() { defer wg.Done(); a.sender(ctx) }()
+	wg.Wait()
+	a.leave()
+	a.mu.Lock()
+	a.closing = true
+	a.mu.Unlock()
+	stopRuns()
+	a.wg.Wait()
+	stopBeat()
+	<-beats
+	return nil
+}
+
+func (a *Agent) heartbeat() Heartbeat {
+	return Heartbeat{Labels: a.cfg.Labels, Status: spec.NodeStatus{
+		Address: a.cfg.Address, IP: a.cfg.IP, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
+		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
+		Version: a.cfg.Version, Ready: true,
+	}}
+}
+
+// A server that takes a call and doesn't answer in time is skipped for the
+// next: callWithin is past a server's own 10s limit on a write, and well
+// inside the 30s a node may go without a heartbeat; watchWithin is past a
+// watch's 30s wait.
+const (
+	callWithin  = 15 * time.Second
+	watchWithin = 45 * time.Second
+)
+
+func (a *Agent) heartbeats(ctx context.Context) {
+	path := "/v1/nodes/" + url.PathEscape(a.cfg.Name) + "/heartbeat"
+	for {
+		wait := a.cfg.HeartbeatEvery
+		hb := a.heartbeat()
+		if err := a.cfg.API.DoWithin(ctx, callWithin, http.MethodPost, path, &hb, nil); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			a.cfg.Logf("heartbeat: %v", err)
+			wait = min(wait, 2*time.Second)
+		} else {
+			a.reclaim()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// reclaim says again what runs here of the instances the servers show as
+// lost. A node that was silent past its TTL has them called lost, and one
+// with a place of its own waits for its node: its runner never stopped,
+// so nothing would report it again and it stayed lost while it ran. It
+// follows a heartbeat, which is what makes the node ready to have them.
+func (a *Agent) reclaim() {
+	a.mu.Lock()
+	runners := make([]*runner, 0, len(a.runners))
+	for _, r := range a.runners {
+		runners = append(runners, r)
+	}
+	a.mu.Unlock()
+	for _, r := range runners {
+		select {
+		case <-r.done:
+			continue
+		default:
+		}
+		if in := r.instance(); in.Status.Phase == spec.PhaseLost && in.Spec.Desired == spec.DesiredRun {
+			r.set(func(*spec.InstanceStatus) {})
+		}
+	}
+}
+
+// watch keeps the agent in step with the servers. Any server answers a
+// watch from what it has applied, so one that lags (a slow disk) can be
+// behind the server asked before it. What's older than the last sync is
+// left aside and the next server asked: taken, it would stop the
+// instances made since and start the ones stopped since. Only after
+// StaleFor of nothing newer is it believed, as a cluster that was set up
+// again.
+func (a *Agent) watch(ctx, runs context.Context) {
+	var index, high uint64 // asked from; the last sync's
+	var stale time.Time    // since when the answers are older than high
+	var last []*spec.Object
+	for ctx.Err() == nil {
+		var w Watch
+		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d&wait=30s&unchanged=1&delta=1", index)
+		asked := time.Now()
+		wctx, cancel := context.WithCancel(ctx)
+		woke := make(chan bool, 1)
+		go func() {
+			select {
+			case <-a.resync:
+				cancel()
+				woke <- true
+			case <-wctx.Done():
+				woke <- false
+			}
+		}()
+		err := a.cfg.API.DoWithin(wctx, watchWithin, http.MethodGet, path, nil, &w)
+		cancel()
+		if <-woke && ctx.Err() == nil {
+			if high > 0 {
+				a.sync(runs, last)
+			}
+			continue
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			a.cfg.Logf("watch: %v", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
+		if w.Unchanged && w.Index == index && index != 0 {
+			// Nothing new in the wait: what it has, once more.
+			a.sync(runs, last)
+			continue
+		}
+		if w.Unchanged {
+			index = 0 // unchanged since another index than the one here: start over
+			continue
+		}
+		if w.Index < high {
+			// Asked from what's here, a server waits until it's past it,
+			// which one a little behind soon is, and answers with what it
+			// has when the wait runs out.
+			index = high
+			if stale.IsZero() {
+				stale = time.Now()
+				a.cfg.Logf("watch: a server at %d is behind the %d here: asking the next", w.Index, high)
+			}
+			if time.Since(stale) < a.cfg.StaleFor {
+				a.cfg.API.Skip()
+				if pause := min(2*time.Second, a.cfg.StaleFor/10); time.Since(asked) < pause {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(pause):
+					}
+				}
+				continue
+			}
+			a.cfg.Logf("watch: nothing past %d in %s: taking the servers at %d", high, a.cfg.StaleFor, w.Index)
+		}
+		stale = time.Time{}
+		if w.Delta {
+			// Only what changed: the rest is what it has.
+			all, ok := w.Merge(last)
+			if !ok || w.Index <= index {
+				a.cfg.Logf("watch: a delta from %d to %d doesn't fit what's here: asking for everything", index, w.Index)
+				index = 0
+				continue
+			}
+			index, w.Objects = w.Index, all
+		} else {
+			index = w.Index
+		}
+		high = index
+		last = w.Objects
+		if ctx.Err() != nil {
+			return // stopping: nothing new is started
+		}
+		a.sync(runs, w.Objects)
+	}
+}
+
+// leave tells the servers, as the agent stops, that nothing it runs is
+// ready or in a role from here on, and only then lets the runs end. They
+// stay running to the servers, so the next agent starts them again, but
+// for as long as that takes (the stop timeouts, a new binary, the starts)
+// they answer nobody: the names and the ingress went on sending callers
+// to them, and a database's primary kept its name while it was down.
+//
+// It takes LeaveWithin at most, half of it for a server that doesn't
+// answer: with no server to tell, the runs stop all the same.
+func (a *Agent) leave() {
+	a.mu.Lock()
+	runners := make([]*runner, 0, len(a.runners))
+	for _, r := range a.runners {
+		runners = append(runners, r)
+	}
+	a.mu.Unlock()
+	for _, r := range runners {
+		r.leave()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.LeaveWithin)
+	defer cancel()
+	if err := a.flush(ctx, a.cfg.LeaveWithin/2); err != nil {
+		a.cfg.Logf("stopping with the servers not told: they have what ran here as ready until it's back")
+	}
+}
+
+// A watch brings every node and instance of the cluster after every
+// change to one of them. An object's version is the index of its last
+// write, so one with the UID and version it had the last time is the
+// one decoded then.
+type seenKey struct{ kind, name string }
+
+type seenObj struct {
+	uid, version uint64
+	typed        any
+}
+
+// seenBefore is o as the last sync decoded it, kept for the next in seen,
+// or nil when it's new or changed. Nothing changes a decoded object.
+func seenBefore[T any](a *Agent, seen map[seenKey]seenObj, o *spec.Object) *T {
+	k := seenKey{o.Kind, o.Name}
+	e, ok := a.seen[k]
+	if !ok || e.uid != o.UID || e.version != o.Version || o.Version == 0 {
+		return nil
+	}
+	t, ok := e.typed.(*T)
+	if !ok {
+		return nil
+	}
+	seen[k] = e
+	return t
+}
+
+func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
+	// The table of what was decoded and the two lists are as large as the
+	// cluster and made on every watch: the table before last is emptied
+	// and used again, and the lists start at the size they had.
+	nodes := make([]*spec.Node, 0, a.seenNodes)
+	instances := make([]*spec.Instance, 0, a.seenInsts)
+	values := map[string]map[string]string{}
+	versions := map[string]uint64{}
+	seen := a.seenSpare
+	if seen == nil {
+		seen = make(map[seenKey]seenObj, len(a.seen))
+	}
+	clear(seen)
+	defer func() {
+		a.seen, a.seenSpare = seen, a.seen
+		a.seenNodes, a.seenInsts = len(nodes), len(instances)
+	}()
+	for _, o := range objs {
+		switch o.Kind {
+		case spec.KindNode:
+			if n := seenBefore[spec.Node](a, seen, o); n != nil {
+				nodes = append(nodes, n)
+			} else if n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o); err == nil {
+				nodes = append(nodes, n)
+				seen[seenKey{o.Kind, o.Name}] = seenObj{o.UID, o.Version, n}
+			}
+		case spec.KindInstance:
+			if in := seenBefore[spec.Instance](a, seen, o); in != nil {
+				instances = append(instances, in)
+			} else if in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o); err == nil {
+				instances = append(instances, in)
+				seen[seenKey{o.Kind, o.Name}] = seenObj{o.UID, o.Version, in}
+			}
+		case spec.KindSecret, spec.KindConfig:
+			var s struct {
+				Data map[string]string `json:"data"`
+			}
+			json.Unmarshal(o.Spec, &s)
+			values[o.Ref()] = s.Data
+			versions[o.Ref()] = o.Version
+		}
+	}
+	if a.cfg.Zone != nil {
+		a.cfg.Zone.Update(nodes, instances)
+	}
+	if a.cfg.OnSync != nil {
+		a.cfg.OnSync(objs)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	changed := len(versions) != len(a.seenVer)
+	for k, v := range versions {
+		if a.seenVer[k] != v {
+			changed = true
+		}
+	}
+	a.values, a.seenVer = values, versions
+
+	mine := map[string]bool{}
+	for _, in := range instances {
+		if in.Spec.Node != a.cfg.Name {
+			continue
+		}
+		mine[in.Name] = true
+		r := a.runners[in.Name]
+		if r != nil && r.uid == in.UID && r.gen != in.Spec.Generation && in.Spec.Desired == spec.DesiredRun {
+			// The same instance from another template than the one it
+			// runs: a runner keeps the template it started with.
+			r.renew()
+		}
+		if r != nil && (r.uid != in.UID || r.renewing()) {
+			// Replaced under the same name: the old one goes first.
+			if r.uid != in.UID {
+				r.stop("replaced")
+			}
+			select {
+			case <-r.done:
+				delete(a.runners, in.Name)
+				r = nil
+			default:
+				continue
+			}
+		}
+		if r != nil {
+			r.update(in)
+			if changed {
+				r.refresh()
+			}
+			continue
+		}
+		if in.Spec.Desired != spec.DesiredRun {
+			continue
+		}
+		switch in.Status.Phase {
+		case "", spec.PhasePending, spec.PhaseRunning, spec.PhaseLost:
+		default:
+			continue
+		}
+		r = newRunner(a, in)
+		a.runners[in.Name] = r
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			r.run(ctx)
+			if r.renewing() {
+				select {
+				case a.resync <- struct{}{}:
+				default:
+				}
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if r.deleted && a.runners[r.name] == r {
+				delete(a.runners, r.name)
+				os.RemoveAll(r.dir)
+			}
+		}()
+	}
+	// Directories are looked through when one may have been left: at
+	// the start, when an instance that was here no longer is, when a
+	// runner that ended was let go, and after a removal that failed.
+	// Not on every watch: it's a read of the disk with the lock held.
+	gone := a.mine == nil || a.sweep
+	for name := range a.mine {
+		if !mine[name] {
+			gone = true
+		}
+	}
+	a.mine = mine
+	for name, r := range a.runners {
+		select {
+		case <-r.done:
+			if !mine[name] || r.isStopped() {
+				delete(a.runners, name)
+				gone = true
+			}
+			continue
+		default:
+		}
+		if !mine[name] {
+			r.deleted = true
+			r.stop("instance deleted")
+		}
+	}
+	if !gone {
+		return
+	}
+	// Directories of instances that are gone.
+	a.sweep = false
+	entries, _ := os.ReadDir(filepath.Join(a.cfg.DataDir, "instances"))
+	for _, e := range entries {
+		if !mine[e.Name()] && a.runners[e.Name()] == nil {
+			if os.RemoveAll(filepath.Join(a.cfg.DataDir, "instances", e.Name())) != nil {
+				a.sweep = true
+			}
+		}
+	}
+}
+
+// report queues an instance's status for the servers.
+func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
+	a.mu.Lock()
+	if a.closing {
+		a.mu.Unlock()
+		return
+	}
+	a.dirty[name] = StatusUpdate{Name: name, UID: uid, Status: st}
+	a.mu.Unlock()
+	select {
+	case a.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) sender(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.kick:
+		}
+		// Let a burst of changes go in one write.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		for a.flush(ctx, callWithin) != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+}
+
+// flush sends what changed, giving each server within to answer, and
+// keeps what no server took for the next time.
+func (a *Agent) flush(ctx context.Context, within time.Duration) error {
+	a.mu.Lock()
+	batch := make([]StatusUpdate, 0, len(a.dirty))
+	for _, u := range a.dirty {
+		batch = append(batch, u)
+	}
+	a.dirty = map[string]StatusUpdate{}
+	a.mu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+	err := a.cfg.API.DoWithin(ctx, within, http.MethodPost, "/v1/nodes/"+url.PathEscape(a.cfg.Name)+"/status", batch, nil)
+	if err != nil {
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Status < 500 {
+			a.cfg.Logf("status: %v", err) // refused for good: don't retry
+			return nil
+		}
+		a.cfg.Logf("status: %v", err)
+		a.mu.Lock()
+		for _, u := range batch {
+			if _, newer := a.dirty[u.Name]; !newer {
+				a.dirty[u.Name] = u
+			}
+		}
+		a.mu.Unlock()
+	}
+	return err
+}
+
+// Handler serves the agent's API: GET
+// /v1/agent/instances/{name}/logs?run=&tail=&lines=&follow= (lines, when
+// given, is the last lines and wins over tail's bytes)
+// and GET /v1/agent/top (Usage).
+func (a *Agent) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/agent/instances/{name}/logs", a.logs)
+	mux.HandleFunc("GET /v1/agent/top", a.top)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("Authorization")
+		if a.cfg.Token != "" && subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+a.cfg.Token)) != 1 {
+			http.Error(w, `{"error":"bad token"}`, http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (a *Agent) logs(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	run := r.URL.Query().Get("run")
+	if run == "" {
+		run = "main"
+	}
+	if spec.ValidName(name, 63) != nil || spec.ValidName(run, 63) != nil {
+		http.Error(w, `{"error":"bad name"}`, http.StatusBadRequest)
+		return
+	}
+	p := filepath.Join(a.cfg.DataDir, "instances", name, ".logs", run+".log")
+	n, _ := strconv.ParseInt(r.URL.Query().Get("tail"), 10, 64)
+	if n <= 0 {
+		n = 64 << 10
+	}
+	var data []byte
+	var pos logPos
+	var err error
+	if k, perr := strconv.Atoi(r.URL.Query().Get("lines")); perr == nil && k >= 0 {
+		data, pos, err = tailLines(p, k)
+	} else {
+		data, pos, err = tail(p, n)
+	}
+	if err != nil {
+		http.Error(w, `{"error":"no logs for that instance here"}`, http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write(data)
+	if r.URL.Query().Get("follow") == "" {
+		return
+	}
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	follow(r.Context(), p, pos, w, flusher)
+}
+
+// follow copies what's written to the log after pos, where the tail before
+// it ended, across a rotation, until ctx ends.
+func follow(ctx context.Context, p string, pos logPos, w io.Writer, flusher http.Flusher) {
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	defer func() { f.Close() }()
+	switch st, err := f.Stat(); {
+	case err != nil || pos.fi == nil:
+		f.Seek(0, io.SeekEnd)
+	case os.SameFile(st, pos.fi):
+		f.Seek(pos.end, io.SeekStart)
+	default:
+		// Rotated since the tail: the rest of the file it read, then the
+		// new one from its start.
+		if old, err := os.Open(p + ".1"); err == nil {
+			if ost, err := old.Stat(); err == nil && os.SameFile(ost, pos.fi) {
+				old.Seek(pos.end, io.SeekStart)
+				if _, err := io.Copy(w, old); err != nil {
+					old.Close()
+					return
+				}
+			}
+			old.Close()
+		}
+	}
+	buf := make([]byte, 32<<10)
+	for {
+		n, _ := f.Read(buf)
+		if n > 0 {
+			if _, err := w.Write(buf[:n]); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			continue
+		}
+		// Rotated: the name now points at a new file.
+		if st, err := os.Stat(p); err == nil {
+			if cur, err := f.Stat(); err == nil && !os.SameFile(st, cur) {
+				if nf, err := os.Open(p); err == nil {
+					// What was written to the old one since the last read.
+					if _, err := io.Copy(w, f); err != nil {
+						nf.Close()
+						return
+					}
+					f.Close()
+					f = nf
+					continue
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}

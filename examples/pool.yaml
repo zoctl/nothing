@@ -1,0 +1,18 @@
+# Workers in an AWS Auto Scaling group, started when work fits nowhere
+# else and ended when idle. The group's launch template boots an agent
+# with labels {pool: aws, instance: <instance ID>}.
+kind: Secret
+name: aws-scaler
+spec:
+  data:
+    accessKeyId: AKIAEXAMPLE
+    secretAccessKey: replace-me
+---
+kind: Pool
+name: aws-workers
+spec:
+  labels: {pool: aws}
+  min: 0
+  max: 2
+  node: {arch: arm64, cpu: 2000, memory: 4096}
+  aws: {region: us-east-1, group: workers, secret: aws-scaler}

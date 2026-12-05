@@ -1,0 +1,9 @@
+# One node_exporter on every node, on a fixed port.
+kind: Service
+name: node-exporter
+spec:
+  every: true
+  ports: ["metrics:9100"]
+  run:
+    exec: /usr/local/bin/node_exporter --web.listen-address=${node.ip}:${port.metrics}
+  ready: {http: /metrics}

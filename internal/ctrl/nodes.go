@@ -1,0 +1,90 @@
+package ctrl
+
+import (
+	"strings"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// nodes marks silent nodes down and what ran on them lost, and drains
+// nodes asked to.
+func nodes(v *View) {
+	for _, name := range sorted(v.Nodes) {
+		n := v.Nodes[name]
+		if n.Status.Ready && v.Now.Sub(v.Seen[name]) > v.TTL {
+			n.Status.Ready, n.Status.Since, n.Status.Message = false, v.Now, "missed its heartbeats"
+			save(v, n)
+		}
+	}
+	for _, name := range v.instanceNames() {
+		in := v.Instances[name]
+		if !running(in) {
+			continue
+		}
+		n := v.Nodes[in.Spec.Node]
+		if n == nil || !n.Status.Ready {
+			in.Status.Phase, in.Status.Ready, in.Status.Finished = spec.PhaseLost, false, v.Now
+			in.Status.Message = "node " + in.Spec.Node + " is down"
+			if n == nil {
+				in.Status.Message = "node " + in.Spec.Node + " is gone"
+			}
+			// Stable instances wait for their node; the rest are
+			// replaced elsewhere.
+			if in.Spec.Ordinal == nil && in.Spec.Desired == spec.DesiredRun {
+				in.Spec.Desired, in.Spec.Reason = spec.DesiredStop, "node down"
+			}
+			save(v, in)
+			continue
+		}
+		if n.Spec.Drain && in.Spec.Desired == spec.DesiredRun && strings.HasPrefix(in.Owner, spec.KindService+"/") {
+			v.stop(in, "node draining")
+		}
+	}
+}
+
+// gc stops instances whose owner is gone and deletes what's finished
+// and no longer needed: those instances, finished instances of services
+// after GCAge, jobs of deleted schedules, and nodes down for NodeGC.
+func gc(v *View) {
+	for _, name := range v.instanceNames() {
+		in := v.Instances[name]
+		if !v.exists(in.Owner) {
+			if running(in) {
+				v.stop(in, "owner deleted")
+			} else {
+				remove(v, in, v.Instances)
+			}
+			continue
+		}
+		if running(in) || in.Spec.Ordinal != nil {
+			continue
+		}
+		if strings.HasPrefix(in.Owner, spec.KindService+"/") && !in.Status.Finished.IsZero() && v.Now.Sub(in.Status.Finished) > v.GCAge {
+			remove(v, in, v.Instances)
+		}
+	}
+	for _, name := range sorted(v.Jobs) {
+		if j := v.Jobs[name]; j.Owner != "" && !v.exists(j.Owner) {
+			remove(v, j, v.Jobs)
+		}
+	}
+	for _, name := range sorted(v.Nodes) {
+		n := v.Nodes[name]
+		if !n.Status.Ready && !n.Status.Since.IsZero() && v.Now.Sub(n.Status.Since) > v.NodeGC {
+			remove(v, n, v.Nodes)
+		}
+	}
+}
+
+func (v *View) exists(ref string) bool {
+	kind, name, _ := strings.Cut(ref, "/")
+	switch kind {
+	case spec.KindService:
+		return v.Services[name] != nil
+	case spec.KindJob:
+		return v.Jobs[name] != nil
+	case spec.KindSchedule:
+		return v.Schedules[name] != nil
+	}
+	return false
+}

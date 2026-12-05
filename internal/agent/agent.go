@@ -1,0 +1,490 @@
+// Package agent runs everything one node does from one config file: a
+// server when it's one of the servers, the node agent with its runtimes,
+// the DNS zone and the ingress.
+package agent
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/dns"
+	"github.com/zoctl/nothing/internal/ingress"
+	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/server"
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// Config is /etc/nothing/agent.yaml.
+type Config struct {
+	Name      string `json:"name"`      // node name; the hostname when empty
+	DataDir   string `json:"dataDir"`   // /var/lib/nothing
+	Bind      string `json:"bind"`      // :4650
+	Advertise string `json:"advertise"` // host:port others reach this agent on
+	IP        string `json:"ip"`        // where services listen; advertise's host when empty
+	// Servers are the servers' advertise addresses: all of them when the
+	// cluster starts, any of them for a server joining later.
+	Servers []string `json:"servers"`
+	// Server makes this agent a server. One whose advertise address isn't
+	// in Servers joins the running cluster through them.
+	Server    bool              `json:"server"`
+	Token     string            `json:"token,omitempty"`
+	TokenFile string            `json:"tokenFile,omitempty"`
+	TLS       *TLS              `json:"tls,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
+	Volumes   map[string]string `json:"volumes,omitempty"`
+	CPU       int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
+	Memory    int               `json:"memory,omitempty"` // MiB to offer; all when 0
+	// Runtimes limits what runs here (exec, containerd, container); every
+	// one found when empty.
+	Runtimes   []string `json:"runtimes,omitempty"`
+	Containerd *struct {
+		Ctr       string `json:"ctr,omitempty"`       // found on PATH when empty
+		Namespace string `json:"namespace,omitempty"` // k8s.io, where zgap imports images
+	} `json:"containerd,omitempty"`
+	Container *struct {
+		CLI string `json:"cli,omitempty"` // Apple's container; found on PATH when empty
+		// User runs it as that user, for an agent run as root: its services
+		// live in their login session.
+		User string `json:"user,omitempty"`
+	} `json:"container,omitempty"`
+	DNS     *Listen `json:"dns,omitempty"`     // the cluster zone; 127.0.0.1:5354 when absent
+	Ingress *Listen `json:"ingress,omitempty"` // HTTP routes; off when absent
+	// Etcd serves etcd's v3 JSON API from the cluster's KV space, for
+	// Patroni and the like; servers only, off when absent.
+	Etcd   *Etcd   `json:"etcd,omitempty"`
+	Tuning *Tuning `json:"tuning,omitempty"`
+}
+
+type Etcd struct {
+	Listen string `json:"listen"`          // :2379
+	Users  string `json:"users,omitempty"` // a Secret of user: password; no auth when empty
+}
+
+// TLS is the cluster's CA and this node's certificate and key (nothing
+// cert makes them). With it the agent's API and etcd listeners speak
+// TLS, and it reaches the others over HTTPS, trusting that CA only.
+type TLS struct {
+	CA   string `json:"ca"`
+	Cert string `json:"cert"`
+	Key  string `json:"key"`
+	// Plain also takes plain HTTP, and falls back to it for a server
+	// that doesn't speak TLS: for switching a running cluster over one
+	// node at a time, and taken out again once every node has it.
+	Plain bool `json:"plain,omitempty"`
+}
+
+type Listen struct {
+	Listen string `json:"listen"`
+	Domain string `json:"domain,omitempty"` // DNS only: nothing
+}
+
+type Tuning struct {
+	HeartbeatTTL string `json:"heartbeatTTL,omitempty"` // 30s
+	GCAge        string `json:"gcAge,omitempty"`        // 15m
+	NodeGC       string `json:"nodeGC,omitempty"`       // 24h
+	ServerGC     string `json:"serverGC,omitempty"`     // off; a silent server leaves Raft after this
+}
+
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c, err := Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Parse reads a config in YAML (or JSON), refusing unknown fields.
+func Parse(b []byte) (*Config, error) {
+	var raw any
+	if err := yaml.Unmarshal(b, &raw); err != nil {
+		return nil, err
+	}
+	j, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	dec := json.NewDecoder(bytes.NewReader(j))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, errors.New(strings.TrimPrefix(err.Error(), "json: "))
+	}
+	return &c, c.fill()
+}
+
+func (c *Config) fill() error {
+	if c.Name == "" {
+		h, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		c.Name = strings.ToLower(strings.Split(h, ".")[0])
+	}
+	if err := spec.ValidName(c.Name, 63); err != nil {
+		return fmt.Errorf("name: %w", err)
+	}
+	if c.DataDir == "" {
+		c.DataDir = "/var/lib/nothing"
+	}
+	if c.Bind == "" {
+		c.Bind = ":4650"
+	}
+	if c.Advertise == "" {
+		return errors.New("advertise is required: the host:port other agents reach this one on")
+	}
+	host, _, err := net.SplitHostPort(c.Advertise)
+	if err != nil {
+		return fmt.Errorf("advertise %q: %w", c.Advertise, err)
+	}
+	if c.IP == "" {
+		c.IP = host
+	}
+	if len(c.Servers) == 0 {
+		return errors.New("servers is required")
+	}
+	if c.TokenFile != "" {
+		b, err := os.ReadFile(c.TokenFile)
+		if err != nil {
+			return err
+		}
+		c.Token = strings.TrimSpace(string(b))
+	}
+	if c.Token == "" {
+		return errors.New("token or tokenFile is required")
+	}
+	for _, r := range c.Runtimes {
+		switch r {
+		case spec.RuntimeExec, spec.RuntimeContainerd, spec.RuntimeContainer:
+		default:
+			return fmt.Errorf("runtimes: %q isn't exec, containerd or container", r)
+		}
+	}
+	if c.DNS == nil {
+		c.DNS = &Listen{Listen: "127.0.0.1:5354"}
+	}
+	if c.Etcd != nil && !c.Server {
+		return errors.New("etcd needs server: true")
+	}
+	if t := c.TLS; t != nil && (t.CA == "" || t.Cert == "" || t.Key == "") {
+		return errors.New("tls needs ca, cert and key")
+	}
+	return nil
+}
+
+func (c *Config) scheme() string {
+	if c.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// HTTPClient is the client agents use to reach each other.
+func (c *Config) HTTPClient() (*http.Client, error) {
+	tr, err := c.transport(nil)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: tr}, nil
+}
+
+// runtimes finds what can run here: exec always, then containerd and
+// Apple's container when their CLI is there and answers. A container CLI
+// that's there but doesn't answer yet comes back in later, to be tried
+// until it does.
+func (c *Config) runtimes(ctx context.Context, logf func(string, ...any)) (out, later []node.Runtime) {
+	want := func(name string) bool { return len(c.Runtimes) == 0 || slices.Contains(c.Runtimes, name) }
+	if want(spec.RuntimeExec) {
+		out = append(out, node.ExecRuntime())
+	}
+	if want(spec.RuntimeContainerd) {
+		ctr, ns := "", "k8s.io"
+		if c.Containerd != nil {
+			ctr = c.Containerd.Ctr
+			if c.Containerd.Namespace != "" {
+				ns = c.Containerd.Namespace
+			}
+		}
+		if ctr == "" {
+			ctr, _ = exec.LookPath("ctr")
+		}
+		if ctr != "" {
+			if err := probe(ctx, ctr, "version"); err == nil {
+				runc, err := node.RuncLink(c.DataDir)
+				if err != nil {
+					logf("containerd: runc link: %v (containers get ctr's 1024 open files)", err)
+				}
+				out = append(out, node.ContainerdRunc(ctr, ns, runc))
+			} else if len(c.Runtimes) > 0 {
+				logf("containerd: %v", err)
+			}
+		}
+	}
+	if want(spec.RuntimeContainer) {
+		cli, as := "", ""
+		if c.Container != nil {
+			cli, as = c.Container.CLI, c.Container.User
+		}
+		if cli == "" {
+			cli, _ = exec.LookPath("container")
+		}
+		if cli != "" {
+			rt, err := node.AppleContainer(cli), error(nil)
+			if as != "" {
+				rt, err = node.AppleContainerAs(cli, as)
+			}
+			switch {
+			case err != nil:
+				logf("container: %v", err)
+			case rt.(node.Prober).Probe(ctx) == nil:
+				out = append(out, rt)
+			default:
+				logf("container: not answering yet (container system start?); trying every %v", laterEvery)
+				later = append(later, rt)
+			}
+		}
+	}
+	return out, later
+}
+
+var laterEvery = 30 * time.Second
+
+// await adds rt to ag once it answers.
+func await(ctx context.Context, ag *node.Agent, rt node.Runtime, logf func(string, ...any)) {
+	t := time.NewTicker(laterEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := rt.(node.Prober).Probe(pctx)
+		cancel()
+		if err == nil {
+			ag.AddRuntime(rt)
+			logf("%s answers now; runtimes %s", rt.Name(), strings.Join(ag.RuntimeNames(), ","))
+			return
+		}
+	}
+}
+
+func probe(ctx context.Context, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %s: %v: %s", filepath.Base(name), strings.Join(args, " "), err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+func duration(s string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(s); err == nil {
+		return d
+	}
+	return def
+}
+
+// Run starts the agent and runs until ctx ends.
+func Run(ctx context.Context, c *Config, version string) error {
+	logger := log.New(os.Stderr, "", log.LstdFlags)
+	logf := logger.Printf
+	if err := os.MkdirAll(c.DataDir, 0o711); err != nil {
+		return err
+	}
+	hc, err := c.HTTPClient()
+	if err != nil {
+		return err
+	}
+	var tc *tls.Config
+	plain := false
+	if c.TLS != nil {
+		if tc, err = c.TLS.server(); err != nil {
+			return err
+		}
+		if plain = c.TLS.Plain; plain {
+			logf("tls: plain HTTP is taken too (tls.plain), for as long as the cluster is switching")
+		}
+	}
+	mux := http.NewServeMux()
+	var srv *server.Server
+	if c.Server {
+		cfg := server.Config{
+			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
+			HTTP: hc, Scheme: c.scheme(), Logf: logf,
+		}
+		if tc != nil {
+			cfg.CertEnds = func() time.Time { return certEnds(tc) }
+		}
+		if t := c.Tuning; t != nil {
+			cfg.HeartbeatTTL = duration(t.HeartbeatTTL, 0)
+			cfg.GCAge = duration(t.GCAge, 0)
+			cfg.NodeGC = duration(t.NodeGC, 0)
+			cfg.ServerGC = duration(t.ServerGC, 0)
+		}
+		if srv, err = server.New(cfg); err != nil {
+			return err
+		}
+		defer srv.Close()
+		if !slices.Contains(srv.Raft().Peers(), c.Advertise) {
+			var seeds []string
+			for _, s := range c.Servers {
+				if s != c.Advertise {
+					seeds = append(seeds, c.scheme()+"://"+s)
+				}
+			}
+			go srv.Join(ctx, seeds)
+		}
+		mux.Handle("/v1/", srv.Handler())
+	} else {
+		mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"error":"this agent isn't a server"}`, http.StatusMisdirectedRequest)
+		})
+	}
+
+	var addrs []string
+	if c.Server {
+		addrs = append(addrs, c.scheme()+"://"+c.Advertise) // ask ourselves first
+	}
+	for _, s := range c.Servers {
+		if s != c.Advertise {
+			addrs = append(addrs, c.scheme()+"://"+s)
+		}
+	}
+	apiClient := &api.Client{Addrs: addrs, HTTP: hc, Token: c.Token}
+
+	var router *ingress.Router
+	if c.Ingress != nil {
+		router = ingress.New(ingress.Config{Logf: logf})
+	}
+	zone := dns.New(c.DNS.Domain, 0)
+	rts, later := c.runtimes(ctx, logf)
+	ncfg := node.Config{
+		Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
+		CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
+		Runtimes: rts, Zone: zone, Logf: logf,
+	}
+	if router != nil {
+		ncfg.OnSync = router.Update
+	}
+	ag := node.New(ncfg)
+	// The node agent's own API (logs) sits beside the server's.
+	top := http.NewServeMux()
+	top.Handle("/v1/agent/", ag.Handler())
+	top.Handle("/", mux)
+
+	hs := &http.Server{Addr: c.Bind, Handler: server.Auth(c.Token, top), ReadHeaderTimeout: 10 * time.Second}
+	ln, err := net.Listen("tcp", c.Bind)
+	if err != nil {
+		return err
+	}
+	errc := make(chan error, 4)
+	go func() { errc <- serve(hs, ln, tc, plain) }()
+	logf("nothing %s agent %s on %s (server %v, runtimes %s)", version, c.Name, c.Bind, c.Server, strings.Join(ag.RuntimeNames(), ","))
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for _, rt := range later {
+		go await(ctx, ag, rt, logf)
+	}
+
+	if c.DNS.Listen != "" && c.DNS.Listen != "off" {
+		pc, err := net.ListenPacket("udp", c.DNS.Listen)
+		if err != nil {
+			return fmt.Errorf("dns: %w", err)
+		}
+		tl, err := net.Listen("tcp", c.DNS.Listen)
+		if err != nil {
+			pc.Close()
+			return fmt.Errorf("dns: %w", err)
+		}
+		go zone.Serve(ctx, pc, tl)
+		logf("dns for %s. on %s", zone.Domain(), c.DNS.Listen)
+	}
+
+	var etcdSrv *http.Server
+	if srv != nil && c.Etcd != nil {
+		listen := cmp.Or(c.Etcd.Listen, ":2379")
+		_, port, err := net.SplitHostPort(listen)
+		if err != nil {
+			return fmt.Errorf("etcd: %w", err)
+		}
+		etcdSrv = &http.Server{Addr: listen, ReadHeaderTimeout: 10 * time.Second,
+			Handler: srv.EtcdHandler(server.EtcdConfig{Users: c.Etcd.Users, Port: port})}
+		el, err := net.Listen("tcp", listen)
+		if err != nil {
+			return fmt.Errorf("etcd: %w", err)
+		}
+		go func() { errc <- serve(etcdSrv, el, tc, plain) }()
+		logf("etcd v3 API on %s", listen)
+	}
+
+	var ingressSrv *http.Server
+	if router != nil {
+		listen := c.Ingress.Listen
+		if listen == "" {
+			listen = ":8080"
+		}
+		ingressSrv = &http.Server{Addr: listen, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+		il, err := net.Listen("tcp", listen)
+		if err != nil {
+			return err
+		}
+		go func() { errc <- ingressSrv.Serve(il) }()
+		logf("ingress on %s", listen)
+	}
+
+	agentDone := make(chan struct{})
+	go func() {
+		ag.Run(ctx)
+		close(agentDone)
+	}()
+
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
+		cancel()
+	}
+	<-agentDone // runs stop before the API goes
+	// Raft goes before the listeners: once they stop taking the leader's
+	// heartbeats, a server still in Raft would time out and campaign for
+	// as long as Shutdown waits, moving the cluster to a new term.
+	if srv != nil {
+		srv.Close()
+	}
+	shut, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer scancel()
+	hs.Shutdown(shut)
+	if ingressSrv != nil {
+		ingressSrv.Shutdown(shut)
+	}
+	if etcdSrv != nil {
+		etcdSrv.Close() // watches never end on their own
+	}
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, context.Canceled) {
+		err = nil
+	}
+	return err
+}

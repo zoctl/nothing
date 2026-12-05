@@ -1,0 +1,248 @@
+package ctrl
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// jobs runs each job to success, retrying a failed try after a backoff
+// that doubles each time. Applying a job with a new spec runs it again.
+// Every runs it once on each node that fits.
+func jobs(v *View) {
+	for _, name := range sorted(v.Jobs) {
+		j := v.Jobs[name]
+		st := j.Status
+		if st.Generation != j.Generation {
+			st = spec.JobStatus{Generation: j.Generation, Phase: spec.JobPending}
+		}
+		var tries []*spec.Instance
+		for _, in := range v.owned(j.Ref()) {
+			if in.Spec.Generation == j.Generation {
+				tries = append(tries, in)
+			} else if live(in) {
+				v.stop(in, "job changed")
+			}
+		}
+		if !st.Done() {
+			if j.Spec.Every {
+				v.jobEvery(j, tries, &st)
+			} else {
+				v.jobOnce(j, tries, nil, &st)
+			}
+		}
+		if st != j.Status {
+			j.Status = st
+			save(v, j)
+		}
+	}
+}
+
+// jobOnce moves one run of j (on node, when not nil) along and reports
+// its phase into st.
+func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st *spec.JobStatus) {
+	var last *spec.Instance
+	st.Attempts = len(tries)
+	for _, in := range tries {
+		if in.Status.Phase == spec.PhaseSucceeded {
+			st.Phase, st.Finished, st.Message = spec.JobSucceeded, in.Status.Finished, ""
+			return
+		}
+		if running(in) {
+			if in.Status.Phase == spec.PhaseRunning {
+				st.Phase = spec.JobRunning
+			}
+			return
+		}
+		if last == nil || in.Created.After(last.Created) {
+			last = in
+		}
+	}
+	if len(tries) > j.Spec.RetryCount() {
+		st.Phase, st.Finished = spec.JobFailed, v.Now
+		if last != nil {
+			st.Message = fmt.Sprintf("failed %d times, last: %s", len(tries), last.Status.Message)
+		}
+		return
+	}
+	if last != nil {
+		wait := j.Spec.Backoff.D() << min(len(tries)-1, 10)
+		if v.Now.Before(last.Status.Finished.Add(wait)) {
+			st.Message = fmt.Sprintf("try %d failed (%s), next at %s", len(tries), last.Status.Message, last.Status.Finished.Add(wait).Format(time.RFC3339))
+			return
+		}
+	}
+	var name string
+	var ports map[string]int
+	if node != nil {
+		if why := v.fits(node, &j.Spec.Template); why != "" {
+			st.Message = node.Name + ": " + why
+			return
+		}
+		name, ports = node.Name, v.ports(node.Name, &j.Spec.Template)
+	} else {
+		var why string
+		name, ports, why = v.place(j.Ref(), &j.Spec.Template)
+		if name == "" {
+			st.Message = why
+			return
+		}
+	}
+	in := v.newInstance(spec.KindJob, j.Name, j.Generation, j.Labels, &j.Spec.Template, name, ports, "")
+	in.Spec.Restart, in.Spec.Deadline = spec.RestartNever, j.Spec.Deadline
+	save(v, in)
+	if st.Started.IsZero() {
+		st.Started = v.Now
+	}
+	st.Attempts = len(tries) + 1
+	st.Message = ""
+}
+
+// jobEvery runs j on each node that fits; it's done when every one of
+// them is, and failed when any ran out of tries.
+func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus) {
+	byNode := map[string][]*spec.Instance{}
+	for _, in := range tries {
+		byNode[in.Spec.Node] = append(byNode[in.Spec.Node], in)
+	}
+	all, done, failed, active := 0, 0, 0, 0
+	st.Attempts = 0
+	for _, name := range sorted(v.Nodes) {
+		n := v.Nodes[name]
+		if len(j.Spec.Placement.Nodes) > 0 && !j.Spec.Placement.Nodes.Matches(NodeLabels(n)) {
+			continue
+		}
+		if len(byNode[name]) == 0 && !schedulable(n) {
+			continue
+		}
+		all++
+		one := spec.JobStatus{Generation: j.Generation, Started: st.Started}
+		v.jobOnce(j, byNode[name], n, &one)
+		switch one.Phase {
+		case spec.JobSucceeded:
+			done++
+		case spec.JobFailed:
+			failed++
+			st.Message = name + ": " + one.Message
+		default:
+			active++
+		}
+		if st.Started.IsZero() {
+			st.Started = one.Started
+		}
+		st.Attempts += one.Attempts
+	}
+	switch {
+	case all == 0:
+		st.Message = "no node fits"
+	case failed > 0 && active == 0:
+		st.Phase, st.Finished = spec.JobFailed, v.Now
+	case done == all:
+		st.Phase, st.Finished, st.Message = spec.JobSucceeded, v.Now, ""
+	default:
+		st.Phase = spec.JobRunning
+	}
+}
+
+// ScheduledJob is the Job a schedule makes for a run at t.
+func ScheduledJob(s *spec.Schedule, t time.Time) *spec.Job {
+	labels := map[string]string{"schedule": s.Name}
+	for k, val := range s.Labels {
+		labels[k] = val
+	}
+	return &spec.Job{
+		Meta: spec.Meta{Kind: spec.KindJob, Name: s.Name + "-" + strconv.FormatInt(t.Unix(), 10), Labels: labels, Owner: s.Ref()},
+		Spec: s.Spec.Job,
+	}
+}
+
+func schedules(v *View) {
+	if len(v.Schedules) == 0 {
+		return
+	}
+	// Every schedule's jobs, by name, as this pass found them. A
+	// schedule only starts and removes jobs of its own, after it has
+	// looked at them, so the lists hold for the whole pass.
+	made := map[string][]*spec.Job{}
+	for _, jn := range sorted(v.Jobs) {
+		if j := v.Jobs[jn]; j.Owner != "" {
+			made[j.Owner] = append(made[j.Owner], j)
+		}
+	}
+	for _, name := range sorted(v.Schedules) {
+		s := v.Schedules[name]
+		st := s.Status
+		cron, err := spec.ParseCron(s.Spec.Cron)
+		if err != nil {
+			st.Message = err.Error()
+		} else if s.Spec.Suspend {
+			st.Next, st.Message = time.Time{}, "suspended"
+		} else {
+			loc := s.Spec.Location()
+			if st.Last.IsZero() && st.Next.IsZero() {
+				st.Message = ""
+				st.Next = cron.Next(v.Now.In(loc)).UTC()
+			} else if st.Next.IsZero() {
+				st.Next = cron.Next(v.Now.In(loc)).UTC()
+			}
+			if !st.Next.IsZero() && !v.Now.Before(st.Next) {
+				st.Message = v.fire(s, made[s.Ref()])
+				st.Last = v.Now
+				st.Next = cron.Next(v.Now.In(loc)).UTC()
+				if st.Message == "" {
+					st.LastJob = ScheduledJob(s, v.Now).Name
+				}
+			}
+		}
+		// Keep the newest finished jobs, delete the rest.
+		var finished []*spec.Job
+		for _, j := range made[s.Ref()] {
+			if j.Status.Done() {
+				finished = append(finished, j)
+			}
+		}
+		sort.Slice(finished, func(a, b int) bool { return finished[a].Created.After(finished[b].Created) })
+		for i, j := range finished {
+			if i >= s.Spec.KeepCount() {
+				remove(v, j, v.Jobs)
+			}
+		}
+		if st != s.Status {
+			s.Status = st
+			save(v, s)
+		}
+	}
+}
+
+// fire starts a run of s now, following its concurrency; it returns why
+// it didn't, or "". made is the jobs s has, by name.
+func (v *View) fire(s *spec.Schedule, made []*spec.Job) string {
+	var active []*spec.Job
+	for _, j := range made {
+		if !j.Status.Done() {
+			active = append(active, j)
+		}
+	}
+	if len(active) > 0 {
+		switch s.Spec.Concurrency {
+		case "allow":
+		case "replace":
+			for _, j := range active {
+				remove(v, j, v.Jobs)
+			}
+		default:
+			return "skipped " + v.Now.Format(time.RFC3339) + ": " + active[0].Name + " still running"
+		}
+	}
+	j := ScheduledJob(s, v.Now)
+	if v.Jobs[j.Name] != nil {
+		return ""
+	}
+	j.Status = spec.JobStatus{Phase: spec.JobPending}
+	v.Jobs[j.Name] = j
+	save(v, j)
+	return ""
+}

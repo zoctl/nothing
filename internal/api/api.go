@@ -1,0 +1,147 @@
+// Package api is the HTTP client for the cluster's API, used by the CLI
+// and by node agents.
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Error is a non-2xx answer.
+type Error struct {
+	Status  int
+	Message string
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%d: %s", e.Status, e.Message) }
+
+// IsNotFound reports a 404.
+func IsNotFound(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusNotFound
+}
+
+type Client struct {
+	Addrs  []string // base URLs, e.g. https://10.0.0.1:4650; tried in turn
+	HTTP   *http.Client
+	Token  string
+	mu     sync.Mutex
+	active int
+}
+
+// Do sends in as JSON (when not nil) and decodes the answer into out (when
+// not nil). A server that can't be reached, or answers 502 to 504, is
+// skipped for the next one.
+func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
+	_, err := c.do(ctx, 0, method, path, in, out)
+	return err
+}
+
+// DoWithin is Do giving each server at most d: one that takes the
+// request and never answers (its disk stalled) is skipped for the next
+// instead of holding the call up until ctx ends.
+func (c *Client) DoWithin(ctx context.Context, d time.Duration, method, path string, in, out any) error {
+	_, err := c.do(ctx, d, method, path, in, out)
+	return err
+}
+
+// Skip makes the next call start at the server after the one that
+// answered last, for a caller that answer was no use to.
+func (c *Client) Skip() {
+	c.mu.Lock()
+	c.active = (c.active + 1) % max(len(c.Addrs), 1)
+	c.mu.Unlock()
+}
+
+// Get is a GET that also returns the state index the answer is from, for
+// blocking queries with ?index=.
+func (c *Client) Get(ctx context.Context, path string, out any) (uint64, error) {
+	return c.do(ctx, 0, http.MethodGet, path, nil, out)
+}
+
+func (c *Client) do(ctx context.Context, d time.Duration, method, path string, in, out any) (uint64, error) {
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return 0, err
+		}
+	}
+	if len(c.Addrs) == 0 {
+		return 0, errors.New("no server addresses")
+	}
+	c.mu.Lock()
+	start := c.active
+	c.mu.Unlock()
+	var last error
+	for i := range c.Addrs {
+		k := (start + i) % len(c.Addrs)
+		actx, cancel := ctx, context.CancelFunc(func() {})
+		if d > 0 {
+			actx, cancel = context.WithTimeout(ctx, d)
+		}
+		idx, err := c.once(actx, c.Addrs[k], method, path, body, out)
+		cancel()
+		var ae *Error
+		if err == nil || (errors.As(err, &ae) && ae.Status < 502) || ctx.Err() != nil {
+			if err == nil {
+				c.mu.Lock()
+				c.active = k
+				c.mu.Unlock()
+			}
+			return idx, err
+		}
+		last = err
+	}
+	return 0, last
+}
+
+func (c *Client) once(ctx context.Context, base, method, path string, body []byte, out any) (uint64, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+path, r)
+	if err != nil {
+		return 0, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	idx, _ := strconv.ParseUint(resp.Header.Get("X-Nothing-Index"), 10, 64)
+	if resp.StatusCode/100 != 2 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if json.Unmarshal(b, &e) != nil || e.Error == "" {
+			e.Error = strings.TrimSpace(string(b))
+		}
+		return idx, &Error{Status: resp.StatusCode, Message: e.Error}
+	}
+	if out == nil {
+		return idx, nil
+	}
+	if w, ok := out.(io.Writer); ok {
+		_, err := io.Copy(w, resp.Body)
+		return idx, err
+	}
+	return idx, json.NewDecoder(resp.Body).Decode(out)
+}

@@ -1,0 +1,85 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, name, data string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad(t *testing.T) {
+	tok := write(t, "token", "secret\n")
+	c, err := Load(write(t, "a.yaml", `
+name: node1
+advertise: 10.0.0.3:4650
+servers: [10.0.0.3:4650]
+server: true
+tokenFile: `+tok+`
+runtimes: [exec, containerd]
+labels: {zone: a}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
+		t.Fatalf("%+v", c)
+	}
+
+	for _, bad := range []struct{ yaml, want string }{
+		{`{"advertise":"a:1","servers":["a:1"]}`, "token"},
+		{`{"advertise":"a:1","servers":["a:1"],"token":"x","etcd":{"listen":":2379"}}`, "needs server"},
+		{`{"servers":["a:1"],"token":"x"}`, "advertise"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ntypo: 1", "unknown field"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\nruntimes: [docker]", "docker"},
+		{"name: Bad_Name\nadvertise: a:1\nservers: [a:1]\ntoken: x", "name"},
+	} {
+		if _, err := Load(write(t, "b.yaml", bad.yaml)); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("%s: %v, want %q", bad.yaml, err, bad.want)
+		}
+	}
+}
+
+// The config zgap deploys must load once its vars are filled.
+func TestDeployConfig(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/agent.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := write(t, "token", "x")
+	// zgap.yaml's defaults, then an SSD and exec only.
+	for i, etcd := range []string{"null", `{"users":"etcd-users"}`} {
+		data, runtimes, tls := "/var/lib/nothing", "[]", "null"
+		if i == 1 {
+			data, runtimes = "/srv/ssd/nothing", `["exec"]`
+			tls = `{"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}`
+		}
+		r := strings.NewReplacer("${NAME}", "node1", "${ADVERTISE}", "10.0.0.3:4650",
+			"${SERVERS}", `["10.0.0.3:4650"]`, "${SERVER}", "true", "${VOLUMES}", `{"data":"/srv"}`, "${INGRESS}", ":8080",
+			"${LABELS}", `{"zone":"a"}`, "${ETCD}", etcd, "${DATA_DIR}", data, "${RUNTIMES}", runtimes, "${TLS}", tls, "/etc/nothing/token", tok)
+		c, err := Load(write(t, "agent.yaml", r.Replace(string(b))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Server || c.Ingress == nil || c.Volumes["data"] != "/srv" || c.Labels["zone"] != "a" {
+			t.Fatalf("%+v", c)
+		}
+		if c.DataDir != data || len(c.Runtimes) != i || i == 1 && c.Runtimes[0] != "exec" {
+			t.Fatalf("dataDir %q, runtimes %v", c.DataDir, c.Runtimes)
+		}
+		if (c.TLS != nil) != (i == 1) || c.TLS != nil && (c.TLS.Key != "/etc/nothing/tls/key.pem" || c.TLS.Plain) {
+			t.Fatalf("tls %s: %+v", tls, c.TLS)
+		}
+		if (c.Etcd != nil) != (etcd != "null") || c.Etcd != nil && c.Etcd.Users != "etcd-users" {
+			t.Fatalf("etcd %s: %+v", etcd, c.Etcd)
+		}
+	}
+}

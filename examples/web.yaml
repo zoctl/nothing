@@ -1,0 +1,30 @@
+# A web app from a release file, two replicas on different nodes, its
+# database URL from a Secret, reachable as web.example.com through every
+# agent's ingress and as web.nothing in the cluster's DNS.
+kind: Secret
+name: web
+spec:
+  data:
+    databaseURL: postgres://web:change-me@postgres.nothing:5432/web
+---
+kind: Service
+name: web
+labels: {team: web}
+spec:
+  replicas: 2
+  placement: {spread: node}
+  rollout: {surge: 1, unavailable: 0, minReady: 10s}
+  ports: [http]
+  run:
+    exec: local/web -listen :${port.http}
+    user: nobody
+    fetch:
+      - url: https://example.com/web-linux-arm64
+  env:
+    DATABASE_URL: ${secret.web.databaseURL}
+  ready: {http: /healthz, every: 10s, timeout: 2s}
+  resources: {cpu: 250, memory: 128}
+---
+kind: Route
+name: web
+spec: {host: web.example.com, service: web}

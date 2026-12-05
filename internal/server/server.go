@@ -1,0 +1,439 @@
+// Package server is a cluster server: a Raft member holding the objects,
+// the HTTP API, and, on the leader, the controllers that move the
+// cluster toward its specs.
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/cloud"
+	"github.com/zoctl/nothing/internal/ctrl"
+	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/raft"
+	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
+)
+
+type Config struct {
+	ID    string   // this server's advertised host:port; its Raft ID
+	Peers []string // every server's host:port, this one included
+	Dir   string   // Raft's directory
+	Token string   // cluster token; also keys the secrets
+
+	// HTTP carries Raft, forwarded writes and log requests to agents.
+	// Scheme is http or https.
+	HTTP   *http.Client
+	Scheme string
+	// CertEnds is when the certificate this server answers with ends,
+	// for its metrics; nil without TLS.
+	CertEnds func() time.Time
+
+	HeartbeatTTL time.Duration // a node silent this long is down (30s)
+	GCAge        time.Duration // finished service instances stay this long (15m)
+	NodeGC       time.Duration // down nodes are forgotten after this (24h)
+	Tick         time.Duration // controllers run at least this often (1s)
+	// ServerGC takes a server that hasn't answered the leader for this
+	// long out of Raft, as long as three stay; off when 0.
+	ServerGC time.Duration
+	// PoolEvery is how often the leader makes the clouds match the pools
+	// (15s); Groups makes a pool's cloud client (the real clouds when nil).
+	PoolEvery time.Duration
+	Groups    func(*spec.PoolSpec, map[string]string) (cloud.Group, error)
+
+	RaftHeartbeat, RaftElection time.Duration // tests shorten these
+	SnapshotEvery               uint64
+	Logf                        func(format string, args ...any)
+}
+
+type Server struct {
+	cfg   Config
+	raft  *raft.Node
+	store *store.Store
+	seal  *sealer
+
+	mu      sync.Mutex
+	beats   map[string]time.Time
+	leases  map[int64]time.Time  // KV leases' last keepalive, on the leader
+	gone    map[string]time.Time // nodes whose machines a pool ended, on the leader
+	leading bool
+	watched map[string]*watched // each kind's objects as the agents' watch sends them
+
+	views ctrl.Cache // the controllers' decoded objects; loop's alone
+
+	beforeWrite func() // tests: runs between a handler's read and its write
+
+	stop     chan struct{}
+	stopOnce sync.Once
+	closeErr error
+	wg       sync.WaitGroup
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.HeartbeatTTL == 0 {
+		cfg.HeartbeatTTL = 30 * time.Second
+	}
+	if cfg.Tick == 0 {
+		cfg.Tick = time.Second
+	}
+	if cfg.PoolEvery == 0 {
+		cfg.PoolEvery = 15 * time.Second
+	}
+	if cfg.Groups == nil {
+		cfg.Groups = defaultGroups
+	}
+	if cfg.Scheme == "" {
+		cfg.Scheme = "http"
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	s := &Server{cfg: cfg, store: store.New(), seal: newSealer(cfg.Token), beats: map[string]time.Time{}, leases: map[int64]time.Time{}, gone: map[string]time.Time{}, stop: make(chan struct{})}
+	n, err := raft.New(raft.Config{
+		ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, FSM: s.store,
+		Transport: &raft.HTTPTransport{Client: cfg.HTTP, Scheme: cfg.Scheme, Token: cfg.Token},
+		Heartbeat: cfg.RaftHeartbeat, ElectionTimeout: cfg.RaftElection, Logf: cfg.Logf,
+		SnapshotEvery: cfg.SnapshotEvery,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.raft = n
+	s.wg.Add(2)
+	go s.loop()
+	go s.poolLoop()
+	return s, nil
+}
+
+// Close stops the server and its Raft node; calling it again does nothing.
+func (s *Server) Close() error {
+	s.stopOnce.Do(func() {
+		close(s.stop)
+		s.wg.Wait()
+		// A leader gives its place away first: the cluster goes on at
+		// once, not after an election timeout without one. Servers of a
+		// version before this don't take it, and the election they hold
+		// is what stopping a leader always cost.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if err := s.raft.Handoff(ctx); err != nil {
+			s.cfg.Logf("server: %v", err)
+		}
+		cancel()
+		s.closeErr = s.raft.Close()
+	})
+	return s.closeErr
+}
+
+func (s *Server) Store() *store.Store { return s.store }
+func (s *Server) Raft() *raft.Node    { return s.raft }
+
+// AddServer makes the server at addr (its advertise host:port) a Raft
+// voter once it has caught up; RemoveServer takes one out. Leader only.
+func (s *Server) AddServer(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return s.raft.AddVoter(ctx, addr)
+}
+
+func (s *Server) RemoveServer(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return s.raft.RemoveVoter(ctx, addr)
+}
+
+// Join asks seeds (base URLs) to add this server until it's a voter or ctx
+// ends. A server that starts outside the configuration runs it.
+func (s *Server) Join(ctx context.Context, seeds []string) {
+	c := &api.Client{Addrs: seeds, HTTP: s.cfg.HTTP, Token: s.cfg.Token}
+	for wait := time.Second; ; wait = min(wait*2, 30*time.Second) {
+		if slices.Contains(s.raft.Peers(), s.cfg.ID) {
+			return
+		}
+		err := c.Do(ctx, http.MethodPost, "/v1/raft/join", map[string]string{"id": s.cfg.ID}, nil)
+		if err == nil {
+			s.cfg.Logf("raft: joined as %s", s.cfg.ID)
+			return
+		}
+		s.cfg.Logf("raft: joining: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// collectServers takes long-silent servers out of Raft (ServerGC).
+func (s *Server) collectServers(ctx context.Context) {
+	if s.cfg.ServerGC <= 0 {
+		return
+	}
+	silent := s.raft.Silent()
+	if len(silent) < 3 { // leader plus the rest; never below three
+		return
+	}
+	for id, d := range silent {
+		if d > s.cfg.ServerGC {
+			s.cfg.Logf("raft: removing %s, silent for %s", id, d.Round(time.Second))
+			if err := s.RemoveServer(ctx, id); err != nil {
+				s.cfg.Logf("raft: removing %s: %v", id, err)
+			}
+			return // one change at a time
+		}
+	}
+}
+
+// ScrapeToken is the token that reads only the metrics and the scrape
+// targets, for a Prometheus or vmagent: it can't write, read secrets or
+// give back the cluster token it comes from.
+func ScrapeToken(token string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	m.Write([]byte("nothing scrape"))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// Auth wraps h so every request needs the cluster token, or the scrape
+// token for GET /v1/metrics and /v1/targets.
+func Auth(token string, h http.Handler) http.Handler {
+	if token == "" {
+		return h
+	}
+	want := []byte("Bearer " + token)
+	scrape := []byte("Bearer " + ScrapeToken(token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := []byte(r.Header.Get("Authorization"))
+		if r.Method == http.MethodGet && (r.URL.Path == "/v1/metrics" || r.URL.Path == "/v1/targets") &&
+			subtle.ConstantTimeCompare(got, scrape) == 1 {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if subtle.ConstantTimeCompare(got, want) != 1 {
+			writeErr(w, http.StatusUnauthorized, errors.New("needs the cluster token"))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func newID() string {
+	var b [3]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])[:5]
+}
+
+// apply writes a batch through Raft, on the leader.
+func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, error) {
+	b.Time = time.Now().UTC()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	v, err := s.raft.Apply(ctx, store.Encode(b))
+	if err != nil {
+		return nil, err
+	}
+	if err, ok := v.(error); ok {
+		return nil, err
+	}
+	return v.(*store.Result), nil
+}
+
+// raceTries is how often a write based on a read is made again when
+// another write got in between.
+const raceTries = 5
+
+// applyFresh writes what plan makes of the state now, and has it plan
+// again when the write found the state changed since: the controllers'
+// status and the nodes' heartbeats move versions all the time, and they
+// aren't a conflict with what somebody asked for. A nil batch is nothing
+// to write.
+func (s *Server) applyFresh(ctx context.Context, plan func() (*store.Batch, error)) error {
+	for try := 1; ; try++ {
+		b, err := plan()
+		if err != nil || b == nil {
+			return err
+		}
+		if s.beforeWrite != nil {
+			s.beforeWrite()
+		}
+		res, err := s.apply(ctx, b)
+		if err == nil {
+			err = res.Err()
+		}
+		if err == nil || !errors.Is(err, store.ErrConflict) || try == raceTries {
+			return err
+		}
+	}
+}
+
+func (s *Server) loop() {
+	defer s.wg.Done()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { <-s.stop; cancel() }()
+	var seen uint64
+	for {
+		wait, wcancel := context.WithTimeout(ctx, s.cfg.Tick)
+		seen = s.store.Wait(wait, seen)
+		wcancel()
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(20 * time.Millisecond): // let a burst of writes land
+		}
+		if !s.raft.Ready() {
+			s.mu.Lock()
+			s.leading = false
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Lock()
+		fresh := !s.leading
+		if !s.leading {
+			// A new leader has no heartbeats yet: give every node a full TTL.
+			now := time.Now()
+			objs, _ := s.store.List(spec.KindNode, nil)
+			for _, o := range objs {
+				s.beats[o.Name] = now
+			}
+			s.leading = true
+		}
+		s.mu.Unlock()
+		if err := s.tick(ctx); err != nil && ctx.Err() == nil {
+			s.cfg.Logf("controllers: %v", err)
+		}
+		s.collectServers(ctx)
+		s.expireLeases(ctx, fresh)
+	}
+}
+
+func (s *Server) tick(ctx context.Context) error {
+	v, errs := s.views.Load(s.store)
+	for _, err := range errs {
+		s.cfg.Logf("controllers: %v", err)
+	}
+	s.mu.Lock()
+	v.Seen = maps.Clone(s.beats)
+	s.mu.Unlock()
+	v.Now, v.NewID, v.Leader = time.Now().UTC(), newID, s.cfg.ID
+	v.TTL, v.GCAge, v.NodeGC = s.cfg.HeartbeatTTL, s.cfg.GCAge, s.cfg.NodeGC
+	ops := ctrl.Run(v)
+	if len(ops) == 0 {
+		return nil
+	}
+	r, err := s.apply(ctx, &store.Batch{Ops: ops})
+	if err != nil {
+		return err
+	}
+	// Conflicts are writes that raced a node or a person: the next tick
+	// sees the new state.
+	for i, e := range r.Errors {
+		if e != "" && !strings.Contains(e, store.ErrConflict.Error()) {
+			s.cfg.Logf("controllers: %s: %s", opRef(ops[i]), e)
+		}
+	}
+	return nil
+}
+
+func opRef(op store.Op) string {
+	if op.Object != nil {
+		return op.Object.Ref()
+	}
+	return op.Kind + "/" + op.Name
+}
+
+// heartbeat records a node's heartbeat on the leader, writing the node
+// when it's new, changed or was down.
+func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat) error {
+	if err := spec.ValidName(name, 63); err != nil {
+		return err
+	}
+	// Read again when the node was written meanwhile (a cordon, the
+	// controllers), so news isn't refused and the agent left to look late.
+	err := s.applyFresh(ctx, func() (*store.Batch, error) {
+		n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: name}}
+		var version uint64
+		if o := s.store.Get(spec.KindNode, name); o != nil {
+			old, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			n, version = old, old.Version
+		}
+		st := hb.Status
+		st.Ready, st.Since, st.Message = true, n.Status.Since, ""
+		if !n.Status.Ready || n.Status.Since.IsZero() {
+			st.Since = time.Now().UTC()
+		}
+		a, _ := json.Marshal(n.Status)
+		b, _ := json.Marshal(st)
+		if version != 0 && string(a) == string(b) && maps.Equal(n.Labels, hb.Labels) {
+			return nil, nil
+		}
+		n.Labels, n.Status = hb.Labels, st
+		return &store.Batch{Ops: []store.Op{store.Put(n.Object()).IfVersion(version)}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.beats[name] = time.Now()
+	s.mu.Unlock()
+	return nil
+}
+
+// sealed is how a Secret's spec rests in the log and the snapshots.
+type sealed struct {
+	Sealed string `json:"sealed"`
+}
+
+func (s *Server) sealSecret(o *spec.Object) error {
+	var sp spec.SecretSpec
+	if err := json.Unmarshal(o.Spec, &sp); err != nil {
+		return err
+	}
+	b, err := s.seal.seal(o.Name, sp.Data)
+	if err != nil {
+		return err
+	}
+	o.Spec, _ = json.Marshal(sealed{base64.StdEncoding.EncodeToString(b)})
+	return nil
+}
+
+// openSecret returns a Secret's data; reveal false hides the values.
+func (s *Server) openSecret(o *spec.Object, reveal bool) (*spec.Object, error) {
+	var sl sealed
+	if err := json.Unmarshal(o.Spec, &sl); err != nil || sl.Sealed == "" {
+		return nil, fmt.Errorf("secret %s isn't sealed", o.Name)
+	}
+	b, err := base64.StdEncoding.DecodeString(sl.Sealed)
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.seal.open(o.Name, b)
+	if err != nil {
+		return nil, err
+	}
+	if !reveal {
+		for k := range data {
+			data[k] = ""
+		}
+	}
+	c := o.Clone()
+	c.Spec, _ = json.Marshal(spec.SecretSpec{Data: data})
+	c.History = nil
+	return c, nil
+}

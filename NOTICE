@@ -1,0 +1,9 @@
+nothing
+Copyright 2026 Zoxobit LLC
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+This product includes go.yaml.in/yaml/v3, under the MIT and Apache 2.0
+licenses (its LICENSE file), whose NOTICE reads:
+
+    Copyright 2011-2016 Canonical Ltd.

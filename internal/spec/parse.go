@@ -1,0 +1,589 @@
+package spec
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// document is one YAML document as written.
+type document struct {
+	Kind   string    `json:"kind"`
+	Name   string    `json:"name"`
+	Labels StringMap `json:"labels,omitempty"`
+	Spec   any       `json:"spec"`
+}
+
+// ParseYAML reads every document in data (separated by ---), checks each
+// strictly, and returns them with defaults filled in.
+func ParseYAML(data []byte) ([]*Object, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var out []*Object
+	for n := 1; ; n++ {
+		var raw any
+		err := dec.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("document %d: %w", n, err)
+		}
+		if raw == nil {
+			continue // an empty document
+		}
+		o, err := parseDoc(raw)
+		if err != nil {
+			return nil, fmt.Errorf("document %d: %w", n, err)
+		}
+		out = append(out, o)
+	}
+}
+
+// ParseJSON reads one object as the API carries it.
+func ParseJSON(data []byte) (*Object, error) {
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	return parseDoc(raw)
+}
+
+func parseDoc(raw any) (*Object, error) {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("not representable as JSON: %w", err)
+	}
+	var d document
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return nil, cleanErr(err)
+	}
+	kind, ok := KnownKind(d.Kind)
+	if !ok {
+		return nil, fmt.Errorf("kind %q: want one of %s", d.Kind, strings.Join(Applied, ", "))
+	}
+	if !isApplied(kind) {
+		return nil, fmt.Errorf("%s objects are written by the cluster, not applied", kind)
+	}
+	o := &Object{Meta: Meta{Kind: kind, Name: d.Name, Labels: map[string]string(d.Labels)}}
+	specJSON, _ := json.Marshal(d.Spec)
+	if d.Spec == nil {
+		specJSON = []byte("{}")
+	}
+	o.Spec = specJSON
+	if err := Check(o); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+func isApplied(kind string) bool {
+	for _, k := range Applied {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanErr turns encoding/json's messages into ones about the YAML.
+func cleanErr(err error) error {
+	s := err.Error()
+	s = strings.TrimPrefix(s, "json: ")
+	s = strings.ReplaceAll(s, "Go struct field ", "")
+	s = strings.ReplaceAll(s, "Go value of type ", "")
+	return errors.New(s)
+}
+
+// Check decodes o's spec strictly into its kind's type, fills in
+// defaults, validates it and stores the result back in o.Spec.
+func Check(o *Object) error {
+	if err := ValidName(o.Name, maxName(o.Kind)); err != nil {
+		return fmt.Errorf("%s: %w", o.Kind, err)
+	}
+	if err := validLabels(o.Labels); err != nil {
+		return fmt.Errorf("%s: %w", o.Ref(), err)
+	}
+	var target any
+	var validate func() error
+	switch o.Kind {
+	case KindService:
+		s := &ServiceSpec{}
+		target, validate = s, func() error { return s.validate() }
+	case KindJob:
+		s := &JobSpec{}
+		target, validate = s, func() error { return s.validate() }
+	case KindSchedule:
+		s := &ScheduleSpec{}
+		target, validate = s, func() error { return s.validate() }
+	case KindRoute:
+		s := &RouteSpec{}
+		target, validate = s, func() error { return s.validate() }
+	case KindSecret:
+		s := &SecretSpec{}
+		target, validate = s, func() error { return validKeys(s.Data) }
+	case KindConfig:
+		s := &ConfigSpec{}
+		target, validate = s, func() error { return validKeys(s.Data) }
+	case KindPool:
+		s := &PoolSpec{}
+		target, validate = s, func() error { return s.validate() }
+	case KindNode:
+		target, validate = &NodeSpec{}, func() error { return nil }
+	case KindInstance:
+		target, validate = &InstanceSpec{}, func() error { return nil }
+	default:
+		return fmt.Errorf("unknown kind %q", o.Kind)
+	}
+	spec := o.Spec
+	if len(spec) == 0 {
+		spec = []byte("{}")
+	}
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(target); err != nil {
+		return fmt.Errorf("%s spec: %w", o.Ref(), cleanErr(err))
+	}
+	if err := validate(); err != nil {
+		return fmt.Errorf("%s: %w", o.Ref(), err)
+	}
+	b, err := json.Marshal(target)
+	if err != nil {
+		return err
+	}
+	o.Spec = b
+	return nil
+}
+
+// maxName leaves room for what the cluster appends: instance names are
+// the service's plus "-" and up to 8 more.
+func maxName(kind string) int {
+	switch kind {
+	case KindService, KindJob:
+		return 50
+	case KindSchedule:
+		return 40 // its jobs add -<unix time>
+	}
+	return 63
+}
+
+var keyRE = regexp.MustCompile(`^[A-Za-z0-9_][-A-Za-z0-9_.]*$`)
+
+func validKeys(m StringMap) error {
+	for k := range m {
+		if !keyRE.MatchString(k) {
+			return fmt.Errorf("key %q: letters, digits, _, - and .", k)
+		}
+	}
+	return nil
+}
+
+var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func (t *Template) validate(job bool) error {
+	runs := map[string]*Run{"main": &t.Run}
+	if err := t.Run.validate("run"); err != nil {
+		return err
+	}
+	for i := range t.Sidecars {
+		s := &t.Sidecars[i]
+		if err := ValidName(s.Name, 30); err != nil {
+			return fmt.Errorf("sidecar: %w", err)
+		}
+		if runs[s.Name] != nil {
+			return fmt.Errorf("sidecar %q: name taken", s.Name)
+		}
+		runs[s.Name] = &s.Run
+		if err := s.Run.validate("sidecar " + s.Name); err != nil {
+			return err
+		}
+	}
+	ports, static := map[string]bool{}, map[int]bool{}
+	for _, p := range t.Ports {
+		if err := ValidName(p.Name, 15); err != nil {
+			return fmt.Errorf("port: %w", err)
+		}
+		if ports[p.Name] {
+			return fmt.Errorf("port %q twice", p.Name)
+		}
+		ports[p.Name] = true
+		if p.Port < 0 || p.Port > 65535 || p.To < 0 || p.To > 65535 {
+			return fmt.Errorf("port %q: out of range", p.Name)
+		}
+		if p.Port > 0 {
+			if static[p.Port] {
+				return fmt.Errorf("port %q: port %d twice", p.Name, p.Port)
+			}
+			static[p.Port] = true
+		}
+	}
+	for k := range t.Env {
+		if !envRE.MatchString(k) {
+			return fmt.Errorf("env %q: letters, digits and _", k)
+		}
+	}
+	for _, r := range runs {
+		for k := range r.Env {
+			if !envRE.MatchString(k) {
+				return fmt.Errorf("env %q: letters, digits and _", k)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range t.Files {
+		if err := relPath(f.Path); err != nil {
+			return fmt.Errorf("file %w", err)
+		}
+		if seen[path.Clean(f.Path)] {
+			return fmt.Errorf("file %q twice", f.Path)
+		}
+		seen[path.Clean(f.Path)] = true
+		if f.Mode != "" {
+			if m, err := strconv.ParseUint(f.Mode, 8, 32); err != nil || m > 0o7777 {
+				return fmt.Errorf("file %q: mode %q isn't an octal mode like 0640", f.Path, f.Mode)
+			}
+		}
+		switch {
+		case f.OnChange == "", f.OnChange == "restart", f.OnChange == "none":
+		case KnownSignal(f.OnChange):
+		default:
+			return fmt.Errorf("file %q: onChange %q: want restart, none or one of %s", f.Path, f.OnChange, strings.Join(Signals, ", "))
+		}
+	}
+	for _, m := range t.Volumes {
+		if m.Volume == "" || !strings.HasPrefix(m.Path, "/") {
+			return fmt.Errorf("volume %q: needs a volume and an absolute path", m.Volume)
+		}
+	}
+	probes := map[string]*Probe{"ready": t.Ready, "alive": t.Alive}
+	for role, p := range t.Roles {
+		if err := ValidName(role, 63); err != nil {
+			return fmt.Errorf("roles: %w", err)
+		}
+		if p == nil {
+			return fmt.Errorf("roles.%s: a probe", role)
+		}
+		probes["roles."+role] = p
+	}
+	if job && len(t.Roles) > 0 {
+		return errors.New("roles: only services have them")
+	}
+	for name, p := range probes {
+		if p == nil {
+			continue
+		}
+		if (p.HTTP == "") == !p.TCP {
+			return fmt.Errorf("%s: set http (a path) or tcp: true", name)
+		}
+		if p.HTTP != "" && !strings.HasPrefix(p.HTTP, "/") {
+			return fmt.Errorf("%s: http is a path starting with /", name)
+		}
+		if p.Port == "" {
+			if len(t.Ports) == 0 {
+				return fmt.Errorf("%s: no ports to probe", name)
+			}
+			p.Port = t.Ports[0].Name
+		}
+		if !ports[p.Port] {
+			return fmt.Errorf("%s: no port %q", name, p.Port)
+		}
+		if p.Every < 0 || p.Timeout < 0 || p.Grace < 0 || p.Failures < 0 {
+			return fmt.Errorf("%s: every, timeout, grace and failures can't be negative", name)
+		}
+		if p.Every == 0 {
+			p.Every = Duration(10 * time.Second)
+		}
+		if p.Timeout == 0 {
+			p.Timeout = Duration(2 * time.Second)
+		}
+		if p.Failures == 0 {
+			p.Failures = 3
+		}
+	}
+	if job && t.Alive != nil {
+		return errors.New("alive: jobs restart by retries, not probes")
+	}
+	switch t.Placement.Spread {
+	case "", "node":
+	default:
+		return fmt.Errorf("placement.spread %q: want node or nothing", t.Placement.Spread)
+	}
+	if err := validLabels(t.Labels); err != nil {
+		return err
+	}
+	if t.Stop != nil && t.Stop.Signal != "" && !KnownSignal(t.Stop.Signal) {
+		return fmt.Errorf("stop.signal %q: want one of %s", t.Stop.Signal, strings.Join(Signals, ", "))
+	}
+	if t.Stop != nil && t.Stop.Timeout < 0 {
+		return errors.New("stop.timeout can't be negative")
+	}
+	return nil
+}
+
+func (r *Run) validate(what string) error {
+	switch r.Runtime {
+	case "", RuntimeExec, RuntimeContainerd, RuntimeContainer:
+	default:
+		return fmt.Errorf("%s: runtime %q: want exec, containerd or container", what, r.Runtime)
+	}
+	if r.Runtime == RuntimeExec && r.Image != "" {
+		return fmt.Errorf("%s: an image needs a container runtime", what)
+	}
+	if r.Image == "" && r.Exec == "" {
+		return fmt.Errorf("%s: set exec (a command) or image", what)
+	}
+	if r.Image == "" && r.Runtime != "" && r.Runtime != RuntimeExec {
+		return fmt.Errorf("%s: runtime %s needs an image", what, r.Runtime)
+	}
+	if _, err := SplitCommand(r.Exec); err != nil {
+		return fmt.Errorf("%s: exec: %w", what, err)
+	}
+	for _, f := range r.Fetch {
+		if !strings.HasPrefix(f.URL, "https://") && !strings.HasPrefix(f.URL, "http://") && !strings.HasPrefix(f.URL, "file://") {
+			return fmt.Errorf("%s: fetch %q: http, https or file URLs", what, f.URL)
+		}
+		if f.To != "" {
+			if err := relPath(f.To); err != nil {
+				return fmt.Errorf("%s: fetch to %w", what, err)
+			}
+		}
+		if f.As != "" && (f.Unpack || strings.ContainsAny(f.As, `/\`) || f.As == "." || f.As == "..") {
+			return fmt.Errorf("%s: fetch as %q: a plain file name, and not with unpack", what, f.As)
+		}
+	}
+	return nil
+}
+
+// Signals are the ones a run can be stopped or told of a change with.
+var Signals = []string{"SIGHUP", "SIGINT", "SIGQUIT", "SIGKILL", "SIGTERM", "SIGUSR1", "SIGUSR2"}
+
+// KnownSignal is false for a name the nodes would have to guess at: they
+// take what they don't know for SIGTERM, so a typo in onChange would stop
+// the run on every change.
+func KnownSignal(s string) bool { return slices.Contains(Signals, s) }
+
+func relPath(p string) error {
+	if p == "" || filepath.IsAbs(p) || path.IsAbs(p) {
+		return fmt.Errorf("%q: want a path relative to the instance directory", p)
+	}
+	c := path.Clean(p)
+	if c == ".." || strings.HasPrefix(c, "../") {
+		return fmt.Errorf("%q leaves the instance directory", p)
+	}
+	return nil
+}
+
+func (s *ServiceSpec) validate() error {
+	if err := s.Template.validate(false); err != nil {
+		return err
+	}
+	if s.Every && (s.Replicas != nil || s.Stable) {
+		return errors.New("every runs one per node: drop replicas and stable")
+	}
+	if s.ReplicaCount() < 0 {
+		return errors.New("replicas can't be negative")
+	}
+	surge, unavail, _ := s.RolloutPolicy()
+	if surge < 0 || unavail < 0 {
+		return errors.New("rollout: surge and unavailable can't be negative")
+	}
+	if surge == 0 && unavail == 0 {
+		return errors.New("rollout: surge and unavailable can't both be 0, nothing could move")
+	}
+	if s.Rollout != nil && s.Rollout.MinReady < 0 {
+		return errors.New("rollout: minReady can't be negative")
+	}
+	if s.Stable && s.Rollout != nil && s.Rollout.Surge != nil && *s.Rollout.Surge > 0 {
+		return errors.New("rollout: stable instances replace in place, so surge has to be 0")
+	}
+	return nil
+}
+
+func (j *JobSpec) validate() error {
+	if err := j.Template.validate(true); err != nil {
+		return err
+	}
+	if j.RetryCount() < 0 {
+		return errors.New("retries can't be negative")
+	}
+	if j.Backoff < 0 || j.Deadline < 0 {
+		return errors.New("backoff and deadline can't be negative")
+	}
+	if j.Backoff == 0 {
+		j.Backoff = Duration(10 * time.Second)
+	}
+	return nil
+}
+
+func (s *ScheduleSpec) validate() error {
+	if _, err := ParseCron(s.Cron); err != nil {
+		return err
+	}
+	if s.Zone != "" {
+		if _, err := time.LoadLocation(s.Zone); err != nil {
+			return fmt.Errorf("zone %q: %v", s.Zone, err)
+		}
+	}
+	switch s.Concurrency {
+	case "":
+		s.Concurrency = "forbid"
+	case "forbid", "allow", "replace":
+	default:
+		return fmt.Errorf("concurrency %q: want forbid, allow or replace", s.Concurrency)
+	}
+	if s.KeepCount() < 0 {
+		return errors.New("keep can't be negative")
+	}
+	return s.Job.validate()
+}
+
+// zones keeps the time zones read so far: time.LoadLocation reads the
+// zone's file every time, and the controllers ask on every pass. Only
+// zones that exist are kept, so there are no more than the system has.
+var zones sync.Map // name to *time.Location
+
+// Location is the schedule's time zone.
+func (s *ScheduleSpec) Location() *time.Location {
+	if s.Zone == "" {
+		return time.UTC
+	}
+	if loc, ok := zones.Load(s.Zone); ok {
+		return loc.(*time.Location)
+	}
+	loc, err := time.LoadLocation(s.Zone)
+	if err != nil {
+		return time.UTC
+	}
+	zones.Store(s.Zone, loc)
+	return loc
+}
+
+func (r *RouteSpec) validate() error {
+	r.Host = strings.ToLower(strings.TrimSuffix(r.Host, "."))
+	if r.Host == "" || strings.ContainsAny(r.Host, "/: \t?#") {
+		return fmt.Errorf("host %q: a host name like web.example.com", r.Host)
+	}
+	if r.Path == "" {
+		r.Path = "/"
+	}
+	if !strings.HasPrefix(r.Path, "/") || strings.ContainsAny(r.Path, " \t?#") {
+		return fmt.Errorf("path %q: starts with /, with no spaces, ? or #", r.Path)
+	}
+	if err := ValidName(r.Service, 50); err != nil {
+		return fmt.Errorf("service: %w", err)
+	}
+	return nil
+}
+
+// ReadFiles reads YAML from each path; a directory gives its *.yaml and
+// *.yml files, sorted, not recursing. "-" is standard input.
+func ReadFiles(paths []string) ([]*Object, error) {
+	var out []*Object
+	for _, p := range paths {
+		var files []string
+		if p == "-" {
+			files = []string{"-"}
+		} else if st, err := os.Stat(p); err != nil {
+			return nil, err
+		} else if st.IsDir() {
+			ents, err := os.ReadDir(p)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range ents {
+				if ext := filepath.Ext(e.Name()); !e.IsDir() && (ext == ".yaml" || ext == ".yml") {
+					files = append(files, filepath.Join(p, e.Name()))
+				}
+			}
+			sort.Strings(files)
+		} else {
+			files = []string{p}
+		}
+		for _, f := range files {
+			var data []byte
+			var err error
+			if f == "-" {
+				data, err = io.ReadAll(os.Stdin)
+			} else {
+				data, err = os.ReadFile(f)
+			}
+			if err != nil {
+				return nil, err
+			}
+			objs, err := ParseYAML(data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f, err)
+			}
+			out = append(out, objs...)
+		}
+	}
+	seen := map[string]bool{}
+	for _, o := range out {
+		if seen[o.Ref()] {
+			return nil, fmt.Errorf("%s twice", o.Ref())
+		}
+		seen[o.Ref()] = true
+	}
+	return out, nil
+}
+
+// SplitCommand splits a command line on spaces, keeping 'single' and
+// "double" quoted parts together and taking \ as an escape outside single
+// quotes. There's no shell: no globs, pipes or variables.
+func SplitCommand(s string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	in := false
+	var quote rune
+	esc := false
+	for _, r := range s {
+		switch {
+		case esc:
+			cur.WriteRune(r)
+			esc = false
+		case r == '\\' && quote != '\'':
+			esc = true
+			in = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote = r
+			in = true
+		case r == ' ' || r == '\t' || r == '\n':
+			if in {
+				out = append(out, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if quote != 0 || esc {
+		return nil, fmt.Errorf("unfinished quote or escape in %q", s)
+	}
+	if in {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}

@@ -1,0 +1,17 @@
+# /etc/nothing/agent.yaml, filled in by zgap deploy (see zgap.yaml).
+name: ${NAME}
+dataDir: ${DATA_DIR}
+bind: ":4650"
+advertise: ${ADVERTISE}
+servers: ${SERVERS}
+server: ${SERVER}
+tokenFile: /etc/nothing/token
+tls: ${TLS}
+labels: ${LABELS}
+volumes: ${VOLUMES}
+# Runtimes are found (exec always, containerd when ctr answers) unless
+# RUNTIMES lists some.
+runtimes: ${RUNTIMES}
+dns: {listen: "127.0.0.1:5354"}
+ingress: {listen: "${INGRESS}"}
+etcd: ${ETCD}

@@ -1,0 +1,50 @@
+# The nothing agent as a systemd service. `make package ARCH=arm64` stages
+# this directory and the binary in build/pkg, sets the version, and writes
+# the bundle to dist/. Deploy it once per node, since each has its own name
+# and address:
+#
+#   zgap deploy dist/nothing-<version>-linux-arm64.zgap --sudo --target admin@10.0.0.11 \
+#     --set NAME=node1 --set ADVERTISE=10.0.0.11:4650 --set SERVER=true \
+#     --set 'SERVERS=["10.0.0.11:4650","10.0.0.12:4650","10.0.0.13:4650"]' \
+#     --set TOKEN="$(cat token)"
+#
+# A client-only node takes SERVER=false and the same SERVERS.
+zgap: 1
+name: nothing
+version: 0.0.0 # make package sets it
+os: linux
+description: nothing, a cluster scheduler in one binary
+vars:
+  NAME: {description: this node's name}
+  ADVERTISE: {description: "host:port the other agents reach this one on"}
+  SERVERS: {description: 'JSON list of every server''s advertise address'}
+  SERVER: {default: "false", description: true on the three servers}
+  TOKEN: {description: cluster token (nothing token makes one)}
+  TLS: {default: "null", description: 'JSON of the CA and this node''s certificate and key, there already (nothing cert): {"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}'}
+  LABELS: {default: "{}", description: 'JSON map of node labels, for placement'}
+  VOLUMES: {default: "{}", description: 'JSON map of host volume name to path'}
+  INGRESS: {default: ":8080", description: address the HTTP ingress listens on}
+  ETCD: {default: "null", description: 'servers only: JSON etcd settings, e.g. {"users":"etcd-users"}, for Patroni'}
+  DATA_DIR: {default: /var/lib/nothing, description: "Raft's log and the instance directories; the agent waits for its mount"}
+  RUNTIMES: {default: "[]", description: 'JSON list limiting the runtimes, e.g. ["exec"]; every one found when empty'}
+components:
+  - name: nothing
+    files:
+      - from: bin/nothing
+        to: /usr/local/bin/nothing
+        mode: "0755"
+      - from: agent.yaml
+        to: /etc/nothing/agent.yaml
+        template: true
+        mode: "0644"
+      - from: token
+        to: /etc/nothing/token
+        template: true
+        mode: "0600"
+      - from: nothing.service
+        to: /etc/systemd/system/nothing.service
+        template: true
+    after:
+      - systemctl daemon-reload && systemctl enable nothing && systemctl restart nothing
+      - run: sleep 2 && systemctl is-active nothing
+        description: check the agent is up

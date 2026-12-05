@@ -1,0 +1,398 @@
+// Package ingress is the agent's built-in HTTP router: a request whose Host
+// (and path prefix) matches a Route goes to one of its service's ready
+// instances. A route with backendTLS is dialed in TLS, the backend's
+// certificate checked for serverName under ca from that Secret, showing
+// its cert and key as the client's.
+package ingress
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// maxReplay is the largest request body kept to send to another instance.
+const maxReplay = 4 << 20
+
+type Config struct {
+	Logf func(format string, args ...any)
+	// TryFor is how long a request keeps trying other instances (5s).
+	TryFor time.Duration
+	// Transport replaces the dialing transport (tests).
+	Transport http.RoundTripper
+}
+
+type route struct {
+	name     string
+	service  string
+	path     string
+	backends []string // host:port
+	rt       http.RoundTripper
+	scheme   string
+	broken   string // why it can't be served: its TLS isn't set up
+}
+
+type Router struct {
+	cfg    Config
+	routes atomic.Pointer[map[string][]*route] // by host, longest path first
+	next   atomic.Uint64
+
+	// read is what the last Update read out of each object, by the
+	// object itself: a watch brings back the objects it brought before
+	// for everything that didn't change. Only Update touches it.
+	updating sync.Mutex
+	read     map[*spec.Object]any
+	spare    map[*spec.Object]any // the one before read, to fill next
+
+	mu       sync.Mutex
+	plain    http.RoundTripper
+	secure   map[string]*http.Transport // by secret contents and server name
+	lastWarn string
+}
+
+func New(cfg Config) *Router {
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.TryFor == 0 {
+		cfg.TryFor = 5 * time.Second
+	}
+	r := &Router{cfg: cfg, plain: cfg.Transport, secure: map[string]*http.Transport{}}
+	if r.plain == nil {
+		r.plain = newTransport(nil)
+	}
+	empty := map[string][]*route{}
+	r.routes.Store(&empty)
+	return r
+}
+
+func newTransport(tc *tls.Config) *http.Transport {
+	return &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSClientConfig:       tc,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 5 * time.Minute,
+		ForceAttemptHTTP2:     tc != nil,
+	}
+}
+
+// Update rebuilds the table from the cluster's Routes, Instances, Nodes
+// and Secrets (open).
+// backend is what a route needs of an instance: every watch brings every
+// instance of the cluster, and most of one is its template.
+type backend struct {
+	Node     string         `json:"node"`
+	Desired  string         `json:"desired"`
+	Ports    map[string]int `json:"ports"`
+	Template struct {
+		Ports []spec.Port `json:"ports"`
+	} `json:"template"`
+
+	// The address last made of it, and the node IP and port it was made
+	// from: the same again on the next watch, for nearly all of them.
+	ip   string
+	port int
+	addr string
+}
+
+// at is the backend's address on its node.
+func (b *backend) at(ip string, port int) string {
+	if b.addr == "" || b.ip != ip || b.port != port {
+		b.ip, b.port, b.addr = ip, port, net.JoinHostPort(ip, strconv.Itoa(port))
+	}
+	return b.addr
+}
+
+// backendOf is o as a backend, or nil for an instance that takes no
+// requests: its status is read first, and its spec only when it does.
+func backendOf(o *spec.Object) *backend {
+	var st struct {
+		Phase string `json:"phase"`
+		Ready bool   `json:"ready"`
+	}
+	if len(o.Status) == 0 || json.Unmarshal(o.Status, &st) != nil || st.Phase != spec.PhaseRunning || !st.Ready {
+		return nil
+	}
+	var in backend
+	if json.Unmarshal(o.Spec, &in) != nil || in.Desired != spec.DesiredRun {
+		return nil
+	}
+	return &in
+}
+
+func (r *Router) Update(objs []*spec.Object) {
+	r.updating.Lock()
+	defer r.updating.Unlock()
+	// As large as the cluster and filled on every watch: the one before
+	// last is emptied and used again.
+	read := r.spare
+	if read == nil {
+		read = make(map[*spec.Object]any, len(r.read))
+	}
+	clear(read)
+	defer func() { r.read, r.spare = read, r.read }()
+	ips := map[string]string{}
+	secrets := map[string]map[string]string{}
+	var routes []*spec.Route
+	instances := map[string][]*backend{} // by owner, the ones that take requests
+	for _, o := range objs {
+		switch o.Kind {
+		case spec.KindNode:
+			var st struct {
+				IP    string `json:"ip"`
+				Ready bool   `json:"ready"`
+			}
+			if json.Unmarshal(o.Status, &st) == nil && st.Ready {
+				ips[o.Name] = st.IP
+			}
+		case spec.KindSecret:
+			var s spec.SecretSpec
+			if json.Unmarshal(o.Spec, &s) == nil {
+				secrets[o.Name] = s.Data
+			}
+		case spec.KindRoute:
+			rt, ok := r.read[o].(*spec.Route)
+			if !ok {
+				var err error
+				if rt, err = spec.Decode[spec.RouteSpec, struct{}](o); err != nil {
+					continue
+				}
+			}
+			read[o] = rt
+			routes = append(routes, rt)
+		case spec.KindInstance:
+			in, ok := r.read[o].(*backend) // nil for one that takes no requests
+			if !ok {
+				in = backendOf(o)
+			}
+			read[o] = in
+			if in != nil {
+				instances[o.Owner] = append(instances[o.Owner], in)
+			}
+		}
+	}
+	m := map[string][]*route{}
+	used := map[http.RoundTripper]bool{}
+	for _, rt := range routes {
+		x := &route{name: rt.Name, service: rt.Spec.Service, path: rt.Spec.Path, scheme: "http"}
+		x.rt = r.plain
+		if rt.Spec.BackendTLS != "" {
+			serverName := rt.Spec.ServerName
+			if serverName == "" {
+				serverName = rt.Spec.Service + ".nothing"
+			}
+			t, err := r.transport(rt.Spec.BackendTLS, secrets[rt.Spec.BackendTLS], serverName)
+			if err != nil {
+				// Never in the clear instead: the route asked for TLS.
+				r.warn("ingress: route %s: %v", rt.Name, err)
+				x.broken = err.Error()
+			} else {
+				x.rt, x.scheme = t, "https"
+				used[t] = true
+			}
+		}
+		ins := instances[spec.KindService+"/"+rt.Spec.Service]
+		if len(ins) > 0 {
+			x.backends = make([]string, 0, len(ins))
+		}
+		for _, in := range ins {
+			port := rt.Spec.Port
+			if port == "" && len(in.Template.Ports) > 0 {
+				port = in.Template.Ports[0].Name
+			}
+			p, ok := in.Ports[port]
+			ip := ips[in.Node]
+			if !ok || ip == "" {
+				continue
+			}
+			x.backends = append(x.backends, in.at(ip, p))
+		}
+		sort.Strings(x.backends)
+		m[rt.Spec.Host] = append(m[rt.Spec.Host], x)
+	}
+	for _, list := range m {
+		sort.Slice(list, func(i, j int) bool {
+			if len(list[i].path) != len(list[j].path) {
+				return len(list[i].path) > len(list[j].path)
+			}
+			return list[i].name < list[j].name
+		})
+	}
+	r.routes.Store(&m)
+	// Transports of secrets that changed or went: requests on the way keep
+	// theirs, and its idle connections close.
+	r.mu.Lock()
+	for key, t := range r.secure {
+		if !used[t] {
+			delete(r.secure, key)
+			t.CloseIdleConnections()
+		}
+	}
+	r.mu.Unlock()
+}
+
+// transport is the TLS transport for a secret's ca, cert and key.
+func (r *Router) transport(secret string, data map[string]string, serverName string) (*http.Transport, error) {
+	if data == nil {
+		return nil, fmt.Errorf("no secret %q", secret)
+	}
+	key := data["ca"] + "\x00" + data["cert"] + "\x00" + data["key"] + "\x00" + serverName
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t := r.secure[key]; t != nil {
+		return t, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(data["ca"])) {
+		return nil, fmt.Errorf("secret %s has no usable ca", secret)
+	}
+	tc := &tls.Config{RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS12}
+	if data["cert"] != "" || data["key"] != "" {
+		cert, err := tls.X509KeyPair([]byte(data["cert"]), []byte(data["key"]))
+		if err != nil {
+			return nil, fmt.Errorf("secret %s cert and key: %v", secret, err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	t := newTransport(tc)
+	r.secure[key] = t
+	return t, nil
+}
+
+func (r *Router) warn(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if msg != r.lastWarn {
+		r.cfg.Logf("%s", msg)
+		r.lastWarn = msg
+	}
+}
+
+// copyBufs lends the proxy its 32K copy buffers, which it would make
+// anew for every response.
+type copyBufs struct{}
+
+var copyBuf = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
+
+func (copyBufs) Get() []byte  { return *copyBuf.Get().(*[]byte) }
+func (copyBufs) Put(b []byte) { copyBuf.Put(&b) }
+
+func (r *Router) match(host, path string) *route {
+	for _, rt := range (*r.routes.Load())[host] {
+		p := strings.TrimSuffix(rt.path, "/")
+		if p == "" || path == p || strings.HasPrefix(path, p+"/") {
+			return rt
+		}
+	}
+	return nil
+}
+
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	host := strings.ToLower(req.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(host, ".")
+	rt := r.match(host, req.URL.Path)
+	if rt == nil {
+		if req.URL.Path == "/healthz" {
+			fmt.Fprintln(w, "ok")
+			return
+		}
+		http.Error(w, "No service here.", http.StatusNotFound)
+		return
+	}
+	if rt.broken != "" {
+		http.Error(w, rt.service+" can't be reached: its route's TLS isn't set up.", http.StatusServiceUnavailable)
+		return
+	}
+	if len(rt.backends) == 0 {
+		http.Error(w, rt.service+" is down.", http.StatusServiceUnavailable)
+		return
+	}
+	// A request without a body moves on to another instance after any
+	// network error. One with a body of known, modest size (a log or
+	// metrics push) is kept so it can be sent again, but only after a
+	// failed dial, when no instance has seen it; a streamed body can't
+	// be replayed at all.
+	bodiless := req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
+	var body []byte
+	if !bodiless && req.ContentLength > 0 && req.ContentLength <= maxReplay {
+		b, err := io.ReadAll(io.LimitReader(req.Body, req.ContentLength))
+		req.Body.Close()
+		if err != nil {
+			http.Error(w, "reading the request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if int64(len(b)) != req.ContentLength {
+			http.Error(w, "the request's body ended early.", http.StatusBadRequest)
+			return
+		}
+		body = b
+	}
+	retry := bodiless || body != nil
+	// After a failed dial no instance has seen the request. After any
+	// other network error one may have, and only what's harmless to do
+	// twice goes to another.
+	repeatable := bodiless && (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions)
+	deadline := time.Now().Add(r.cfg.TryFor)
+	start := r.next.Add(1)
+	for attempt := 0; ; attempt++ {
+		target := &url.URL{Scheme: rt.scheme, Host: rt.backends[(start+uint64(attempt))%uint64(len(rt.backends))]}
+		if body != nil {
+			req.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		failed := false
+		proxy := &httputil.ReverseProxy{
+			BufferPool: copyBufs{},
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.Out.Host = req.Host
+				pr.SetXForwarded()
+			},
+			Transport:     rt.rt,
+			FlushInterval: -1,
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				var ne net.Error
+				var oe *net.OpError
+				dialed := (errors.As(err, &oe) && oe.Op == "dial") || strings.Contains(err.Error(), "connection refused")
+				dial := dialed || (repeatable && errors.As(err, &ne))
+				if retry && dial && time.Now().Before(deadline) {
+					failed = true
+					return
+				}
+				r.cfg.Logf("ingress: %s via %s: %v", host, target.Host, err)
+				http.Error(w, rt.service+" didn't answer.", http.StatusBadGateway)
+			},
+		}
+		proxy.ServeHTTP(w, req)
+		if !failed {
+			return
+		}
+		if attempt+1 >= len(rt.backends) {
+			select {
+			case <-req.Context().Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+}

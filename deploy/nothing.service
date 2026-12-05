@@ -1,0 +1,18 @@
+[Unit]
+Description=nothing agent
+After=network-online.target containerd.service
+Wants=network-online.target
+# A server started without its data would join the cluster as a new one.
+RequiresMountsFor=${DATA_DIR}
+
+[Service]
+ExecStart=/usr/local/bin/nothing agent -config /etc/nothing/agent.yaml
+Restart=always
+RestartSec=2
+# Stopping the agent stops its runs; give them their stop timeouts.
+TimeoutStopSec=90
+KillMode=mixed
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

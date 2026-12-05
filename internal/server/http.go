@@ -1,0 +1,846 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zoctl/nothing/internal/ctrl"
+	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/raft"
+	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
+)
+
+// Handler is the server's API, behind Auth:
+//
+//	POST   /v1/apply                         YAML or JSON objects; ?dry=1 only says what would change
+//	GET    /v1/objects/{kind}                ?selector=a=b&index=&wait=
+//	GET    /v1/objects/{kind}/{name}         ?reveal=1 shows a Secret's values
+//	DELETE /v1/objects/{kind}/{name}
+//	POST   /v1/objects/{kind}/{name}/rollback?generation=N (the one before when empty)
+//	POST   /v1/nodes/{name}/spec             {"unschedulable":true,"drain":true}
+//	POST   /v1/nodes/{name}/heartbeat        agents
+//	POST   /v1/nodes/{name}/status           agents: instance statuses
+//	GET    /v1/watch?kinds=A,B&index=&wait=  agents: everything of those kinds, Secrets open;
+//	                                         unchanged=1 for no objects when nothing is new,
+//	                                         delta=1 for only the ones written since index
+//	POST   /v1/schedules/{name}/run          a run now
+//	GET    /v1/instances/{name}/logs         ?run=&tail=&follow=1, from the node
+//	GET    /v1/top                           every node's CPU, memory and instances, from the agents
+//	GET    /v1/status                        Raft
+//	GET    /v1/metrics                       Raft and the cluster's objects, for Prometheus
+//	GET    /v1/targets                       Prometheus HTTP service discovery
+//	POST   /v1/raft/join                     {"id":"host:port"} adds a server once it caught up
+//	POST   /v1/raft/remove                   {"id":"host:port"} takes one out
+//	POST   /v1/certificates                  {"request":"PEM","days":N} signed by the CA in the Secret cluster-ca
+//	POST   /v1/kv                            a KV write (store.KVOp), for the etcd gateway
+//	POST   /v1/kv/keepalive                  {"id":N} renews a KV lease
+//	POST   /v1/raft/...                      Raft between servers
+//
+// Writes on a follower go to the leader. Objects, watches, logs and top
+// are read where they're asked, and a server that has just started
+// answers them 503 until it has caught up (read).
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	s.raft.Register(mux)
+	write := func(h http.HandlerFunc) http.HandlerFunc { return s.onLeader(h) }
+	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
+	mux.HandleFunc("GET /v1/objects/{kind}", s.read(s.handleList))
+	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))
+	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))
+	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback", write(s.handleRollback))
+	mux.HandleFunc("POST /v1/nodes/{name}/spec", write(s.handleNodeSpec))
+	mux.HandleFunc("POST /v1/nodes/{name}/heartbeat", write(s.handleHeartbeat))
+	mux.HandleFunc("POST /v1/nodes/{name}/status", write(s.handleStatus))
+	mux.HandleFunc("GET /v1/watch", s.read(s.handleWatch))
+	mux.HandleFunc("POST /v1/schedules/{name}/run", write(s.handleRunSchedule))
+	mux.HandleFunc("GET /v1/instances/{name}/logs", s.read(s.handleLogs))
+	mux.HandleFunc("GET /v1/top", s.read(s.handleTop))
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, s.store.Index(), s.raft.Status())
+	})
+	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
+	mux.HandleFunc("GET /v1/targets", s.handleTargets)
+	mux.HandleFunc("POST /v1/raft/join", write(s.member(s.AddServer)))
+	mux.HandleFunc("POST /v1/raft/remove", write(s.member(s.RemoveServer)))
+	mux.HandleFunc("POST /v1/certificates", s.handleCertificate)
+	mux.HandleFunc("POST /v1/kv", write(s.handleKV))
+	mux.HandleFunc("POST /v1/kv/keepalive", write(s.handleKeepalive))
+	return mux
+}
+
+func (s *Server) member(change func(context.Context, string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.ID == "" {
+			writeErr(w, http.StatusBadRequest, errors.New(`want {"id":"host:port"}`))
+			return
+		}
+		if err := change(r.Context(), req.ID); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, 0, s.raft.Status())
+	}
+}
+
+func writeJSON(w http.ResponseWriter, index uint64, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if index > 0 {
+		w.Header().Set("X-Nothing-Index", strconv.FormatUint(index, 10))
+	}
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// errCode maps an error to its HTTP status.
+func errCode(err error) int {
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		return http.StatusConflict
+	case errors.Is(err, raft.ErrNotLeader), errors.Is(err, raft.ErrLeadershipLost), errors.Is(err, raft.ErrClosed),
+		errors.Is(err, context.DeadlineExceeded):
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
+}
+
+// onLeader runs h here on the leader and sends the request to the leader
+// otherwise.
+func (s *Server) onLeader(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.raft.IsLeader() {
+			h(w, r)
+			return
+		}
+		leader := s.raft.Leader()
+		if leader == "" || leader == s.cfg.ID || r.Header.Get("X-Nothing-Forwarded") != "" {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("no leader yet"))
+			return
+		}
+		target := &url.URL{Scheme: s.cfg.Scheme, Host: leader}
+		proxy := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.Out.Header.Set("X-Nothing-Forwarded", s.cfg.ID)
+			},
+			Transport: s.cfg.HTTP.Transport,
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				writeErr(w, http.StatusBadGateway, fmt.Errorf("leader %s: %v", leader, err))
+			},
+		}
+		proxy.ServeHTTP(w, r)
+	}
+}
+
+var errStarting = errors.New("this server has just started and is still reading its log")
+
+// read runs h once this server holds what was committed before it started
+// (raft's CaughtUp). Until then its objects are the ones of its last
+// snapshot, which can be thousands of writes old: an agent that started
+// with its server took them for the cluster's, and ran its instances as
+// they were then. 503 sends the caller to the next server.
+func (s *Server) read(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.raft.CaughtUp() {
+			writeErr(w, http.StatusServiceUnavailable, errStarting)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// ApplyResult says what happened to one object.
+type ApplyResult struct {
+	Ref        string `json:"ref"`
+	Action     string `json:"action"` // created, changed, unchanged
+	Generation uint64 `json:"generation,omitempty"`
+}
+
+// maxApply is the largest body an apply takes.
+const maxApply = 8 << 20
+
+func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxApply+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(body) > maxApply {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("more than %d MiB in one apply", maxApply>>20))
+		return
+	}
+	var objs []*spec.Object
+	if t := bytes.TrimSpace(body); len(t) > 0 && (t[0] == '[' || t[0] == '{') {
+		var raw []json.RawMessage
+		if t[0] == '{' {
+			raw = []json.RawMessage{t}
+		} else if err := json.Unmarshal(t, &raw); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		for _, b := range raw {
+			o, err := spec.ParseJSON(b)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			objs = append(objs, o)
+		}
+	} else if objs, err = spec.ParseYAML(body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(objs) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("no objects"))
+		return
+	}
+	seen := map[string]bool{}
+	for _, o := range objs {
+		if seen[o.Ref()] {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s is there twice", o.Ref()))
+			return
+		}
+		seen[o.Ref()] = true
+	}
+	dry := r.URL.Query().Get("dry") != ""
+	// ?generation=N: only over that generation of the one object (0:
+	// only when it isn't there), for a read, a change and an apply back
+	// that mustn't undo what somebody else applied in between.
+	over, onlyOver := uint64(0), false
+	if g := r.URL.Query().Get("generation"); g != "" {
+		if over, err = strconv.ParseUint(g, 10, 64); err != nil || len(objs) != 1 {
+			writeErr(w, http.StatusBadRequest, errors.New("generation: a number, for an apply of one object"))
+			return
+		}
+		onlyOver = true
+	}
+	var results []ApplyResult
+	bad := false // the objects' fault, not the cluster's
+	err = s.applyFresh(r.Context(), func() (*store.Batch, error) {
+		var ops []store.Op
+		results = results[:0]
+		for _, o := range objs {
+			res := ApplyResult{Ref: o.Ref(), Action: "created"}
+			cur := s.store.Get(o.Kind, o.Name)
+			if onlyOver {
+				var have uint64
+				if cur != nil {
+					have = cur.Generation
+				}
+				if have != over {
+					return nil, fmt.Errorf("%w: %s is at generation %d, not %d", store.ErrConflict, o.Ref(), have, over)
+				}
+			}
+			if cur != nil {
+				res.Action, res.Generation = "changed", cur.Generation
+				if s.sameSpec(cur, o) {
+					res.Action = "unchanged"
+				} else {
+					res.Generation++
+				}
+			} else {
+				res.Generation = 1
+			}
+			results = append(results, res)
+			if res.Action == "unchanged" {
+				continue
+			}
+			// A copy: planning again starts from what was sent.
+			o = o.Clone()
+			if o.Kind == spec.KindSecret {
+				if err := s.sealSecret(o); err != nil {
+					bad = true
+					return nil, err
+				}
+			}
+			var v uint64
+			if cur != nil {
+				o.Owner, v = cur.Owner, cur.Version
+			}
+			ops = append(ops, store.Put(o).IfVersion(v))
+		}
+		if dry || len(ops) == 0 {
+			return nil, nil
+		}
+		return &store.Batch{Ops: ops, Atomic: true}, nil
+	})
+	if err != nil {
+		code := errCode(err)
+		if bad {
+			code = http.StatusBadRequest
+		}
+		writeErr(w, code, err)
+		return
+	}
+	writeJSON(w, s.store.Index(), results)
+}
+
+// sameSpec compares an applied object with what's stored; Secrets are
+// compared open.
+func (s *Server) sameSpec(cur, o *spec.Object) bool {
+	if !mapsEqual(cur.Labels, o.Labels) {
+		return false
+	}
+	a := cur.Spec
+	if cur.Kind == spec.KindSecret {
+		open, err := s.openSecret(cur, true)
+		if err != nil {
+			return false
+		}
+		a = open.Spec
+	}
+	var x, y any
+	json.Unmarshal(a, &x)
+	json.Unmarshal(o.Spec, &y)
+	xb, _ := json.Marshal(x)
+	yb, _ := json.Marshal(y)
+	return bytes.Equal(xb, yb)
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+func kindOf(w http.ResponseWriter, r *http.Request) (string, bool) {
+	kind, ok := spec.KnownKind(r.PathValue("kind"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no kind %q", r.PathValue("kind")))
+	}
+	return kind, ok
+}
+
+// wait blocks a read with ?index= until the kinds change past it, for
+// up to ?wait= (5m at most).
+func (s *Server) wait(r *http.Request, kinds ...string) {
+	index, _ := strconv.ParseUint(r.URL.Query().Get("index"), 10, 64)
+	if index == 0 {
+		return
+	}
+	d, err := time.ParseDuration(r.URL.Query().Get("wait"))
+	if err != nil || d <= 0 {
+		d = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), min(d, 5*time.Minute))
+	defer cancel()
+	s.store.Wait(ctx, index, kinds...)
+}
+
+func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+	kind, ok := kindOf(w, r)
+	if !ok {
+		return
+	}
+	sel, err := spec.ParseSelector(r.URL.Query().Get("selector"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.wait(r, kind)
+	if kind != spec.KindSecret && len(sel) == 0 {
+		// All of a kind, as a watch sends them: the JSON kept for the
+		// agents is the JSON of this list.
+		part, index := s.watchPart(kind)
+		w.Header().Set("Content-Type", "application/json")
+		if index > 0 {
+			w.Header().Set("X-Nothing-Index", strconv.FormatUint(index, 10))
+		}
+		io.WriteString(w, "[")
+		w.Write(part)
+		io.WriteString(w, "]\n")
+		return
+	}
+	// The index is the one the list was read at: a later one would let a
+	// blocking query from it sleep through a write that landed in between.
+	objs, index := s.store.List(kind, func(o *spec.Object) bool { return sel.Matches(o.Labels) })
+	out := make([]*spec.Object, 0, len(objs))
+	for _, o := range objs {
+		if kind == spec.KindSecret {
+			if o, err = s.openSecret(o, false); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		} else if len(o.History) > 0 {
+			// The stored one stays as it is: a copy of its fields, which
+			// is all that leaving the history out takes.
+			c := *o
+			c.History = nil
+			o = &c
+		}
+		out = append(out, o)
+	}
+	writeJSON(w, index, out)
+}
+
+func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
+	kind, ok := kindOf(w, r)
+	if !ok {
+		return
+	}
+	s.wait(r, kind)
+	index := s.store.KindIndex(kind) // before the read, so never newer than it
+	o := s.store.Get(kind, r.PathValue("name"))
+	if o == nil {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no %s %q", kind, r.PathValue("name")))
+		return
+	}
+	if kind == spec.KindSecret {
+		var err error
+		if o, err = s.openSecret(o, r.URL.Query().Get("reveal") != ""); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	writeJSON(w, index, o)
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	kind, ok := kindOf(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.apply(r.Context(), &store.Batch{Ops: []store.Op{store.Delete(kind, r.PathValue("name"))}})
+	if err == nil {
+		err = res.Err()
+	}
+	if err != nil {
+		code := errCode(err)
+		if errors.Is(err, store.ErrNotFound) {
+			code = http.StatusNotFound
+		}
+		writeErr(w, code, err)
+		return
+	}
+	writeJSON(w, s.store.Index(), map[string]string{"deleted": kind + "/" + r.PathValue("name")})
+}
+
+func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
+	kind, ok := kindOf(w, r)
+	if !ok {
+		return
+	}
+	want, _ := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
+	var out ApplyResult
+	missing := false
+	err := s.applyFresh(r.Context(), func() (*store.Batch, error) {
+		cur := s.store.Get(kind, r.PathValue("name"))
+		if cur == nil {
+			missing = true
+			return nil, fmt.Errorf("no %s %q", kind, r.PathValue("name"))
+		}
+		var rev *spec.Revision
+		for i := range cur.History { // newest first
+			h := &cur.History[i]
+			if (want == 0 && h.Generation < cur.Generation) || h.Generation == want {
+				rev = h
+				break
+			}
+		}
+		if rev == nil {
+			missing = true
+			return nil, fmt.Errorf("%s has no generation %d to go back to", cur.Ref(), want)
+		}
+		o := cur.Clone()
+		o.Spec, o.Status, o.History = rev.Spec, nil, nil
+		out = ApplyResult{Ref: o.Ref(), Action: "changed", Generation: cur.Generation + 1}
+		return &store.Batch{Ops: []store.Op{store.Put(o).IfVersion(cur.Version)}}, nil
+	})
+	if err != nil {
+		code := errCode(err)
+		if missing {
+			code = http.StatusNotFound
+		}
+		writeErr(w, code, err)
+		return
+	}
+	writeJSON(w, s.store.Index(), out)
+}
+
+func (s *Server) handleNodeSpec(w http.ResponseWriter, r *http.Request) {
+	var ns spec.NodeSpec
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&ns); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	missing := false
+	err := s.applyFresh(r.Context(), func() (*store.Batch, error) {
+		o := s.store.Get(spec.KindNode, r.PathValue("name"))
+		if o == nil {
+			missing = true
+			return nil, fmt.Errorf("no node %q", r.PathValue("name"))
+		}
+		n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
+		if err != nil {
+			return nil, err
+		}
+		n.Spec = ns
+		return &store.Batch{Ops: []store.Op{store.Put(n.Object()).IfVersion(o.Version)}}, nil
+	})
+	if err != nil {
+		code := errCode(err)
+		if missing {
+			code = http.StatusNotFound
+		}
+		writeErr(w, code, err)
+		return
+	}
+	writeJSON(w, s.store.Index(), ns)
+}
+
+func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var hb node.Heartbeat
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&hb); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	name := r.PathValue("name")
+	s.mu.Lock()
+	ended, gone := s.gone[name]
+	s.mu.Unlock()
+	if gone && time.Since(ended) < goneFor {
+		writeErr(w, http.StatusGone, fmt.Errorf("node %s's machine was ended by its pool", name))
+		return
+	}
+	if err := s.heartbeat(r.Context(), name, &hb); err != nil {
+		writeErr(w, errCode(err), err)
+		return
+	}
+	writeJSON(w, s.store.Index(), map[string]bool{"ok": true})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	var ups []node.StatusUpdate
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&ups); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	nodeName := r.PathValue("name")
+	var ops []store.Op
+	for _, u := range ups {
+		o := s.store.Get(spec.KindInstance, u.Name)
+		if o == nil || o.UID != u.UID {
+			continue // deleted, or made again: this status is old
+		}
+		var at struct {
+			Node string `json:"node"`
+		}
+		if json.Unmarshal(o.Spec, &at) != nil || at.Node != nodeName {
+			continue
+		}
+		b, _ := json.Marshal(u.Status)
+		if bytes.Equal(b, o.Status) {
+			// What the servers have: a write of it would be a new
+			// version of nothing, and a watch for every agent.
+			continue
+		}
+		op := store.Status(spec.KindInstance, u.Name, b)
+		op.UID = u.UID
+		ops = append(ops, op)
+	}
+	if len(ops) > 0 {
+		if _, err := s.apply(r.Context(), &store.Batch{Ops: ops}); err != nil {
+			writeErr(w, errCode(err), err)
+			return
+		}
+	}
+	writeJSON(w, s.store.Index(), map[string]int{"written": len(ops)})
+}
+
+func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
+	var kinds []string
+	for _, k := range strings.Split(r.URL.Query().Get("kinds"), ",") {
+		kind, ok := spec.KnownKind(k)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("no kind %q", k))
+			return
+		}
+		kinds = append(kinds, kind)
+	}
+	s.wait(r, kinds...)
+	out := node.Watch{Index: s.store.KindIndex(kinds...)}
+	// Nothing new for a watcher that can take that for an answer: its
+	// index back, and none of the objects it already has.
+	asked, _ := strconv.ParseUint(r.URL.Query().Get("index"), 10, 64)
+	if asked != 0 && asked == out.Index && r.URL.Query().Get("unchanged") != "" {
+		out.Unchanged = true
+		writeJSON(w, out.Index, out)
+		return
+	}
+	if asked != 0 && asked < out.Index && r.URL.Query().Get("delta") != "" {
+		s.watchDelta(w, kinds, asked, out.Index)
+		return
+	}
+	// Every agent asks for the same objects after every change: each
+	// kind's are put into JSON once and kept until one of them changes.
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Nothing-Index", strconv.FormatUint(out.Index, 10))
+	fmt.Fprintf(w, `{"index":%d,"objects":[`, out.Index)
+	sep := ""
+	for _, kind := range kinds {
+		if part, _ := s.watchPart(kind); len(part) > 0 {
+			io.WriteString(w, sep)
+			w.Write(part)
+			sep = ","
+		}
+	}
+	io.WriteString(w, "]}\n")
+}
+
+// watchDelta answers a watcher that has the objects as they were at
+// asked, and asked with delta=1: the objects written since, and every
+// object there is by ref, UID and version, in a full answer's order. The
+// watcher puts its own in that order, drops the ones not named, and asks
+// for everything again if one it's left with isn't at the version named.
+// An object's version is the index of its last write, so the ones past
+// asked are the ones that changed; the list was read after the index, so
+// it may hold a later write too, which the next answer sends again.
+func (s *Server) watchDelta(w http.ResponseWriter, kinds []string, asked, index uint64) {
+	var objs, live bytes.Buffer
+	for _, kind := range kinds {
+		list, _ := s.store.List(kind, nil)
+		for _, o := range list {
+			if o.Version > asked {
+				c := o
+				if kind == spec.KindSecret {
+					open, err := s.openSecret(o, true)
+					if err != nil {
+						// Left out of both: the watcher drops it, as
+						// it never got it in a full answer either.
+						s.cfg.Logf("watch: %v", err)
+						continue
+					}
+					c = open
+				} else if len(o.History) > 0 {
+					d := *o
+					d.History = nil
+					c = &d
+				}
+				b, err := json.Marshal(c)
+				if err != nil {
+					s.cfg.Logf("watch: %s: %v", o.Ref(), err)
+					continue
+				}
+				if objs.Len() > 0 {
+					objs.WriteByte(',')
+				}
+				objs.Write(b)
+			}
+			if live.Len() > 0 {
+				live.WriteByte(',')
+			}
+			live.WriteString(`{"ref":`)
+			live.Write(jsonQuote(o.Kind + "/" + o.Name))
+			live.WriteString(`,"uid":`)
+			live.Write(strconv.AppendUint(live.AvailableBuffer(), o.UID, 10))
+			live.WriteString(`,"version":`)
+			live.Write(strconv.AppendUint(live.AvailableBuffer(), o.Version, 10))
+			live.WriteByte('}')
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Nothing-Index", strconv.FormatUint(index, 10))
+	fmt.Fprintf(w, `{"index":%d,"delta":true,"objects":[`, index)
+	w.Write(objs.Bytes())
+	io.WriteString(w, `],"live":[`)
+	w.Write(live.Bytes())
+	io.WriteString(w, "]}\n")
+}
+
+// jsonQuote is s as a JSON string: as it is between quotes when it's
+// plain, which every name is.
+func jsonQuote(s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			b, _ := json.Marshal(s)
+			return b
+		}
+	}
+	b := make([]byte, 0, len(s)+2)
+	b = append(b, '"')
+	b = append(b, s...)
+	return append(b, '"')
+}
+
+// watched is one kind's objects as a watch sends them.
+type watched struct {
+	objs []*spec.Object
+	json []byte                  // the objects without their history, with commas between
+	each map[*spec.Object][]byte // every one's own, for the next time one of them changes
+}
+
+// watchPart is kind's objects as JSON for a watch, with commas between
+// them, and the index they were read at. Secrets are opened each time and
+// not kept.
+func (s *Server) watchPart(kind string) ([]byte, uint64) {
+	objs, index := s.store.List(kind, nil)
+	var had *watched
+	if kind != spec.KindSecret {
+		s.mu.Lock()
+		had = s.watched[kind]
+		s.mu.Unlock()
+		// The store replaces what it changes: the same objects are the
+		// same JSON.
+		if had != nil && slices.Equal(had.objs, objs) {
+			return had.json, index
+		}
+	}
+	var buf bytes.Buffer
+	var each map[*spec.Object][]byte
+	if kind != spec.KindSecret {
+		each = make(map[*spec.Object][]byte, len(objs))
+	}
+	if had != nil {
+		buf.Grow(len(had.json) + 512)
+	}
+	for _, o := range objs {
+		stored := o
+		if had != nil {
+			if b, ok := had.each[o]; ok {
+				if buf.Len() > 0 {
+					buf.WriteByte(',')
+				}
+				buf.Write(b)
+				each[o] = b
+				continue
+			}
+		}
+		if kind == spec.KindSecret {
+			open, err := s.openSecret(o, true)
+			if err != nil {
+				s.cfg.Logf("watch: %v", err)
+				continue
+			}
+			o = open
+		} else if len(o.History) > 0 {
+			c := *o
+			c.History = nil
+			o = &c
+		}
+		b, err := json.Marshal(o)
+		if err != nil {
+			s.cfg.Logf("watch: %s: %v", o.Ref(), err)
+			continue
+		}
+		if buf.Len() > 0 {
+			buf.WriteByte(',')
+		}
+		buf.Write(b)
+		if each != nil {
+			each[stored] = b
+		}
+	}
+	if kind != spec.KindSecret {
+		s.mu.Lock()
+		if s.watched == nil {
+			s.watched = map[string]*watched{}
+		}
+		s.watched[kind] = &watched{objs: objs, json: buf.Bytes(), each: each}
+		s.mu.Unlock()
+	}
+	return buf.Bytes(), index
+}
+
+func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
+	o := s.store.Get(spec.KindSchedule, r.PathValue("name"))
+	if o == nil {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no schedule %q", r.PathValue("name")))
+		return
+	}
+	sc, err := spec.Decode[spec.ScheduleSpec, spec.ScheduleStatus](o)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	j := ctrl.ScheduledJob(sc, time.Now().UTC())
+	j.Status = spec.JobStatus{Phase: spec.JobPending}
+	res, err := s.apply(r.Context(), &store.Batch{Ops: []store.Op{store.Put(j.Object()).IfVersion(0)}})
+	if err == nil {
+		err = res.Err()
+	}
+	if err != nil {
+		writeErr(w, errCode(err), err)
+		return
+	}
+	writeJSON(w, s.store.Index(), map[string]string{"job": j.Name})
+}
+
+// handleLogs fetches an instance's logs from the agent on its node.
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	o := s.store.Get(spec.KindInstance, r.PathValue("name"))
+	if o == nil {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no instance %q", r.PathValue("name")))
+		return
+	}
+	in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	no := s.store.Get(spec.KindNode, in.Spec.Node)
+	if no == nil {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("node %s is gone", in.Spec.Node))
+		return
+	}
+	n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](no)
+	if err != nil || n.Status.Address == "" {
+		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("node %s has no agent address", in.Spec.Node))
+		return
+	}
+	u := s.cfg.Scheme + "://" + n.Status.Address + "/v1/agent/instances/" + url.PathEscape(in.Name) + "/logs?" + r.URL.RawQuery
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u, nil)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.Header.Set("Authorization", r.Header.Get("Authorization"))
+	resp, err := s.cfg.HTTP.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("node %s: %v", in.Spec.Node, err))
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}

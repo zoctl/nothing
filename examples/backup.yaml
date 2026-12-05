@@ -1,0 +1,25 @@
+# A nightly database dump, never two at once.
+kind: Schedule
+name: postgres-backup
+spec:
+  cron: "30 2 * * *"
+  zone: America/Los_Angeles
+  concurrency: forbid
+  job:
+    retries: 2
+    backoff: 30s
+    placement:
+      nodes: {backups: "true"}
+    volumes:
+      - {volume: backups, path: /backups}
+    run:
+      exec: sh local/backup.sh
+    env:
+      PGPASSWORD: ${secret.postgres.password}
+    files:
+      - path: local/backup.sh
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          set -eu
+          pg_dumpall -h postgres.nothing -U postgres | gzip > /backups/$(date +%F).sql.gz

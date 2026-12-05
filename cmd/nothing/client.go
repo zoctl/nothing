@@ -1,0 +1,124 @@
+package main
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/zoctl/nothing/internal/api"
+)
+
+// defaultConfig is where nothing agent reads its config.
+const defaultConfig = "/etc/nothing/agent.yaml"
+
+// cli finds the cluster: NOTHING_ADDR, NOTHING_TOKEN and NOTHING_CACERT
+// when they're set, and whatever they leave out from this machine's
+// agent config, so a node needs no setup to run the commands.
+func cli() *api.Client {
+	f := discover(os.Getenv("NOTHING_CONFIG"))
+	if v := os.Getenv("NOTHING_ADDR"); v != "" {
+		f.addrs = strings.Split(v, ",")
+	}
+	if len(f.addrs) == 0 {
+		f.addrs = []string{"http://127.0.0.1:4650"}
+	}
+	if v := os.Getenv("NOTHING_CACERT"); v != "" {
+		f.ca = v
+	}
+	if v := os.Getenv("NOTHING_TOKEN"); v != "" {
+		f.token = v
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if f.ca != "" {
+		pool, err := caPool(f.ca)
+		if err != nil {
+			// Said here: without it the request fails on a certificate
+			// "signed by unknown authority", which names nothing.
+			fmt.Fprintln(os.Stderr, "nothing: the CA isn't used:", err)
+		} else {
+			tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		}
+	}
+	return &api.Client{Addrs: f.addrs, HTTP: &http.Client{Transport: tr}, Token: f.token}
+}
+
+// caPool is the CA certificates in the file at path.
+func caPool(path string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("%s: no certificates in it", path)
+	}
+	return pool, nil
+}
+
+// found is what an agent config says about reaching the cluster.
+type found struct {
+	addrs     []string
+	ca, token string
+}
+
+// discover reads the agent config at path (defaultConfig when empty):
+// its servers as URLs, this agent first when it's one of them, its CA,
+// and its token when this user may read it. A missing or unreadable
+// config finds nothing.
+func discover(path string) (f found) {
+	if path == "" {
+		path = defaultConfig
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return f
+	}
+	// Only the fields needed here, so a newer agent's config still reads.
+	var c struct {
+		Advertise string   `yaml:"advertise"`
+		Servers   []string `yaml:"servers"`
+		Server    bool     `yaml:"server"`
+		Token     string   `yaml:"token"`
+		TokenFile string   `yaml:"tokenFile"`
+		TLS       *struct {
+			CA string `yaml:"ca"`
+		} `yaml:"tls"`
+	}
+	if yaml.Unmarshal(b, &c) != nil {
+		return f
+	}
+	scheme := "http://"
+	if c.TLS != nil {
+		scheme = "https://"
+		f.ca = c.TLS.CA
+	}
+	var hosts []string
+	if c.Server && c.Advertise != "" {
+		hosts = append(hosts, c.Advertise)
+	}
+	for _, s := range c.Servers {
+		if s != "" && !slices.Contains(hosts, s) {
+			hosts = append(hosts, s)
+		}
+	}
+	for _, h := range hosts {
+		f.addrs = append(f.addrs, scheme+h)
+	}
+	f.token = c.Token
+	// Only a plain file: an agent started with tokenFile /dev/stdin gets
+	// its token from its service manager, and reading it here would hang.
+	if c.TokenFile != "" {
+		if st, err := os.Stat(c.TokenFile); err == nil && st.Mode().IsRegular() {
+			if b, err := os.ReadFile(c.TokenFile); err == nil {
+				f.token = strings.TrimSpace(string(b))
+			}
+		}
+	}
+	return f
+}
