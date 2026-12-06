@@ -1,0 +1,68 @@
+# Run a cluster
+
+Each node gets `/etc/nothing/agent.yaml`:
+
+```yaml
+name: node1
+advertise: 10.0.0.11:4650
+servers: [10.0.0.11:4650, 10.0.0.12:4650, 10.0.0.13:4650]
+server: true
+tokenFile: /etc/nothing/token
+labels: {ssd: "true"}
+volumes: {pgdata: /srv/pgdata}
+ingress: {listen: ":8080"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `advertise` | host:port the others reach this agent on; a server's is its Raft ID |
+| `servers` | every server's `advertise`, the same list everywhere |
+| `server` | this agent is a server; leave false on client-only nodes |
+| `token`, `tokenFile` | the cluster token (`nothing token` makes one). Every request needs it, and it keys the secrets |
+| `ip` | where instances' ports are; the host of `advertise` when empty |
+| `bind` | `:4650` |
+| `dataDir` | `/var/lib/nothing`: Raft's log and snapshots, instance directories |
+| `labels` | what placement selects on |
+| `volumes` | host volumes: name to path |
+| `cpu`, `memory` | millicores and MiB to offer; the whole machine when 0 |
+| `runtimes` | limit to some of `exec`, `containerd`, `container`; every one found when empty |
+| `containerd` | `ctr` (found on `PATH`), `namespace` (`k8s.io`, where zgap imports images) |
+| `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
+| `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`) |
+| `ingress` | `listen`; no ingress when absent |
+| `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
+| `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
+| `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off): a server silent this long leaves Raft, as long as three stay |
+
+Ship it with zgap, once per node (`deploy/zgap.yaml` lists the vars),
+from a release's package or one `make package` built:
+
+```sh
+zgap deploy nothing-0.1.0-linux-arm64.zgap --sudo --target admin@10.0.0.11 \
+  --set NAME=node1 --set ADVERTISE=10.0.0.11:4650 --set SERVER=true \
+  --set 'SERVERS=["10.0.0.11:4650","10.0.0.12:4650","10.0.0.13:4650"]' \
+  --set TOKEN="$(cat token)"
+```
+
+Restarting an agent (an upgrade) stops its runs and starts the same
+instances again when it's back. It tells the servers first that they
+aren't ready and hold no roles, so the names and the ingress stop sending
+callers before the runs get their signals; with no server answering it
+stops them after 5s all the same. A node silent for 30s is down: its
+instances are lost and placed elsewhere.
+
+## Servers
+
+`servers` is where an agent finds the cluster. A server whose `advertise`
+isn't among the running servers joins them: it catches up as a learner,
+then votes. `nothing raft` lists them, `nothing raft add HOST:PORT` and
+`nothing raft remove HOST:PORT` change them by hand (one change at a
+time), and `tuning.serverGC` drops a server that stopped answering, never
+going below three.
+
+A server that has just started holds the objects of its last snapshot
+until a leader tells it how far its log is committed. It answers reads
+(objects, watches, the etcd gateway) with 503 until then, and callers go
+to the next server; `nothing raft` shows it as `caught_up: false`. An
+agent leaves aside a server that is behind what it last saw, and takes it
+only after a minute with nothing newer.

@@ -1,0 +1,56 @@
+# TLS
+
+Without `tls` everything is plain HTTP, the token in every request with
+it: fine on a network nobody else is on, and not otherwise. With it, each
+node has the cluster CA's certificate and its own certificate and key,
+which `nothing cert` makes. The CA's key is in no file: `ca` prints it,
+for wherever secrets are kept, and `sign` takes it from `NOTHING_CA_KEY`.
+A node's key is made on the node and stays there.
+
+```sh
+# once: the certificate in ca.pem, the key straight into a vault
+nothing cert ca -cert ca.pem | vault kv put secret/nothing ca-key=-
+# on each node, with every name and address it's reached by:
+nothing cert request -key /etc/nothing/tls/key.pem node1 10.0.0.11 localhost 127.0.0.1 > node1.csr
+# where the CA's key can be read:
+NOTHING_CA_KEY="$(vault kv get -field=ca-key secret/nothing)" nothing cert sign -ca ca.pem < node1.csr > cert.pem
+```
+
+```yaml
+tls: {ca: /etc/nothing/tls/ca.pem, cert: /etc/nothing/tls/cert.pem, key: /etc/nothing/tls/key.pem}
+```
+
+The zgap package writes that block from `--set TLS='{"ca":...}'`, the
+three files being on the node already.
+
+`nothing cert check -ca ca.pem -cert cert.pem -days 60 node1 10.0.0.11`
+fails when a certificate lacks a name or ends within the days, each
+server's `/v1/metrics` says when its certificate ends
+(`nothing_tls_certificate_not_after_seconds`), and a renewed certificate
+is served without a restart. Go's TLS defaults are
+left as they are (TLS 1.3 with the X25519MLKEM768 key exchange between
+agents). Off a node the commands take `NOTHING_ADDR=https://...` and
+`NOTHING_CACERT=ca.pem`; on one they read the config. The ingress stays
+HTTP: put what terminates TLS for the outside in front of it.
+
+A machine a pool makes has nobody to sign for it. Give the cluster its
+CA as the Secret `cluster-ca` (`cert` and `key`) and such a machine asks
+for its certificate before its agent starts, with the CA's certificate
+and the token it was given:
+
+```sh
+NOTHING_CONFIG=/etc/nothing/agent.yaml nothing cert issue \
+  -key /etc/nothing/tls/key.pem -cert /etc/nothing/tls/cert.pem "$(hostname)" "$address"
+```
+
+Any server signs, for 825 days at most. That gives away nothing the
+token doesn't: whoever has it reads every Secret. Without the Secret the
+cluster signs nothing.
+
+A running cluster switches without stopping: give every node its
+certificate and `tls` with `plain: true`, one at a time. Such a node
+answers TLS and plain HTTP on the same ports, and falls back to plain
+for a server that doesn't answer a TLS handshake (never for one whose
+certificate is wrong). Once all have it, take `plain` out, again one at
+a time. Until then someone in the path can still make two nodes talk in
+the clear.
