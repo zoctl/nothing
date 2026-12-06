@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.svg">
+  <img src="docs/icon.svg" width="72" alt="">
+</picture>
+
 # nothing
 
 A cluster scheduler in one Go binary. Every node runs `nothing agent`.
