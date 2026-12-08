@@ -93,6 +93,38 @@ func TestGCImages(t *testing.T) {
 	}
 }
 
+// The CRI plugin's sha256: ref goes with the image's last name, as ctr
+// lists them, or it keeps the content on its own.
+func TestRemoveImageCRIIDs(t *testing.T) {
+	const ls = `REF                                     TYPE                                    DIGEST        SIZE     PLATFORMS   LABELS
+docker.io/victoriametrics/vmagent:v1    application/vnd.oci.image.index.v1+json sha256:aaa    14.9 MiB linux/arm64 io.cri-containerd.image=managed
+sha256:806f                             application/vnd.oci.image.index.v1+json sha256:aaa    14.9 MiB linux/arm64 io.cri-containerd.image=managed
+docker.io/library/busybox:1             application/vnd.oci.image.index.v1+json sha256:bbb    887 KiB  linux/arm64 io.cri-containerd.image=managed
+docker.io/library/busybox:latest        application/vnd.oci.image.index.v1+json sha256:bbb    887 KiB  linux/arm64 io.cri-containerd.image=managed
+sha256:dd49                             application/vnd.oci.image.index.v1+json sha256:bbb    887 KiB  linux/arm64 io.cri-containerd.image=managed
+`
+	for image, want := range map[string][]string{
+		"docker.io/victoriametrics/vmagent:v1": {"sha256:806f"},
+		"docker.io/library/busybox:1":          nil, // busybox:latest has it still
+		"docker.io/library/nginx:latest":       nil,
+	} {
+		if got := criIDs(ls, image); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", image, got, want)
+		}
+	}
+	dir := t.TempDir()
+	args := filepath.Join(dir, "args")
+	os.WriteFile(filepath.Join(dir, "ls"), []byte(ls), 0o644)
+	ctr := filepath.Join(dir, "ctr")
+	os.WriteFile(ctr, []byte("#!/bin/sh\necho \"$*\" >> "+args+"\n[ \"$3 $4 $5\" = \"images ls \" ] && cat "+filepath.Join(dir, "ls")+"\nexit 0\n"), 0o755)
+	if err := Containerd(ctr, "k8s.io").(imageRemover).RemoveImage(context.Background(), "docker.io/victoriametrics/vmagent:v1"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(args); !strings.Contains(string(b), "-n k8s.io images rm --sync docker.io/victoriametrics/vmagent:v1 sha256:806f\n") {
+		t.Errorf("ctr calls:\n%s", b)
+	}
+}
+
 // A finished instance's files go but its logs, with the workspace only
 // finished instances name; a running one's stay.
 func TestGCFiles(t *testing.T) {

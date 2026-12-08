@@ -234,15 +234,49 @@ func (c containerd) Pull(ctx context.Context, image string) (bool, error) {
 }
 
 // RemoveImage removes image and, with --sync, the content and snapshots
-// only it held. One that's gone already is removed.
+// only it held. One that's gone already is removed. The CRI plugin keeps
+// a sha256:<id> ref beside every image it sees in its namespace, and
+// outlives the name: those go too when no other name has the image.
 func (c containerd) RemoveImage(ctx context.Context, image string) error {
-	_, err := c.ctl(ctx, "images", "rm", "--sync", image)
+	refs := []string{image}
+	if out, err := c.ctl(ctx, "images", "ls"); err == nil {
+		refs = append(refs, criIDs(out, image)...)
+	}
+	_, err := c.ctl(ctx, append([]string{"images", "rm", "--sync"}, refs...)...)
 	if err != nil {
 		if out, lerr := c.ctl(ctx, "images", "ls", "-q", "name=="+image); lerr == nil && out == "" {
 			return nil
 		}
 	}
 	return err
+}
+
+// criIDs reads ctr images ls (REF TYPE DIGEST ...) for the sha256: refs
+// with image's digest, none when another name has it too.
+func criIDs(ls, image string) []string {
+	byDigest := map[string][]string{}
+	digest := ""
+	for line := range strings.SplitSeq(ls, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[0] == "REF" {
+			continue
+		}
+		byDigest[f[2]] = append(byDigest[f[2]], f[0])
+		if f[0] == image {
+			digest = f[2]
+		}
+	}
+	var ids []string
+	for _, ref := range byDigest[digest] {
+		switch {
+		case ref == image:
+		case strings.HasPrefix(ref, "sha256:"):
+			ids = append(ids, ref)
+		default:
+			return nil
+		}
+	}
+	return ids
 }
 
 func (c containerd) Cleanup(id, _ string) {

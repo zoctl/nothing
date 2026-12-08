@@ -60,7 +60,8 @@ Every `gc.every` each agent removes what runs here left behind:
 - images it pulled itself that no run here has used for `gc.images`.
   Images it found there already (imported by zgap, on a node with no
   registry, say) are never its to remove. The ones it pulled are listed
-  in `dataDir/images.json`.
+  in `dataDir/images.json`. With containerd the `sha256:` ref its CRI
+  plugin keeps beside an image goes too, or the content would stay.
 - the files of instances that succeeded, failed or were stopped
   `gc.files` ago: downloads, rendered files, env files. Their logs stay
   for `nothing logs` until the instance is deleted.
