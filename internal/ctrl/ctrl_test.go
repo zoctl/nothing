@@ -342,18 +342,18 @@ func TestReplicasRollout(t *testing.T) {
 }
 
 func TestMoveToPreferred(t *testing.T) {
-	s := newSim(t, "home")
+	s := newSim(t, "base")
 	s.apply(`
 kind: Service
-name: grafana
+name: web
 spec:
-  run: {exec: grafana}
+  run: {exec: web}
   ports: [http]
   placement: {prefer: {spot: "true"}}
 `)
 	s.tick(time.Second)
 	s.tick(time.Second)
-	if got := nodesOf(s.instances("Service/grafana")); got != "home" {
+	if got := nodesOf(s.instances("Service/web")); got != "base" {
 		t.Fatalf("on %s", got)
 	}
 	// The spot machine comes; nothing moves until it's settled.
@@ -366,23 +366,23 @@ spec:
 	}
 	spot(s.now)
 	s.tick(time.Minute)
-	if got := nodesOf(s.instances("Service/grafana")); got != "home" {
+	if got := nodesOf(s.instances("Service/web")); got != "base" {
 		t.Fatalf("moved before the node settled: %s", got)
 	}
 	s.tick(5 * time.Minute) // starts the extra one on spot
-	s.tick(time.Second)     // it's ready: home's stops
+	s.tick(time.Second)     // it's ready: base's stops
 	s.tick(time.Second)
-	if got := nodesOf(s.instances("Service/grafana")); got != "spot" {
+	if got := nodesOf(s.instances("Service/web")); got != "spot" {
 		t.Fatalf("after the move: %s", got)
 	}
-	if st := s.service("grafana").Status; st.Moving != "" || st.Replicas != 1 {
+	if st := s.service("web").Status; st.Moving != "" || st.Replicas != 1 {
 		t.Fatalf("status %+v", st)
 	}
-	// Preempted: back home. When the machine returns it moves again, even
+	// Preempted: back to base. When the machine returns it moves again, even
 	// within the hour, since the node is new.
 	s.stuck["spot"] = true
 	s.tick(time.Minute)
-	if got := nodesOf(s.instances("Service/grafana")); got != "home" {
+	if got := nodesOf(s.instances("Service/web")); got != "base" {
 		t.Fatalf("after the preemption: %s", got)
 	}
 	delete(s.stuck, "spot")
@@ -391,7 +391,7 @@ spec:
 	s.tick(6 * time.Minute)
 	s.tick(time.Second)
 	s.tick(time.Second)
-	if got := nodesOf(s.instances("Service/grafana")); got != "spot" {
+	if got := nodesOf(s.instances("Service/web")); got != "spot" {
 		t.Fatalf("after it came back: %s", got)
 	}
 }
