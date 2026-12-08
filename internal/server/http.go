@@ -781,7 +781,7 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sc.Spec.Workflow != "" {
-		out, code, err := s.startRun(r.Context(), sc.Spec.Workflow, sc.Spec.Inputs, sc.Ref(), map[string]string{"schedule": sc.Name})
+		out, code, err := s.startRun(r.Context(), sc.Spec.Workflow, ctrl.StartRequest{Inputs: sc.Spec.Inputs, By: sc.Ref(), Labels: map[string]string{"schedule": sc.Name}})
 		if err != nil {
 			writeErr(w, code, err)
 			return

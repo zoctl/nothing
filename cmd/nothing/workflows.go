@@ -31,7 +31,7 @@ func (in inputs) Set(v string) error {
 	return nil
 }
 
-const runUsage = "usage: nothing run [-i key=value]... [-f] WORKFLOW | nothing run SCHEDULE"
+const runUsage = "usage: nothing run [-i key=value]... [-k KEY] [-p PRIORITY] [-f] WORKFLOW | nothing run SCHEDULE"
 
 // runCmd starts a workflow's run, or a schedule's job (or run) now: the
 // workflow when there's one by the name.
@@ -40,14 +40,16 @@ func runCmd(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	in := inputs{}
 	fs.Var(in, "i", "an input, key=value (repeatable)")
 	follow := fs.Bool("f", false, "follow the run's logs and fail when it does")
+	key := fs.String("k", "", "a key: the run with it still going instead of a new one")
+	prio := fs.Int("p", 0, "priority: higher goes first in a queue")
 	rest := parse(fs, args)
 	if len(rest) != 1 {
 		return errors.New(runUsage)
 	}
 	name := rest[0]
 	var started server.RunStarted
-	err := c.Do(ctx, http.MethodPost, "/v1/workflows/"+url.PathEscape(name)+"/run", server.RunRequest{Inputs: in}, &started)
-	if api.IsNotFound(err) && len(in) == 0 && c.Do(ctx, http.MethodGet, "/v1/objects/"+spec.KindWorkflow+"/"+url.PathEscape(name), nil, nil) != nil {
+	err := c.Do(ctx, http.MethodPost, "/v1/workflows/"+url.PathEscape(name)+"/run", server.RunRequest{Inputs: in, Key: *key, Priority: *prio}, &started)
+	if api.IsNotFound(err) && len(in) == 0 && *key == "" && *prio == 0 && c.Do(ctx, http.MethodGet, "/v1/objects/"+spec.KindWorkflow+"/"+url.PathEscape(name), nil, nil) != nil {
 		var r map[string]string
 		if err := c.Do(ctx, http.MethodPost, "/v1/schedules/"+url.PathEscape(name)+"/run", nil, &r); err != nil {
 			if api.IsNotFound(err) {
@@ -67,7 +69,11 @@ func runCmd(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	for _, x := range started.Cancelled {
 		fmt.Fprintf(out, "Run/%s cancelled\n", x)
 	}
-	fmt.Fprintf(out, "Run/%s created\n", started.Run)
+	if started.Existing {
+		fmt.Fprintf(out, "Run/%s unchanged, it has the key %s\n", started.Run, *key)
+	} else {
+		fmt.Fprintf(out, "Run/%s created\n", started.Run)
+	}
 	if !*follow {
 		return nil
 	}

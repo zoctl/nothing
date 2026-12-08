@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func wf(jobs string) string {
@@ -36,6 +37,10 @@ func TestWorkflowRefused(t *testing.T) {
 		{"kind: Workflow\nname: a-workflow-name-far-too-long\nspec: {jobs: {a: {run: {exec: x}}}}", "name"},
 		{"kind: Workflow\nname: w\nspec: {concurrency: sometimes, jobs: {a: {run: {exec: x}}}}", "concurrency"},
 		{"kind: Workflow\nname: w\nspec: {}", "at least one"},
+		{"kind: Workflow\nname: w\nspec: {parallel: 2, jobs: {a: {run: {exec: x}}}}", "only with concurrency queue"},
+		{"kind: Workflow\nname: w\nspec: {concurrency: queue, parallel: -1, jobs: {a: {run: {exec: x}}}}", "negative"},
+		{"kind: Workflow\nname: w\nspec: {dedup: always, jobs: {a: {run: {exec: x}}}}", "dedup"},
+		{"kind: Workflow\nname: w\nspec: {keepFor: -1h, jobs: {a: {run: {exec: x}}}}", "keepFor"},
 		{"kind: Schedule\nname: s\nspec: {cron: '* * * * *', workflow: w, job: {run: {exec: x}}}", "one or the other"},
 		{"kind: Schedule\nname: s\nspec: {cron: '* * * * *', workflow: w, concurrency: allow}", "the workflow's"},
 		{"kind: Schedule\nname: s\nspec: {cron: '* * * * *', inputs: {a: b}, job: {run: {exec: x}}}", "only with workflow"},
@@ -86,6 +91,23 @@ func TestWorkflowParses(t *testing.T) {
 	}
 	if b.Backoff == 0 {
 		t.Fatal("no default backoff")
+	}
+
+	objs, err = ParseYAML([]byte("kind: Workflow\nname: q\nspec: {concurrency: queue, parallel: 8, dedup: pending, keepFor: 1h, jobs: {a: {priority: 3, run: {exec: x}}}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ = Decode[WorkflowSpec, WorkflowStatus](objs[0])
+	if w.Spec.Parallel != 8 || w.Spec.Dedup != DedupPending || w.Spec.KeepFor.D() != time.Hour || w.Spec.Jobs["a"].Priority != 3 {
+		t.Fatalf("%+v", w.Spec)
+	}
+}
+
+func TestValidRunKey(t *testing.T) {
+	for k, ok := range map[string]bool{"": true, "item-42": true, "s3://bucket/a b.png": true, "a\nb": false, strings.Repeat("k", MaxRunKey+1): false, "\xff": false} {
+		if err := ValidRunKey(k); (err == nil) != ok {
+			t.Errorf("%q: %v", k, err)
+		}
 	}
 }
 

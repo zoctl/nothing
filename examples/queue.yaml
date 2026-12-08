@@ -1,0 +1,19 @@
+# A job queue: each run is an item. Add one with
+#   nothing run thumbs -i image=a.png -k a.png -p 5
+# Eight go at once, the highest priority first; a key already pending
+# or running is the same item, and finished ones go after a day.
+kind: Workflow
+name: thumbs
+spec:
+  inputs: {image: ""}
+  concurrency: queue
+  parallel: 8
+  dedup: active
+  keep: 1000
+  keepFor: 24h
+  jobs:
+    resize:
+      retries: 3
+      deadline: 10m
+      resources: {cpu: 500, memory: 256}
+      run: {exec: './resize "${inputs.image}"'}

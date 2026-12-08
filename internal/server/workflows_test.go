@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +98,48 @@ func TestWorkflowAPI(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("metrics lack %s", want)
 		}
+	}
+}
+
+// Starts with a key come to the run with it, however many race; a
+// priority goes on the run.
+func TestWorkflowQueueAPI(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	results(t, call(t, s, "POST", "/v1/apply", tok, "kind: Workflow\nname: q\nspec:\n  concurrency: queue\n  parallel: 4\n  inputs: {item: x}\n  jobs:\n    a: {run: {exec: 'do ${inputs.item}'}}\n"))
+
+	first := started(t, call(t, s, "POST", "/v1/workflows/q/run?key=item-1&priority=7&input.item=1", tok, nil))
+	if r := getRun(t, s, first.Run); first.Existing || r.Spec.Key != "item-1" || r.Spec.Priority != 7 || r.Spec.Inputs["item"] != "1" {
+		t.Fatalf("%+v %+v", first, r.Spec)
+	}
+	if again := started(t, call(t, s, "POST", "/v1/workflows/q/run", tok, RunRequest{Key: "item-1"})); again.Run != first.Run || !again.Existing {
+		t.Fatalf("%+v", again)
+	}
+	for _, path := range []string{"/v1/workflows/q/run?priority=high", "/v1/workflows/q/run?key=a%0Ab"} {
+		if rec := call(t, s, "POST", path, tok, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+
+	var wg sync.WaitGroup
+	names := make([]string, 8)
+	for i := range names {
+		wg.Go(func() {
+			var out RunStarted
+			rec := call(t, s, "POST", "/v1/workflows/q/run", tok, RunRequest{Key: "item-2"})
+			json.Unmarshal(rec.Body.Bytes(), &out)
+			names[i] = out.Run
+		})
+	}
+	wg.Wait()
+	for _, n := range names {
+		if n == "" || n != names[0] {
+			t.Fatalf("racing starts with one key: %v", names)
+		}
+	}
+	runs, _ := s.Store().List(spec.KindRun, nil)
+	if len(runs) != 2 {
+		t.Fatalf("%d runs", len(runs))
 	}
 }
 

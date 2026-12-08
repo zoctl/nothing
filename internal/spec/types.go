@@ -221,6 +221,8 @@ type JobSpec struct {
 	Backoff  Duration `json:"backoff,omitempty"`
 	Deadline Duration `json:"deadline,omitempty"`
 	Every    bool     `json:"every,omitempty"`
+	// Priority places the job before pending ones with less.
+	Priority int `json:"priority,omitempty"`
 	// Cancel stops the job's tries and starts no more; it ends
 	// cancelled, its logs still there.
 	Cancel bool `json:"cancel,omitempty"`

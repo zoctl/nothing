@@ -17,7 +17,7 @@ kinds, no pods or deployments, no CRDs.
 | Kind | What it does |
 | --- | --- |
 | `Service` | keeps `replicas` instances running (or one on `every` node, or `stable` ones named `pg-0`, `pg-1`), rolled out a generation at a time |
-| `Job` | runs to completion, retried up to `retries` times; `nothing cancel job` stops it and keeps its log |
+| `Job` | runs to completion, retried up to `retries` times, placed before pending jobs of lower `priority`; `nothing cancel job` stops it and keeps its log |
 | `Workflow` | jobs with `needs`, inputs, outputs, a `matrix` and approvals, each start a `Run` |
 | `Schedule` | makes a `Job` on a cron (`zone`, `concurrency`, `keep`), or a workflow's `Run`; `job: {every: true}` runs it once on every matching node |
 | `Route` | sends a host name (and path) to a service through every agent's ingress |

@@ -24,6 +24,8 @@ nothing node drain node2
 nothing secret set web databaseURL < url.txt   # one value, the rest kept
 nothing run release -i ref=v1.2 -f   # a workflow's run, followed (docs/workflows.md)
 nothing cancel release-42
+nothing run thumbs -i image=a.png -k a.png -p 5   # a queue's item, by key and priority
+nothing delete runs -l workflow=thumbs           # every object of a kind with the labels
 ```
 
 `nothing logs` with an instance's name prints its log as it is. With a

@@ -65,7 +65,7 @@ func Rerun(w *spec.Workflow, old *spec.WorkflowRun, failed bool, by string, t ti
 	b, _ := json.Marshal(old.Spec.Jobs)
 	r.Spec.Jobs = nil
 	json.Unmarshal(b, &r.Spec.Jobs)
-	r.Spec.Inputs = copyMap(old.Spec.Inputs)
+	r.Spec.Inputs, r.Spec.Priority = copyMap(old.Spec.Inputs), old.Spec.Priority
 	r.Spec.Generation, r.Spec.Deadline, r.Spec.Workspace = old.Spec.Generation, old.Spec.Deadline, old.Spec.Workspace
 	if failed && !r.Spec.Workspace { // a workspace's files are on the run's node, gone with it
 		for _, jn := range sorted(old.Status.Jobs) {
@@ -102,6 +102,73 @@ func Admit(w *spec.Workflow, active []*spec.WorkflowRun) ([]*spec.WorkflowRun, e
 	return nil, fmt.Errorf("%w: %s is still going", ErrBusy, going[0].Name)
 }
 
+// StartRequest is what a start of a run asks for.
+type StartRequest struct {
+	Inputs   map[string]string
+	Key      string
+	Priority int
+	By       string
+	Labels   map[string]string
+}
+
+// Started is what a start does: Run is the new run, or with New false
+// the one going with the same key, which Raised says took the start's
+// higher priority. Cancel are the runs concurrency replace cancels.
+type Started struct {
+	Run    *spec.WorkflowRun
+	New    bool
+	Raised bool
+	Cancel []*spec.WorkflowRun
+}
+
+// Start is a start of a run of w, given w's runs: a run with the same
+// key that the workflow's dedup takes in, or a new run held to its
+// concurrency. The caller writes it all in one batch with w, whose run
+// count it moved on, so two starts can't both make a run.
+func Start(w *spec.Workflow, runs []*spec.WorkflowRun, req StartRequest, t time.Time, taken func(string) bool) (*Started, error) {
+	if err := spec.ValidRunKey(req.Key); err != nil {
+		return nil, err
+	}
+	if same := Same(w, runs, req.Key); same != nil {
+		out := &Started{Run: same}
+		if req.Priority > same.Spec.Priority && same.Status.Phase == spec.RunPending {
+			same.Spec.Priority, out.Raised = req.Priority, true
+		}
+		return out, nil
+	}
+	cancel, err := Admit(w, runs)
+	if err != nil {
+		return nil, err
+	}
+	r, err := NewRun(w, req.Inputs, req.By, t, taken)
+	if err != nil {
+		return nil, err
+	}
+	r.Spec.Key, r.Spec.Priority = req.Key, req.Priority
+	for k, val := range req.Labels {
+		r.Labels[k] = val
+	}
+	return &Started{Run: r, New: true, Cancel: cancel}, nil
+}
+
+// Same is the run of w with key that a start with it comes to, or nil:
+// one not ended or cancelled, or with dedup pending one not started.
+func Same(w *spec.Workflow, runs []*spec.WorkflowRun, key string) *spec.WorkflowRun {
+	if key == "" {
+		return nil
+	}
+	for _, r := range runs {
+		if r.Spec.Key != key || r.Spec.Cancel || r.Status.Done() {
+			continue
+		}
+		if w.Spec.Dedup == spec.DedupPending && r.Status.Phase != spec.RunPending {
+			continue
+		}
+		return r
+	}
+	return nil
+}
+
 // runsOf is every run of each workflow, by number.
 func (v *View) runsOf() map[string][]*spec.WorkflowRun {
 	by := map[string][]*spec.WorkflowRun{}
@@ -126,26 +193,34 @@ func workflows(v *View) {
 		w := v.Workflows[name]
 		st := w.Status
 		running := 0
-		var finished []*spec.WorkflowRun
+		var finished, pending []*spec.WorkflowRun
 		for _, r := range by[w.Ref()] {
 			switch {
 			case r.Status.Done():
 				finished = append(finished, r)
 			case r.Status.Phase == spec.RunRunning:
 				running++
+			case r.Status.Phase == spec.RunPending && !r.Spec.Cancel:
+				pending = append(pending, r)
 			}
 		}
-		for _, r := range by[w.Ref()] {
-			if r.Status.Phase != spec.RunPending || r.Spec.Cancel {
-				continue
-			}
-			if w.Spec.Concurrency == "queue" && running > 0 {
+		// The highest priority first, then the oldest.
+		sort.SliceStable(pending, func(a, b int) bool { return pending[a].Spec.Priority > pending[b].Spec.Priority })
+		limit := 0 // none
+		if w.Spec.Concurrency == "queue" {
+			limit = max(1, w.Spec.Parallel)
+		}
+		started := 0
+		for _, r := range pending {
+			if limit > 0 && running >= limit {
 				break
 			}
 			r.Status.Phase, r.Status.Started = spec.RunRunning, v.Now
 			save(v, r)
 			running++
+			started++
 		}
+		st.Pending, st.Running = len(pending)-started, running
 		sort.Slice(finished, func(a, b int) bool { return finished[a].Spec.Number > finished[b].Spec.Number })
 		if len(finished) > 0 {
 			last := finished[0]
@@ -157,7 +232,7 @@ func workflows(v *View) {
 			}
 		}
 		for i, r := range finished {
-			if i >= w.Spec.KeepCount() {
+			if i >= w.Spec.KeepCount() || (w.Spec.KeepFor > 0 && !v.Now.Before(r.Status.Finished.Add(w.Spec.KeepFor.D()))) {
 				remove(v, r, v.Runs)
 			}
 		}
@@ -461,6 +536,7 @@ func (v *View) runJob(r *spec.WorkflowRun, st *spec.WorkflowRunStatus, jn string
 		return val, ok
 	}
 	js := wj.JobSpec.Fill(known)
+	js.Priority += r.Spec.Priority
 	if r.Spec.Workspace {
 		js.Workspace = r.Name
 		if st.Node != "" {

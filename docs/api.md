@@ -12,7 +12,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | |
 | `POST /v1/schedules/{name}/run` | |
-| `POST /v1/workflows/{name}/run` | `{"inputs":{...}}` or `?input.NAME=V`: `{"run":"NAME","cancelled":[...]}`, 409 when `concurrency: forbid` holds; the run token (`nothing token -run NAME`) may call this and nothing else |
+| `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; the run token (`nothing token -run NAME`) may call this and nothing else |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
 | `POST /v1/jobs/{name}/cancel` | stops a Job's tries and keeps it |
 | `GET /v1/instances/{name}/logs` (`?run=&tail=BYTES&lines=N&follow=1`) | from the node, through the server |

@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,11 +31,18 @@ func RunToken(token, workflow string) string {
 // RunRequest is the body of POST /v1/workflows/{name}/run.
 type RunRequest struct {
 	Inputs map[string]string `json:"inputs,omitempty"`
+	// Key comes to the run with it still going instead of making
+	// another (the workflow's dedup).
+	Key string `json:"key,omitempty"`
+	// Priority puts the run ahead of those with less in a queue.
+	Priority int `json:"priority,omitempty"`
 }
 
 // RunStarted answers a run's start.
 type RunStarted struct {
-	Run       string   `json:"run"`
+	Run string `json:"run"`
+	// Existing is a run with the key that was there already.
+	Existing  bool     `json:"existing,omitempty"`
 	Cancelled []string `json:"cancelled,omitempty"` // by concurrency replace
 }
 
@@ -49,8 +58,21 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// ?input.ref=v1 too, for callers that can't shape a body.
-	for k, v := range r.URL.Query() {
+	// ?input.ref=v1, ?key= and ?priority= too, for callers that can't
+	// shape a body.
+	q := r.URL.Query()
+	if k := q.Get("key"); k != "" {
+		req.Key = k
+	}
+	if p := q.Get("priority"); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("priority %q: want a number", p))
+			return
+		}
+		req.Priority = n
+	}
+	for k, v := range q {
 		if name, ok := strings.CutPrefix(k, "input."); ok && len(v) > 0 {
 			if req.Inputs == nil {
 				req.Inputs = map[string]string{}
@@ -62,7 +84,7 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	if by == "" {
 		by = "api"
 	}
-	out, code, err := s.startRun(r.Context(), r.PathValue("name"), req.Inputs, by, nil)
+	out, code, err := s.startRun(r.Context(), r.PathValue("name"), ctrl.StartRequest{Inputs: req.Inputs, Key: req.Key, Priority: req.Priority, By: by})
 	if err != nil {
 		writeErr(w, code, err)
 		return
@@ -70,8 +92,9 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Index(), out)
 }
 
-// startRun starts a run of a workflow, held to its concurrency.
-func (s *Server) startRun(ctx context.Context, name string, inputs map[string]string, by string, labels map[string]string) (RunStarted, int, error) {
+// startRun starts a run of a workflow, held to its concurrency, or
+// comes to the one going with the same key.
+func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartRequest) (RunStarted, int, error) {
 	var out RunStarted
 	code := 0
 	err := s.applyFresh(ctx, func() (*store.Batch, error) {
@@ -93,26 +116,30 @@ func (s *Server) startRun(ctx context.Context, name string, inputs map[string]st
 				active = append(active, run)
 			}
 		}
-		cancel, err := ctrl.Admit(wf, active)
-		if err != nil {
+		st, err := ctrl.Start(wf, active, req, time.Now(), func(n string) bool { return s.store.Get(spec.KindRun, n) != nil })
+		switch {
+		case errors.Is(err, ctrl.ErrBusy):
 			code = http.StatusConflict
 			return nil, err
-		}
-		run, err := ctrl.NewRun(wf, inputs, by, time.Now(), func(n string) bool { return s.store.Get(spec.KindRun, n) != nil })
-		if err != nil {
+		case err != nil:
 			code = http.StatusBadRequest
 			return nil, err
 		}
-		for k, v := range labels {
-			run.Labels[k] = v
+		out.Run, out.Existing = st.Run.Name, !st.New
+		var ops []store.Op
+		switch {
+		case st.New:
+			ops = append(ops, store.Put(st.Run.Object()).IfVersion(0), store.Put(wf.Object()).IfVersion(wf.Version))
+		case st.Raised:
+			ops = append(ops, store.Put(st.Run.Object()).IfVersion(st.Run.Version))
+		default:
+			return nil, nil
 		}
-		ops := []store.Op{store.Put(run.Object()).IfVersion(0), store.Put(wf.Object()).IfVersion(wf.Version)}
-		for _, c := range cancel {
+		for _, c := range st.Cancel {
 			c.Spec.Cancel = true
 			ops = append(ops, store.Put(c.Object()).IfVersion(c.Version))
 			out.Cancelled = append(out.Cancelled, c.Name)
 		}
-		out.Run = run.Name
 		return &store.Batch{Ops: ops, Atomic: true}, nil
 	})
 	if err != nil && code == 0 {

@@ -43,6 +43,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
                                          every kind when there's no KIND
   nothing delete KIND NAME | -f FILE...  delete objects
+  nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
   nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
                                          one instance's log, or every live instance's
@@ -54,9 +55,11 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys
-  nothing run [-i KEY=VALUE]... [-f] WORKFLOW
-                                         start a workflow's run with its inputs; -f
-                                         follows its logs and fails when it does
+  nothing run [-i KEY=VALUE]... [-k KEY] [-p PRIORITY] [-f] WORKFLOW
+                                         start a workflow's run with its inputs; -k
+                                         comes to the run going with the key, -p goes
+                                         ahead in a queue, -f follows its logs and
+                                         fails when it does
   nothing run SCHEDULE                   run a schedule's job (or workflow) now
   nothing cancel RUN | cancel job JOB    stop a run, or a job's tries, keeping logs
   nothing approve RUN JOB                let a job that waits for an approval go on
@@ -170,27 +173,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		c.HTTP.Timeout = 10 * time.Second
 		return top(ctx, out, c, args)
 	case "delete":
-		fs := flag.NewFlagSet("delete", flag.ExitOnError)
-		var fl files
-		fs.Var(&fl, "f", "delete what these files describe")
-		rest := parse(fs, args)
-		c := cli()
-		if len(fl) > 0 {
-			objs, err := spec.ReadFiles(fl)
-			if err != nil {
-				return err
-			}
-			for _, o := range objs {
-				if err := del(ctx, out, c, o.Kind, o.Name); err != nil && !api.IsNotFound(err) {
-					return err
-				}
-			}
-			return nil
-		}
-		if len(rest) != 2 {
-			return errors.New("usage: nothing delete KIND NAME | -f FILE")
-		}
-		return del(ctx, out, c, rest[0], rest[1])
+		return deleteCmd(ctx, out, cli(), args)
 	case "rollback":
 		fs := flag.NewFlagSet("rollback", flag.ExitOnError)
 		to := fs.Uint64("to", 0, "generation (the one before when 0)")
@@ -377,6 +360,50 @@ func secretSet(ctx context.Context, out io.Writer, c *api.Client, name, key, val
 		fmt.Fprintf(out, "Secret/%s %s set\n", name, key)
 		return nil
 	}
+}
+
+// deleteCmd deletes an object, what files describe, or every object of
+// a kind with some labels.
+func deleteCmd(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
+	fs := flag.NewFlagSet("delete", flag.ExitOnError)
+	var fl files
+	fs.Var(&fl, "f", "delete what these files describe")
+	sel := fs.String("l", "", "delete every object of the kind with these labels, a=b,c")
+	rest := parse(fs, args)
+	if *sel != "" {
+		if len(rest) != 1 {
+			return errors.New("usage: nothing delete KIND -l SELECTOR")
+		}
+		var objs []*spec.Object
+		if _, err := c.Get(ctx, fmt.Sprintf("/v1/objects/%s?selector=%s", url.PathEscape(rest[0]), url.QueryEscape(*sel)), &objs); err != nil {
+			return err
+		}
+		for _, o := range objs {
+			if err := del(ctx, out, c, o.Kind, o.Name); err != nil && !api.IsNotFound(err) {
+				return err
+			}
+		}
+		if len(objs) == 0 {
+			fmt.Fprintln(out, "nothing matches")
+		}
+		return nil
+	}
+	if len(fl) > 0 {
+		objs, err := spec.ReadFiles(fl)
+		if err != nil {
+			return err
+		}
+		for _, o := range objs {
+			if err := del(ctx, out, c, o.Kind, o.Name); err != nil && !api.IsNotFound(err) {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(rest) != 2 {
+		return errors.New("usage: nothing delete KIND NAME | KIND -l SELECTOR | -f FILE")
+	}
+	return del(ctx, out, c, rest[0], rest[1])
 }
 
 func del(ctx context.Context, out io.Writer, c *api.Client, kind, name string) error {
@@ -598,16 +625,16 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			row(j.Name, phase, j.Status.Attempts, age(j.Status.Started), age(j.Status.Finished), dash(j.Status.Message))
 		}
 	case spec.KindWorkflow:
-		row(title, "JOBS", "RUNS", "LAST", "PHASE", "SUCCEEDED", "MESSAGE")
+		row(title, "JOBS", "RUNS", "PENDING", "RUNNING", "LAST", "PHASE", "SUCCEEDED", "MESSAGE")
 		for _, o := range objs {
 			w, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](o)
 			if err != nil {
 				return nil, err
 			}
-			row(w.Name, len(w.Spec.Jobs), w.Status.Runs, dash(w.Status.Last), dash(w.Status.LastPhase), age(w.Status.LastSuccess), dash(w.Status.Message))
+			row(w.Name, len(w.Spec.Jobs), w.Status.Runs, w.Status.Pending, w.Status.Running, dash(w.Status.Last), dash(w.Status.LastPhase), age(w.Status.LastSuccess), dash(w.Status.Message))
 		}
 	case spec.KindRun:
-		row(title, "WORKFLOW", "PHASE", "JOBS", "BY", "STARTED", "TOOK", "MESSAGE")
+		row(title, "WORKFLOW", "PHASE", "PRIORITY", "KEY", "JOBS", "BY", "STARTED", "TOOK", "MESSAGE")
 		for _, o := range objs {
 			r, err := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
 			if err != nil {
@@ -631,7 +658,7 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			if r.Spec.Cancel && !r.Status.Done() {
 				phase += ",cancelling"
 			}
-			row(r.Name, r.Spec.Workflow, phase, fmt.Sprintf("%d/%d", done, len(r.Spec.Jobs)), dash(r.Spec.By), age(r.Status.Started), took, dash(r.Status.Message))
+			row(r.Name, r.Spec.Workflow, phase, r.Spec.Priority, dash(r.Spec.Key), fmt.Sprintf("%d/%d", done, len(r.Spec.Jobs)), dash(r.Spec.By), age(r.Status.Started), took, dash(r.Status.Message))
 		}
 	case spec.KindSchedule:
 		row(title, "CRON", "LAST", "NEXT", "LAST RUN", "MESSAGE")

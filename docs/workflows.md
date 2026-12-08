@@ -12,6 +12,7 @@ spec:
   inputs: {ref: main}        # defaults; a run may set these and no others
   concurrency: forbid        # forbid (default), replace, allow, queue
   keep: 10                   # finished runs kept (10)
+  keepFor: 24h               # and none longer than this after it ended
   deadline: 1h               # for the whole run
   workspace: false           # one node, one shared directory (below)
   jobs:
@@ -67,6 +68,63 @@ workflow again changes the next run, not one that's going.
 one goes (409, or a skipped cron), `replace` cancels the one going,
 `allow` runs both and `queue` keeps the new one `pending` until the one
 before it ends. Deleting a workflow deletes its runs, and a run its jobs.
+`keep` is how many finished runs stay, the newest; `keepFor` removes
+one that long after it ended as well. Either takes its Jobs and logs
+with it.
+
+## A job queue
+
+A workflow with `concurrency: queue` is a queue: each run is an item,
+its inputs the item's data. `examples/queue.yaml` has one.
+
+```yaml
+kind: Workflow
+name: thumbs
+spec:
+  inputs: {image: ""}
+  concurrency: queue
+  parallel: 8                # runs at once (1)
+  dedup: active              # a key comes to its run while pending or running; pending: only while pending
+  keep: 1000
+  keepFor: 24h
+  jobs:
+    resize:
+      retries: 3
+      resources: {cpu: 500, memory: 256}
+      run: {exec: './resize "${inputs.image}"'}
+```
+
+```sh
+nothing run thumbs -i image=a.png -k a.png -p 5   # Run/thumbs-7 created
+nothing run thumbs -i image=a.png -k a.png        # Run/thumbs-7 unchanged, it has the key a.png
+nothing get wf thumbs                             # pending and running counts
+nothing get runs -l workflow=thumbs
+nothing cancel thumbs-7                           # take one out, or stop it
+nothing delete runs -l workflow=thumbs            # clear them all out, logs and all
+```
+
+- `parallel` runs go at once. The rest wait `pending`, the highest
+  `priority` first (`-p`, any integer, 0 by default), then the oldest.
+  A run of higher priority doesn't stop one going.
+- A start with a `key` (`-k`, up to 256 bytes) whose run is still
+  pending or running comes to that run and makes none: the answer has
+  `"existing": true`. Once the run ends, the key starts a new one. With
+  `dedup: pending` a key only comes to a run that hasn't started, so an
+  item that changed while it was being worked on runs again after.
+  Starts with one key that race make one run. A start with a higher
+  priority than its pending run raises the run's.
+- A run's priority is added to each of its Jobs' `priority`, so when
+  nodes are short the queue's important items get placed first, before
+  other pending Jobs of lower priority. Pools grow for jobs that wait.
+- A run moves to `running` within a controller tick (1s) of a place
+  opening. Every run is an object in Raft, so a queue suits up to a few
+  thousand items kept around: set `keep` and `keepFor` to what you want
+  to look back on.
+
+Over the API, a producer holding the run token
+(`nothing token -run thumbs`) posts
+`{"inputs":{"image":"a.png"},"key":"a.png","priority":5}` to
+`/v1/workflows/thumbs/run`, or `?input.image=a.png&key=a.png&priority=5`.
 
 With `workspace: true` every job of a run goes on the node its first job
 got, and they share a directory there, `$NOTHING_WORKSPACE` and

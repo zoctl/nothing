@@ -3,8 +3,9 @@
 Unknown fields are errors, and `nothing check` reads files without a
 cluster. `examples/` has a service behind the ingress with a secret
 (`web.yaml`), a container on a volume (`registry.yaml`), a nightly backup
-(`backup.yaml`), one exporter per node (`node-exporter.yaml`) and a
-release workflow (`workflow.yaml`, `docs/workflows.md`).
+(`backup.yaml`), one exporter per node (`node-exporter.yaml`), a
+release workflow (`workflow.yaml`, `docs/workflows.md`) and a job queue
+(`queue.yaml`).
 
 Runs are processes (`exec`) or containers: containerd through `ctr` on
 Linux, and Apple's `container` on macOS. A run with an `image` takes
@@ -59,6 +60,11 @@ killed (30s). A run that's still there after that is named in the agent's
 log, since it holds up its service's update and its node's drain by that
 long every time. An image's first process only gets the signals it
 handles, so one that handles none wants `stop: {signal: SIGKILL}`.
+
+A Job takes `retries` (2), `backoff` (10s, doubling), `deadline` for each
+try, `every` (once on each node that fits) and `priority`: pending jobs
+are placed the highest priority first, so when room is short the
+important ones get it. Priority never stops a running instance.
 
 Each change of a spec is a new generation; `rollback` applies an earlier
 one's spec as the next generation. A rollout with nowhere to surge to (a

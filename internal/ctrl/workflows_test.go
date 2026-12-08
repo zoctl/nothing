@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,29 +17,44 @@ import (
 // startRun starts a run of a workflow as the API does.
 func (s *sim) startRun(wf string, inputs map[string]string) (string, error) {
 	s.t.Helper()
+	st, err := s.start(wf, StartRequest{Inputs: inputs})
+	if err != nil {
+		return "", err
+	}
+	return st.Run.Name, nil
+}
+
+// start starts a run of a workflow as the API does.
+func (s *sim) start(wf string, req StartRequest) (*Started, error) {
+	s.t.Helper()
 	v, errs := Load(s.st)
 	if len(errs) > 0 {
 		s.t.Fatal(errs)
 	}
 	w := v.Workflows[wf]
 	if w == nil {
-		return "", fmt.Errorf("no workflow %s", wf)
+		return nil, fmt.Errorf("no workflow %s", wf)
 	}
-	cancel, err := Admit(w, v.runsOf()[w.Ref()])
+	req.By = "test"
+	st, err := Start(w, v.runsOf()[w.Ref()], req, s.now, func(n string) bool { return v.Runs[n] != nil })
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	r, err := NewRun(w, inputs, "test", s.now, func(n string) bool { return v.Runs[n] != nil })
-	if err != nil {
-		return "", err
+	var ops []store.Op
+	switch {
+	case st.New:
+		ops = append(ops, store.Put(st.Run.Object()).IfVersion(0), store.Put(w.Object()).IfVersion(w.Version))
+	case st.Raised:
+		ops = append(ops, store.Put(st.Run.Object()).IfVersion(st.Run.Version))
 	}
-	ops := []store.Op{store.Put(r.Object()).IfVersion(0), store.Put(w.Object()).IfVersion(w.Version)}
-	for _, c := range cancel {
+	for _, c := range st.Cancel {
 		c.Spec.Cancel = true
 		ops = append(ops, store.Put(c.Object()).IfVersion(c.Version))
 	}
-	s.write(ops...)
-	return r.Name, nil
+	if len(ops) > 0 {
+		s.write(ops...)
+	}
+	return st, nil
 }
 
 func (s *sim) run(name string) *spec.WorkflowRun {
@@ -259,6 +275,125 @@ func TestWorkflowConcurrency(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A queue runs parallel runs at once, the highest priority first, then
+// the oldest; a key comes to the run it names while that's still going.
+func TestWorkflowQueue(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply("kind: Workflow\nname: q\nspec:\n  concurrency: queue\n  parallel: 2\n  inputs: {item: x}\n  jobs:\n    a: {run: {exec: 'do ${inputs.item}'}}\n")
+	prio := []int{0, 0, 5, 1, 5, 0}
+	var names []string
+	for i, p := range prio {
+		st, err := s.start("q", StartRequest{Inputs: map[string]string{"item": fmt.Sprint(i)}, Key: fmt.Sprint("item-", i), Priority: p})
+		if err != nil || !st.New {
+			t.Fatal(st, err)
+		}
+		names = append(names, st.Run.Name)
+		s.hold[st.Run.Name+"-a-0"] = true
+	}
+	// The same key again: the same run, and a higher priority raises it.
+	st, err := s.start("q", StartRequest{Key: "item-5", Priority: 3})
+	if err != nil || st.New || st.Run.Name != names[5] || !st.Raised {
+		t.Fatal(st, err)
+	}
+	if st, _ = s.start("q", StartRequest{Key: "item-5", Priority: 1}); st.New || st.Raised {
+		t.Fatal(st)
+	}
+
+	// Let one run end at a time: the next in the queue takes its place.
+	var order []string
+	going := map[string]bool{}
+	for step := range len(names) {
+		s.ticks(6)
+		running := 0
+		for _, n := range names {
+			if r := s.run(n); r.Status.Phase == spec.RunRunning {
+				running++
+				if !going[n] {
+					going[n] = true
+					order = append(order, n)
+				}
+			}
+		}
+		if want := min(2, len(names)-step); running != want {
+			t.Fatalf("step %d: %d runs at once, want %d (%v)", step, running, want, order)
+		}
+		if w := s.workflow("q"); w.Status.Running != running || w.Status.Pending != len(names)-len(order) {
+			t.Fatalf("%+v, %d running, %d started", w.Status, running, len(order))
+		}
+		for _, n := range order {
+			if s.hold[n+"-a-0"] {
+				delete(s.hold, n+"-a-0")
+				break
+			}
+		}
+	}
+	// The first two by priority start together, then one as each ends.
+	want := []string{"q-3", "q-5", "q-6", "q-4", "q-1", "q-2"}
+	if !slices.Equal(order[2:], want[2:]) || !slices.Contains(order[:2], "q-3") || !slices.Contains(order[:2], "q-5") {
+		t.Fatal(order)
+	}
+	if j := s.job("q-6-a-0"); j.Spec.Priority != 3 || j.Spec.Run.Exec != "do 5" {
+		t.Fatalf("%+v", j.Spec)
+	}
+	// A key whose run ended makes a new one.
+	for _, n := range names {
+		delete(s.hold, n+"-a-0")
+	}
+	s.ticks(5)
+	if st, _ = s.start("q", StartRequest{Key: "item-5"}); !st.New {
+		t.Fatal(st)
+	}
+}
+
+// dedup pending comes to a run with the key only while it waits.
+func TestWorkflowDedupPending(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply("kind: Workflow\nname: q\nspec:\n  concurrency: queue\n  dedup: pending\n  jobs:\n    a: {run: {exec: a}}\n")
+	s.hold["q-1-a-0"] = true
+	first, _ := s.start("q", StartRequest{Key: "k"})
+	s.ticks(2)
+	second, _ := s.start("q", StartRequest{Key: "k"}) // the first is running
+	third, _ := s.start("q", StartRequest{Key: "k"})  // the second waits
+	if !second.New || third.New || third.Run.Name != second.Run.Name || first.Run.Name == second.Run.Name {
+		t.Fatal(first.Run.Name, second.Run.Name, third.Run.Name)
+	}
+	if _, err := s.start("q", StartRequest{Key: "a\nb"}); err == nil {
+		t.Fatal("a key with a newline")
+	}
+}
+
+// keepFor removes finished runs that long after they ended.
+func TestWorkflowKeepFor(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply("kind: Workflow\nname: w\nspec:\n  concurrency: allow\n  keepFor: 1m\n  jobs:\n    a: {run: {exec: a}}\n")
+	old, _ := s.startRun("w", nil)
+	s.ticks(40)
+	late, _ := s.startRun("w", nil)
+	s.ticks(25)
+	if s.run(old) != nil || s.job(old+"-a-0") != nil || s.run(late) == nil {
+		t.Fatal("keepFor")
+	}
+	s.ticks(40)
+	if s.run(late) != nil {
+		t.Fatal(late, "kept")
+	}
+}
+
+// Pending jobs are placed the highest priority first.
+func TestJobPriority(t *testing.T) {
+	s := newSim(t)
+	n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "n1"},
+		Status: spec.NodeStatus{Ready: true, OS: "linux", Arch: "arm64", Runtimes: []string{spec.RuntimeExec}, CPU: 1000}}
+	s.write(store.Put(n.Object()))
+	s.seen["n1"] = s.now
+	s.apply("kind: Job\nname: a-low\nspec: {run: {exec: x}, resources: {cpu: 800}}\n---\nkind: Job\nname: b-high\nspec: {priority: 10, run: {exec: x}, resources: {cpu: 800}}\n")
+	s.hold["a-low"], s.hold["b-high"] = true, true
+	s.ticks(2)
+	if len(s.instances("Job/b-high")) != 1 || len(s.instances("Job/a-low")) != 0 {
+		t.Fatal("a-low placed before b-high")
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Workflow is jobs with an order between them. Starting one makes a Run,
@@ -20,9 +22,19 @@ type WorkflowSpec struct {
 	// Concurrency is what a run does while another is going: forbid
 	// refuses it, replace cancels the other, allow runs both and queue
 	// waits for the other to end.
-	Concurrency string   `json:"concurrency,omitempty"`
-	Keep        *int     `json:"keep,omitempty"`     // finished runs kept (10)
-	Deadline    Duration `json:"deadline,omitempty"` // for the whole run
+	Concurrency string `json:"concurrency,omitempty"`
+	// Parallel is how many runs go at once with queue (1). The rest
+	// wait, the highest priority first, then the oldest.
+	Parallel int `json:"parallel,omitempty"`
+	// Dedup is which runs a start with a key comes to instead of making
+	// another: active ones, pending or running (the default), or only
+	// pending ones.
+	Dedup string `json:"dedup,omitempty"`
+	Keep  *int   `json:"keep,omitempty"` // finished runs kept (10)
+	// KeepFor removes a finished run this long after it ended, even
+	// when keep would keep it.
+	KeepFor  Duration `json:"keepFor,omitempty"`
+	Deadline Duration `json:"deadline,omitempty"` // for the whole run
 	// Workspace puts every job of a run on the node its first one ran
 	// on, with a directory they share (${workspace}).
 	Workspace bool                   `json:"workspace,omitempty"`
@@ -94,24 +106,57 @@ type WorkflowStatus struct {
 	Last        string    `json:"last,omitempty"` // the last run to end
 	LastPhase   string    `json:"lastPhase,omitempty"`
 	LastSuccess time.Time `json:"lastSuccess,omitzero"`
+	Pending     int       `json:"pending,omitempty"` // runs waiting to start
+	Running     int       `json:"running,omitempty"`
 	Message     string    `json:"message,omitempty"`
+}
+
+// Dedup values.
+const (
+	DedupActive  = "active"
+	DedupPending = "pending"
+)
+
+// MaxRunKey is the longest key a run may have.
+const MaxRunKey = 256
+
+// ValidRunKey says what's wrong with a run's key, if anything.
+func ValidRunKey(k string) error {
+	if len(k) > MaxRunKey {
+		return fmt.Errorf("key: %d bytes, more than %d", len(k), MaxRunKey)
+	}
+	if !utf8.ValidString(k) {
+		return errors.New("key: not UTF-8")
+	}
+	for _, r := range k {
+		if unicode.IsControl(r) {
+			return errors.New("key: no control characters")
+		}
+	}
+	return nil
 }
 
 // WorkflowRunSpec is one run of a workflow, written by the cluster: a
 // copy of the workflow's jobs as they were, so a later apply doesn't
 // change a run in flight. People set Cancel and Approved.
 type WorkflowRunSpec struct {
-	Workflow   string                 `json:"workflow"`
-	Generation uint64                 `json:"generation,omitempty"` // of the workflow
-	Number     int                    `json:"number"`
-	Inputs     StringMap              `json:"inputs,omitempty"`
-	By         string                 `json:"by,omitempty"`
-	For        time.Time              `json:"for,omitzero"` // the time it's for
-	Deadline   Duration               `json:"deadline,omitempty"`
-	Workspace  bool                   `json:"workspace,omitempty"`
-	Jobs       map[string]WorkflowJob `json:"jobs"`
-	Cancel     bool                   `json:"cancel,omitempty"`
-	Approved   []string               `json:"approved,omitempty"`
+	Workflow   string    `json:"workflow"`
+	Generation uint64    `json:"generation,omitempty"` // of the workflow
+	Number     int       `json:"number"`
+	Inputs     StringMap `json:"inputs,omitempty"`
+	By         string    `json:"by,omitempty"`
+	For        time.Time `json:"for,omitzero"` // the time it's for
+	// Key is what starts with the same key come to while this run is
+	// still going (the workflow's dedup).
+	Key string `json:"key,omitempty"`
+	// Priority puts the run ahead of those with less in a queue, and
+	// is added to each of its Jobs'.
+	Priority  int                    `json:"priority,omitempty"`
+	Deadline  Duration               `json:"deadline,omitempty"`
+	Workspace bool                   `json:"workspace,omitempty"`
+	Jobs      map[string]WorkflowJob `json:"jobs"`
+	Cancel    bool                   `json:"cancel,omitempty"`
+	Approved  []string               `json:"approved,omitempty"`
 }
 
 const (
@@ -193,8 +238,22 @@ func (s *WorkflowSpec) validate() error {
 	default:
 		return fmt.Errorf("concurrency %q: want forbid, allow, replace or queue", s.Concurrency)
 	}
+	switch {
+	case s.Parallel < 0:
+		return errors.New("parallel can't be negative")
+	case s.Parallel > 0 && s.Concurrency != "queue":
+		return errors.New("parallel only with concurrency queue")
+	}
+	switch s.Dedup {
+	case "", DedupActive, DedupPending:
+	default:
+		return fmt.Errorf("dedup %q: want active or pending", s.Dedup)
+	}
 	if s.KeepCount() < 0 {
 		return errors.New("keep can't be negative")
+	}
+	if s.KeepFor < 0 {
+		return errors.New("keepFor can't be negative")
 	}
 	if s.Deadline < 0 {
 		return errors.New("deadline can't be negative")

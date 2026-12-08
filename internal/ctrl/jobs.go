@@ -14,7 +14,10 @@ import (
 // that doubles each time. Applying a job with a new spec runs it again.
 // Every runs it once on each node that fits.
 func jobs(v *View) {
-	for _, name := range sorted(v.Jobs) {
+	names := sorted(v.Jobs)
+	// The highest priority first, to take the room there is.
+	sort.SliceStable(names, func(a, b int) bool { return v.Jobs[names[a]].Spec.Priority > v.Jobs[names[b]].Spec.Priority })
+	for _, name := range names {
 		j := v.Jobs[name]
 		if j.Spec.Cancel {
 			v.cancelJob(j)
