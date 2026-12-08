@@ -65,6 +65,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{name}/status", write(s.handleStatus))
 	mux.HandleFunc("GET /v1/watch", s.read(s.handleWatch))
 	mux.HandleFunc("POST /v1/schedules/{name}/run", write(s.handleRunSchedule))
+	mux.HandleFunc("POST /v1/workflows/{name}/run", write(s.handleRunWorkflow))
+	mux.HandleFunc("POST /v1/runs/{name}/{action}", write(s.handleRunAction))
+	mux.HandleFunc("POST /v1/jobs/{name}/cancel", write(s.handleCancelJob))
 	mux.HandleFunc("GET /v1/instances/{name}/logs", s.read(s.handleLogs))
 	mux.HandleFunc("GET /v1/top", s.read(s.handleTop))
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
@@ -775,6 +778,15 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 	sc, err := spec.Decode[spec.ScheduleSpec, spec.ScheduleStatus](o)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if sc.Spec.Workflow != "" {
+		out, code, err := s.startRun(r.Context(), sc.Spec.Workflow, sc.Spec.Inputs, sc.Ref(), map[string]string{"schedule": sc.Name})
+		if err != nil {
+			writeErr(w, code, err)
+			return
+		}
+		writeJSON(w, s.store.Index(), map[string]string{"run": out.Run})
 		return
 	}
 	j := ctrl.ScheduledJob(sc, time.Now().UTC())

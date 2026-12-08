@@ -1,0 +1,47 @@
+# A release: build for two arches, test, wait for a person, then roll
+# the service out to the tag the build wrote.
+kind: Workflow
+name: release
+spec:
+  inputs: {ref: main}
+  concurrency: queue
+  keep: 20
+  deadline: 2h
+  jobs:
+    version:
+      run:
+        exec: sh -c 'echo tag=${inputs.ref}-$(date +%Y%m%d%H%M) >> "$NOTHING_OUTPUT"'
+    build:
+      needs: [version]
+      matrix: {arch: [amd64, arm64]}
+      retries: 1
+      run:
+        exec: sh -c 'make image ARCH=${matrix.arch} TAG=${jobs.version.outputs.tag}'
+        dir: /srv/app
+    test:
+      needs: [build]
+      run:
+        exec: sh -c 'make test TAG=${jobs.version.outputs.tag}'
+        dir: /srv/app
+    approve:
+      needs: [test]
+      wait: approval
+    ship:
+      needs: [approve]
+      if: inputs.ref=main
+      run:
+        exec: sh -c 'curl -fsS -X POST "$DEPLOY_URL" -d tag=${jobs.version.outputs.tag}'
+        env: {DEPLOY_URL: "${secret.deploy.url}"}
+    tell:
+      needs: [ship]
+      when: always
+      run:
+        exec: sh -c 'echo "${run.name} ended" | mail -s release ops@example.com'
+---
+# The same release every night from main.
+kind: Schedule
+name: nightly-release
+spec:
+  cron: "0 4 * * *"
+  workflow: release
+  inputs: {ref: main}

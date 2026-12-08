@@ -11,20 +11,21 @@ Three of them are also servers: they keep the cluster's objects in Raft
 move the cluster toward what the objects ask for. The same binary is the
 CLI.
 
-What runs where is YAML you `apply`, like Kubernetes but smaller: seven
+What runs where is YAML you `apply`, like Kubernetes but smaller: eight
 kinds, no pods or deployments, no CRDs.
 
 | Kind | What it does |
 | --- | --- |
 | `Service` | keeps `replicas` instances running (or one on `every` node, or `stable` ones named `pg-0`, `pg-1`), rolled out a generation at a time |
-| `Job` | runs to completion, retried up to `retries` times |
-| `Schedule` | makes a `Job` on a cron (`zone`, `concurrency`, `keep`); `job: {every: true}` runs it once on every matching node |
+| `Job` | runs to completion, retried up to `retries` times; `nothing cancel job` stops it and keeps its log |
+| `Workflow` | jobs with `needs`, inputs, outputs, a `matrix` and approvals, each start a `Run` |
+| `Schedule` | makes a `Job` on a cron (`zone`, `concurrency`, `keep`), or a workflow's `Run`; `job: {every: true}` runs it once on every matching node |
 | `Route` | sends a host name (and path) to a service through every agent's ingress |
 | `Secret` | values sealed in Raft, for `${secret.NAME.KEY}` |
 | `Config` | plain values, for `${config.NAME.KEY}` |
 | `Pool` | an AWS Auto Scaling group or GCP managed instance group, grown for work that fits nowhere and shrunk when idle |
 
-The cluster writes `Node` and `Instance` objects itself.
+The cluster writes `Node`, `Instance` and `Run` objects itself.
 
 Runs are processes (`exec`) or containers: containerd through `ctr` on
 Linux, and Apple's `container` on macOS.
@@ -82,6 +83,7 @@ other way.
 | [docs/cluster.md](docs/cluster.md) | the agent's config, a node by zgap, what a restart does, adding and removing servers |
 | [docs/tls.md](docs/tls.md) | the cluster CA, a node's certificate, switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement |
+| [docs/workflows.md](docs/workflows.md) | jobs that need each other, inputs and outputs, a matrix, approvals, run tokens |
 | [docs/cli.md](docs/cli.md) | the commands, `logs`, `top` and `ui` |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups that grow and shrink |

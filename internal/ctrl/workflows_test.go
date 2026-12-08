@@ -1,0 +1,532 @@
+package ctrl
+
+import (
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
+)
+
+// startRun starts a run of a workflow as the API does.
+func (s *sim) startRun(wf string, inputs map[string]string) (string, error) {
+	s.t.Helper()
+	v, errs := Load(s.st)
+	if len(errs) > 0 {
+		s.t.Fatal(errs)
+	}
+	w := v.Workflows[wf]
+	if w == nil {
+		return "", fmt.Errorf("no workflow %s", wf)
+	}
+	cancel, err := Admit(w, v.runsOf()[w.Ref()])
+	if err != nil {
+		return "", err
+	}
+	r, err := NewRun(w, inputs, "test", s.now, func(n string) bool { return v.Runs[n] != nil })
+	if err != nil {
+		return "", err
+	}
+	ops := []store.Op{store.Put(r.Object()).IfVersion(0), store.Put(w.Object()).IfVersion(w.Version)}
+	for _, c := range cancel {
+		c.Spec.Cancel = true
+		ops = append(ops, store.Put(c.Object()).IfVersion(c.Version))
+	}
+	s.write(ops...)
+	return r.Name, nil
+}
+
+func (s *sim) run(name string) *spec.WorkflowRun {
+	o := s.st.Get(spec.KindRun, name)
+	if o == nil {
+		return nil
+	}
+	r, err := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return r
+}
+
+func (s *sim) workflow(name string) *spec.Workflow {
+	w, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](s.st.Get(spec.KindWorkflow, name))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return w
+}
+
+// changeRun changes a run's spec as the API does.
+func (s *sim) changeRun(name string, f func(*spec.WorkflowRunSpec)) {
+	r := s.run(name)
+	f(&r.Spec)
+	s.write(store.Put(r.Object()).IfVersion(r.Version))
+}
+
+// ticks runs n ticks, checking the runs after each.
+func (s *sim) ticks(n int) {
+	s.t.Helper()
+	for range n {
+		s.tick(time.Second)
+		s.checkRuns()
+	}
+}
+
+// checkRuns holds every run to what it promises: no job starts before
+// the jobs it needs have ended, no Job has two tries going at once, and
+// a run that's done has every job ended.
+func (s *sim) checkRuns() {
+	s.t.Helper()
+	objs, _ := s.st.List(spec.KindRun, nil)
+	for _, o := range objs {
+		r, _ := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
+		for jn, js := range r.Status.Jobs {
+			for _, n := range js.Jobs {
+				j := s.job(n)
+				if j == nil {
+					continue
+				}
+				for _, need := range r.Spec.Jobs[jn].Needs {
+					ns := r.Status.Jobs[need]
+					if !ns.Final() || ns.Finished.After(j.Created) {
+						s.t.Fatalf("%s: job %s made at %s before %s ended (%s at %s)", r.Name, n, j.Created, need, ns.Phase, ns.Finished)
+					}
+				}
+				if live := s.instances(j.Ref()); len(live) > 1 {
+					s.t.Fatalf("%s: %d tries of %s at once", r.Name, len(live), n)
+				}
+			}
+			if r.Status.Done() && !js.Final() {
+				s.t.Fatalf("%s %s with job %s %s", r.Name, r.Status.Phase, jn, js.Phase)
+			}
+		}
+	}
+}
+
+func phases(r *spec.WorkflowRun) string {
+	var out []string
+	for _, jn := range sorted(r.Status.Jobs) {
+		out = append(out, jn+"="+r.Status.Jobs[jn].Phase)
+	}
+	return r.Status.Phase + " " + strings.Join(out, ",")
+}
+
+const diamond = `
+kind: Workflow
+name: release
+spec:
+  jobs:
+    a: {run: {exec: a}}
+    b: {needs: [a], run: {exec: b}}
+    c: {needs: [a], run: {exec: c}}
+    d: {needs: [b, c], run: {exec: d}}
+    notify: {needs: [d], when: failure, run: {exec: notify}}
+    always: {needs: [d], when: always, run: {exec: always}}
+`
+
+func TestWorkflowDiamond(t *testing.T) {
+	s := newSim(t, "n1", "n2")
+	s.apply(diamond)
+	name, err := s.startRun("release", nil)
+	if err != nil || name != "release-1" {
+		t.Fatal(name, err)
+	}
+	s.ticks(12)
+	if got := phases(s.run(name)); got != "succeeded a=succeeded,always=succeeded,b=succeeded,c=succeeded,d=succeeded,notify=skipped" {
+		t.Fatal(got)
+	}
+	if w := s.workflow("release"); w.Status.Last != name || w.Status.LastPhase != spec.RunSucceeded || w.Status.LastSuccess.IsZero() {
+		t.Fatalf("%+v", w.Status)
+	}
+	if j := s.job("release-1-d-0"); j == nil || j.Labels["workflow"] != "release" || j.Labels["run"] != name || j.Owner != "Run/"+name {
+		t.Fatalf("%+v", j)
+	}
+
+	// b fails: d is skipped, notify runs looking through it, the run fails.
+	s.fail["release-2-b-0"] = true
+	name, _ = s.startRun("release", nil)
+	s.ticks(60) // b's three tries
+	r := s.run(name)
+	if got := phases(r); got != "failed a=succeeded,always=succeeded,b=failed,c=succeeded,d=skipped,notify=succeeded" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(r.Status.Message, "job b failed") {
+		t.Fatal(r.Status.Message)
+	}
+}
+
+func TestWorkflowFirstFails(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply(diamond)
+	s.fail["release-1-a-0"] = true
+	name, _ := s.startRun("release", nil)
+	s.ticks(60)
+	if got := phases(s.run(name)); got != "failed a=failed,always=succeeded,b=skipped,c=skipped,d=skipped,notify=succeeded" {
+		t.Fatal(got)
+	}
+}
+
+func TestWorkflowValues(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply(`
+kind: Workflow
+name: ship
+spec:
+  inputs: {ref: main, env: staging}
+  jobs:
+    version: {run: {exec: version}}
+    build:
+      needs: [version]
+      env: {REF: "${inputs.ref}", TAG: "${jobs.version.outputs.tag}", PW: "${secret.db.pw}", RUN: "${run.name}"}
+      run: {exec: "build ${inputs.env} $${HOME}"}
+    prod:
+      needs: [build]
+      if: inputs.env=prod
+      run: {exec: deploy}
+`)
+	if _, err := s.startRun("ship", map[string]string{"nope": "x"}); err == nil {
+		t.Fatal("an input nobody declared")
+	}
+	s.outputs["ship-1-version-0"] = spec.StringMap{"tag": "v1"}
+	name, err := s.startRun("ship", map[string]string{"ref": "v1.2", "env": "${secret.db.pw}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ticks(10)
+	r := s.run(name)
+	if got := phases(r); got != "succeeded build=succeeded,prod=skipped,version=succeeded" {
+		t.Fatal(got)
+	}
+	if r.Status.Jobs["version"].Outputs["tag"] != "v1" {
+		t.Fatalf("%+v", r.Status.Jobs["version"])
+	}
+	j := s.job("ship-1-build-0")
+	want := spec.StringMap{"REF": "v1.2", "TAG": "v1", "PW": "${secret.db.pw}", "RUN": "ship-1"}
+	for k, val := range want {
+		if j.Spec.Env[k] != val {
+			t.Errorf("env %s = %q, want %q", k, j.Spec.Env[k], val)
+		}
+	}
+	// An input's own ${ reaches the run as it was given.
+	if j.Spec.Run.Exec != "build $${secret.db.pw} $${HOME}" {
+		t.Fatal(j.Spec.Run.Exec)
+	}
+}
+
+func TestWorkflowConcurrency(t *testing.T) {
+	for _, c := range []string{"forbid", "queue", "replace", "allow"} {
+		t.Run(c, func(t *testing.T) {
+			s := newSim(t, "n1")
+			s.apply(fmt.Sprintf("kind: Workflow\nname: w\nspec:\n  concurrency: %s\n  jobs:\n    a: {run: {exec: a}}\n", c))
+			s.hold["w-1-a-0"] = true
+			first, _ := s.startRun("w", nil)
+			s.ticks(3)
+			second, err := s.startRun("w", nil)
+			if c == "forbid" {
+				if !errors.Is(err, ErrBusy) {
+					t.Fatal(err)
+				}
+				return
+			}
+			s.ticks(3)
+			r1, r2 := s.run(first), s.run(second)
+			switch c {
+			case "queue":
+				if r1.Status.Phase != spec.RunRunning || r2.Status.Phase != spec.RunPending {
+					t.Fatal(phases(r1), phases(r2))
+				}
+				delete(s.hold, "w-1-a-0")
+				s.ticks(6)
+				if r2 = s.run(second); r2.Status.Phase != spec.RunSucceeded {
+					t.Fatal(phases(r2))
+				}
+			case "replace":
+				if r1.Status.Phase != spec.RunCancelled || r2.Status.Phase == spec.RunPending {
+					t.Fatal(phases(r1), phases(r2))
+				}
+				s.ticks(2)
+				if j := s.job("w-1-a-0"); j.Status.Phase != spec.JobCancelled || len(s.instances(j.Ref())) > 0 {
+					t.Fatalf("%+v", j.Status)
+				}
+			case "allow":
+				if r1.Status.Phase != spec.RunRunning || r2.Status.Phase != spec.RunSucceeded {
+					t.Fatal(phases(r1), phases(r2))
+				}
+			}
+		})
+	}
+}
+
+func TestWorkflowCancelAndDeadline(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply(diamond)
+	s.hold["release-1-a-0"] = true
+	name, _ := s.startRun("release", nil)
+	s.ticks(3)
+	s.changeRun(name, func(r *spec.WorkflowRunSpec) { r.Cancel = true })
+	s.ticks(3)
+	r := s.run(name)
+	if got := phases(r); got != "cancelled a=cancelled,always=cancelled,b=cancelled,c=cancelled,d=cancelled,notify=cancelled" {
+		t.Fatal(got)
+	}
+	j := s.job("release-1-a-0")
+	if !j.Spec.Cancel || j.Status.Phase != spec.JobCancelled || len(s.instances(j.Ref())) > 0 {
+		t.Fatalf("%+v %+v", j.Spec, j.Status)
+	}
+
+	s.apply(strings.Replace(diamond, "spec:\n", "spec:\n  deadline: 1m\n", 1))
+	s.hold["release-2-a-0"] = true
+	name, _ = s.startRun("release", nil)
+	s.ticks(30)
+	if r := s.run(name); r.Status.Phase != spec.RunRunning {
+		t.Fatal(phases(r))
+	}
+	s.ticks(40)
+	if r := s.run(name); r.Status.Phase != spec.RunCancelled || !strings.Contains(r.Status.Message, "deadline") {
+		t.Fatal(phases(r), r.Status.Message)
+	}
+}
+
+func TestJobCancel(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply("kind: Job\nname: j\nspec: {run: {exec: x}}\n")
+	s.hold["j"] = true
+	s.ticks(3)
+	j := s.job("j")
+	j.Spec.Cancel = true
+	s.write(store.Put(j.Object()).IfVersion(j.Version))
+	s.ticks(3)
+	if j = s.job("j"); j.Status.Phase != spec.JobCancelled || len(s.instances("Job/j")) > 0 {
+		t.Fatalf("%+v", j.Status)
+	}
+}
+
+func TestWorkflowKeepAndDelete(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply("kind: Workflow\nname: w\nspec:\n  keep: 2\n  jobs:\n    a: {run: {exec: a}}\n")
+	for range 4 {
+		if _, err := s.startRun("w", nil); err != nil {
+			t.Fatal(err)
+		}
+		s.ticks(4)
+	}
+	runs, _ := s.st.List(spec.KindRun, nil)
+	jobs, _ := s.st.List(spec.KindJob, nil)
+	if len(runs) != 2 || runs[0].Name != "w-3" || runs[1].Name != "w-4" || len(jobs) != 2 {
+		t.Fatalf("%d runs (%v), %d jobs", len(runs), runs, len(jobs))
+	}
+	s.write(store.Delete(spec.KindWorkflow, "w"))
+	s.ticks(3)
+	runs, _ = s.st.List(spec.KindRun, nil)
+	jobs, _ = s.st.List(spec.KindJob, nil)
+	if len(runs)+len(jobs) > 0 {
+		t.Fatalf("%d runs, %d jobs left", len(runs), len(jobs))
+	}
+}
+
+func TestWorkflowMatrixAndWait(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply(`
+kind: Workflow
+name: m
+spec:
+  jobs:
+    build:
+      matrix: {arch: [arm64, amd64, riscv], n: [1]}
+      parallel: 2
+      run: {exec: "build ${matrix.arch} ${matrix.n}"}
+    approve: {needs: [build], wait: approval}
+    soak: {needs: [approve], wait: 1m}
+    deploy: {needs: [soak], run: {exec: deploy}}
+`)
+	for i := range 3 {
+		s.hold[fmt.Sprintf("m-1-build-%d", i)] = true
+	}
+	name, _ := s.startRun("m", nil)
+	s.ticks(3)
+	if r := s.run(name); len(r.Status.Jobs["build"].Jobs) != 2 {
+		t.Fatalf("%+v", r.Status.Jobs["build"])
+	}
+	if j := s.job("m-1-build-1"); j.Spec.Run.Exec != "build amd64 1" {
+		t.Fatal(j.Spec.Run.Exec)
+	}
+	for i := range 3 {
+		delete(s.hold, fmt.Sprintf("m-1-build-%d", i))
+	}
+	s.ticks(8)
+	r := s.run(name)
+	if got := phases(r); got != "running approve=waiting,build=succeeded,deploy=pending,soak=pending" {
+		t.Fatal(got)
+	}
+	s.changeRun(name, func(r *spec.WorkflowRunSpec) { r.Approved = append(r.Approved, "approve") })
+	s.ticks(30)
+	if r := s.run(name); r.Status.Jobs["soak"].Phase != spec.JobWaiting {
+		t.Fatal(phases(r))
+	}
+	s.ticks(40)
+	if r := s.run(name); r.Status.Phase != spec.RunSucceeded {
+		t.Fatal(phases(r))
+	}
+}
+
+func TestScheduleStartsWorkflow(t *testing.T) {
+	s := newSim(t, "n1")
+	s.apply(`
+kind: Workflow
+name: w
+spec:
+  inputs: {env: dev}
+  jobs:
+    a: {run: {exec: "a ${inputs.env}"}}
+---
+kind: Schedule
+name: nightly
+spec:
+  cron: "* * * * *"
+  workflow: w
+  inputs: {env: prod}
+`)
+	s.ticks(70)
+	r := s.run("w-1")
+	if r == nil || r.Spec.Inputs["env"] != "prod" || r.Labels["schedule"] != "nightly" || r.Status.Phase != spec.RunSucceeded {
+		t.Fatalf("%+v", r)
+	}
+	if j := s.job("w-1-a-0"); j.Spec.Run.Exec != "a prod" {
+		t.Fatal(j.Spec.Run.Exec)
+	}
+	sc, _ := spec.Decode[spec.ScheduleSpec, spec.ScheduleStatus](s.st.Get(spec.KindSchedule, "nightly"))
+	if sc.Status.LastJob != "w-1" {
+		t.Fatalf("%+v", sc.Status)
+	}
+}
+
+func TestWorkflowWorkspace(t *testing.T) {
+	s := newSim(t, "n1", "n2", "n3")
+	s.apply(`
+kind: Workflow
+name: ws
+spec:
+  workspace: true
+  jobs:
+    a: {run: {exec: a}}
+    b: {run: {exec: b}}
+    c: {needs: [a, b], run: {exec: c}}
+`)
+	name, _ := s.startRun("ws", nil)
+	s.ticks(10)
+	r := s.run(name)
+	if r.Status.Phase != spec.RunSucceeded || r.Status.Node == "" {
+		t.Fatal(phases(r), r.Status.Node)
+	}
+	for _, jn := range []string{"a", "b", "c"} {
+		j := s.job(spec.RunJobName(name, jn, 0))
+		if j.Spec.Workspace != name || r.Status.Jobs[jn].Node != r.Status.Node {
+			t.Fatalf("%s: workspace %q on %s, run on %s", jn, j.Spec.Workspace, r.Status.Jobs[jn].Node, r.Status.Node)
+		}
+	}
+
+	// The node goes: the run fails.
+	s.hold["ws-2-a-0"] = true
+	name, _ = s.startRun("ws", nil)
+	s.ticks(3)
+	node := s.run(name).Status.Node
+	if node == "" {
+		t.Fatal("no node")
+	}
+	s.stuck[node] = true
+	s.ticks(40)
+	if r := s.run(name); r.Status.Phase != spec.RunFailed || !strings.Contains(r.Status.Message, node) {
+		t.Fatal(phases(r), r.Status.Message)
+	}
+}
+
+// A cluster restored from a v0.1.0 snapshot takes a workflow and runs it
+// beside what it had.
+func TestWorkflowOnV010Snapshot(t *testing.T) {
+	data, err := os.ReadFile("../store/testdata/v0.1.0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSim(t)
+	if err := s.st.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	s.idx = s.st.Index()
+	s.node("n1", nil) // a v0.1.0 node, as its agent reports it now
+	s.apply(diamond)
+	name, err := s.startRun("release", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ticks(12)
+	if r := s.run(name); r.Status.Phase != spec.RunSucceeded {
+		t.Fatal(phases(r))
+	}
+	if j := s.job("once"); j.Status.Phase != spec.JobSucceeded {
+		t.Fatalf("%+v", j.Status)
+	}
+}
+
+// TestRandomWorkflows runs random DAGs with random failures: every run
+// ends, no job starts before its needs end, and each job's phase follows
+// from its needs'.
+func TestRandomWorkflows(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	s := newSim(t, "n1", "n2", "n3")
+	for round := range 30 {
+		n := 1 + rng.Intn(8)
+		var b strings.Builder
+		fmt.Fprintf(&b, "kind: Workflow\nname: r%d\nspec:\n  jobs:\n", round)
+		names := make([]string, n)
+		for i := range n {
+			names[i] = fmt.Sprintf("j%d", i)
+			var needs []string
+			for k := range i {
+				if rng.Intn(3) == 0 {
+					needs = append(needs, names[k])
+				}
+			}
+			when := []string{"success", "failure", "always"}[rng.Intn(3)]
+			fmt.Fprintf(&b, "    %s: {needs: [%s], when: %s, retries: %d, backoff: 1s, run: {exec: x}}\n", names[i], strings.Join(needs, ", "), when, rng.Intn(2))
+			if rng.Intn(4) == 0 {
+				s.fail[fmt.Sprintf("r%d-1-%s-0", round, names[i])] = true
+			}
+		}
+		s.apply(b.String())
+		name, err := s.startRun(fmt.Sprintf("r%d", round), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; s.run(name).Status.Phase != spec.RunSucceeded && s.run(name).Status.Phase != spec.RunFailed; i++ {
+			if i > 200 {
+				t.Fatalf("%s never ends: %s\n%s", name, phases(s.run(name)), b.String())
+			}
+			s.ticks(1)
+		}
+		r := s.run(name)
+		bad := false
+		for _, jn := range names {
+			js, wj := r.Status.Jobs[jn], r.Spec.Jobs[jn]
+			failed := s.fail[spec.RunJobName(name, jn, 0)]
+			want := spec.JobSucceeded
+			if failed {
+				want = spec.JobFailed
+			}
+			if whenFails(&wj, r.Spec.Jobs, &r.Status) != "" {
+				want = spec.JobSkipped
+			}
+			if js.Phase != want {
+				t.Fatalf("%s: job %s %s, want %s\n%s", name, jn, js.Phase, want, b.String())
+			}
+			bad = bad || js.Phase == spec.JobFailed
+		}
+		if bad != (r.Status.Phase == spec.RunFailed) {
+			t.Fatalf("%s: %s", name, phases(r))
+		}
+	}
+}

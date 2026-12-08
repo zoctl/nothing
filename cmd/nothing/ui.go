@@ -575,7 +575,28 @@ func (u *ui) listKey(v *uiView, k string) {
 			u.spawn(func() any {
 				var r map[string]string
 				err := u.call(http.MethodPost, "/v1/schedules/"+url.PathEscape(o.Name)+"/run", nil, &r)
+				if r["run"] != "" {
+					return flashMsg{text: "Run/" + r["run"] + " created", err: err}
+				}
 				return flashMsg{text: "Job/" + r["job"] + " created", err: err}
+			})
+		}
+		if o.Kind == spec.KindWorkflow {
+			u.spawn(func() any {
+				var r server.RunStarted
+				err := u.call(http.MethodPost, "/v1/workflows/"+url.PathEscape(o.Name)+"/run", nil, &r)
+				return flashMsg{text: "Run/" + r.Run + " created", err: err}
+			})
+		}
+	case "s":
+		if o.Kind == spec.KindRun || o.Kind == spec.KindJob {
+			path := "/v1/runs/" + url.PathEscape(o.Name) + "/cancel"
+			if o.Kind == spec.KindJob {
+				path = "/v1/jobs/" + url.PathEscape(o.Name) + "/cancel"
+			}
+			u.ask("Cancel "+ref+"? It stops and keeps its logs.", func() any {
+				err := u.call(http.MethodPost, path, nil, nil)
+				return flashMsg{text: ref + " cancelling", err: err}
 			})
 		}
 	case "c", "u", "r":
@@ -611,7 +632,8 @@ func (u *ui) call(method, path string, in, out any) error {
 }
 
 // enter goes into o: a service's, job's or node's instances, a
-// schedule's jobs, an instance's log; the rest show their YAML.
+// schedule's jobs or runs, a workflow's runs, a run's jobs, an
+// instance's log; the rest show their YAML.
 func (u *ui) enter(v *uiView, o *spec.Object) {
 	ref := o.Ref()
 	owned := func(kind string) {
@@ -622,6 +644,16 @@ func (u *ui) enter(v *uiView, o *spec.Object) {
 	case spec.KindService, spec.KindJob:
 		owned(spec.KindInstance)
 	case spec.KindSchedule:
+		var sc spec.ScheduleSpec
+		json.Unmarshal(o.Spec, &sc)
+		if sc.Workflow != "" {
+			owned(spec.KindRun)
+		} else {
+			owned(spec.KindJob)
+		}
+	case spec.KindWorkflow:
+		owned(spec.KindRun)
+	case spec.KindRun:
 		owned(spec.KindJob)
 	case spec.KindNode:
 		name := o.Name
@@ -968,8 +1000,23 @@ func rowColor(o *spec.Object) string {
 		switch st.Phase {
 		case spec.PhaseFailed:
 			return ansiRed
-		case spec.PhaseSucceeded:
+		case spec.PhaseSucceeded, spec.JobCancelled:
 			return ansiDim
+		}
+	case spec.KindRun:
+		var st spec.WorkflowRunStatus
+		json.Unmarshal(o.Status, &st)
+		switch st.Phase {
+		case spec.RunFailed:
+			return ansiRed
+		case spec.RunSucceeded, spec.RunCancelled:
+			return ansiDim
+		}
+	case spec.KindWorkflow:
+		var st spec.WorkflowStatus
+		json.Unmarshal(o.Status, &st)
+		if st.LastPhase == spec.RunFailed {
+			return ansiRed
 		}
 	case spec.KindPool:
 		var st spec.PoolStatus
@@ -1002,6 +1049,7 @@ func (u *ui) hints() []uiHint {
 		enter := map[string]string{
 			spec.KindService: "instances", spec.KindJob: "instances", spec.KindNode: "instances",
 			spec.KindRoute: "instances", spec.KindSchedule: "jobs", spec.KindInstance: "logs",
+			spec.KindWorkflow: "runs", spec.KindRun: "jobs",
 		}[v.kind]
 		if enter == "" {
 			enter = "describe"
@@ -1016,8 +1064,10 @@ func (u *ui) hints() []uiHint {
 			h = append(h, uiHint{"l", "logs"}, uiHint{"a", what})
 		case spec.KindNode:
 			h = append(h, uiHint{"c", "cordon"}, uiHint{"u", "uncordon"}, uiHint{"r", "drain"})
-		case spec.KindSchedule:
+		case spec.KindSchedule, spec.KindWorkflow:
 			h = append(h, uiHint{"t", "trigger"})
+		case spec.KindRun, spec.KindJob:
+			h = append(h, uiHint{"s", "cancel"})
 		case spec.KindSecret:
 			h = append(h, uiHint{"x", "reveal"})
 		}

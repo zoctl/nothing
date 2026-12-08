@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -198,6 +199,16 @@ func (r *runner) run(ctx context.Context) {
 	}
 	os.WriteFile(filepath.Join(r.dir, ".uid"), []byte(strconv.FormatUint(r.uid, 10)), 0o600)
 	os.MkdirAll(filepath.Join(r.dir, ".logs"), 0o700)
+	if in.Spec.Restart == spec.RestartNever {
+		// A job's outputs, key=value lines: empty for each try.
+		os.WriteFile(filepath.Join(r.dir, outputFile), nil, 0o644)
+	}
+	if t.Workspace != "" {
+		if err := os.MkdirAll(r.workspace(t.Workspace), 0o711); err != nil {
+			r.finish(spec.PhaseFailed, -1, err.Error())
+			return
+		}
+	}
 	r.set(func(s *spec.InstanceStatus) {
 		if s.Phase == "" || s.Phase == spec.PhaseLost {
 			s.Phase = spec.PhasePending
@@ -332,7 +343,63 @@ func (r *runner) run(ctx context.Context) {
 	if phase == spec.PhaseStopped && r.renewing() {
 		return
 	}
+	if phase == spec.PhaseSucceeded {
+		out, err := readOutputs(filepath.Join(r.dir, outputFile))
+		if err != nil {
+			phase, msg = spec.PhaseFailed, err.Error()
+		}
+		r.set(func(s *spec.InstanceStatus) { s.Outputs = out })
+	}
 	r.finish(phase, code, msg)
+}
+
+// workspaceIn is where a container sees its run's workspace.
+const workspaceIn = "/nothing/workspace"
+
+// outputFile is a job's $NOTHING_OUTPUT, in its directory.
+const outputFile = ".output"
+
+// maxOutputs is what a job's outputs may take.
+const maxOutputs = 32 << 10
+
+// readOutputs reads key=value lines; blank lines and ones starting with #
+// are skipped, and a later key wins. Over maxOutputs is an error: half of
+// them is worse than none.
+func readOutputs(p string) (spec.StringMap, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxOutputs+1))
+	if err != nil {
+		return nil, fmt.Errorf("outputs: %w", err)
+	}
+	if len(b) > maxOutputs {
+		return nil, fmt.Errorf("outputs: more than %d KiB in $NOTHING_OUTPUT", maxOutputs>>10)
+	}
+	var out spec.StringMap
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		k = strings.TrimSpace(k)
+		if !ok || k == "" {
+			return nil, fmt.Errorf("outputs: line %d isn't key=value", i+1)
+		}
+		if out == nil {
+			out = spec.StringMap{}
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+// workspace is the directory a workflow run's jobs on this node share.
+func (r *runner) workspace(name string) string {
+	return filepath.Join(r.a.cfg.DataDir, "workspaces", name)
 }
 
 type exit struct {
@@ -489,6 +556,14 @@ func (r *runner) lookup(in *spec.Instance, rt Runtime) func(string) (string, boo
 			return strconv.Itoa(*in.Spec.Ordinal), true
 		case "dir":
 			return dirIn, true
+		case "workspace":
+			if in.Spec.Template.Workspace == "" {
+				return "", false
+			}
+			if rt == nil || rt.Name() == spec.RuntimeExec {
+				return r.workspace(in.Spec.Template.Workspace), true
+			}
+			return workspaceIn, true
 		}
 		if k, ok := strings.CutPrefix(ref, "node.label."); ok {
 			v, ok := r.a.cfg.Labels[k]
@@ -530,6 +605,18 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 		"NOTHING_INSTANCE": in.Name, "NOTHING_OWNER": in.Owner, "NOTHING_NODE": r.a.cfg.Name,
 		"NOTHING_IP": r.a.cfg.IP, "NOTHING_DIR": dirIn, "NOTHING_RUN": tk.name,
 	}
+	if in.Spec.Restart == spec.RestartNever {
+		env["NOTHING_OUTPUT"] = path.Join(dirIn, outputFile)
+		if dirIn == r.dir {
+			env["NOTHING_OUTPUT"] = filepath.Join(r.dir, outputFile)
+		}
+	}
+	if w := t.Workspace; w != "" {
+		env["NOTHING_WORKSPACE"] = r.workspace(w)
+		if tk.rt.Name() != spec.RuntimeExec {
+			env["NOTHING_WORKSPACE"] = workspaceIn
+		}
+	}
 	if in.Spec.Ordinal != nil {
 		env["NOTHING_ORDINAL"] = strconv.Itoa(*in.Spec.Ordinal)
 	}
@@ -565,8 +652,14 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	}
 	l := &launch{ID: "nothing-" + in.Name + "-" + tk.name, Args: args, Image: tk.run.Image, Exec: tk.run.Exec != "", Env: env, Dir: r.dir,
 		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log}
+	if t.Workspace != "" {
+		l.Workspace = r.workspace(t.Workspace)
+	}
 	if tk.rt.Name() != spec.RuntimeExec {
 		l.Mounts = append(l.Mounts, mount{Host: r.dir, Path: dirIn})
+		if t.Workspace != "" {
+			l.Mounts = append(l.Mounts, mount{Host: r.workspace(t.Workspace), Path: workspaceIn})
+		}
 	}
 	for _, m := range t.Volumes {
 		l.Mounts = append(l.Mounts, mount{Host: r.a.cfg.Volumes[m.Volume], Path: m.Path, ReadOnly: m.ReadOnly})

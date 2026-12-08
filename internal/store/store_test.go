@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,30 @@ func apply(t *testing.T, s *Store, idx uint64, b *Batch) *Result {
 		t.Fatalf("apply %d: %v", idx, v)
 	}
 	return nil
+}
+
+// A snapshot from v0.1.0 loads, and comes back out as it went in.
+func TestSnapshotFromV010(t *testing.T) {
+	data, err := os.ReadFile("testdata/v0.1.0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	if err := s.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{spec.KindService, spec.KindJob, spec.KindSchedule, spec.KindRoute, spec.KindConfig, spec.KindPool, spec.KindNode, spec.KindInstance} {
+		if objs, _ := s.List(kind, nil); len(objs) != 1 {
+			t.Errorf("%d of %s", len(objs), kind)
+		}
+	}
+	out, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(data, out) {
+		t.Fatalf("snapshot changed:\n%s", out)
+	}
 }
 
 func TestPutGenerationHistory(t *testing.T) {

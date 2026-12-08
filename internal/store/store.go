@@ -106,7 +106,7 @@ var (
 )
 
 // HistoryKinds keep earlier specs for rollback.
-var historyKinds = map[string]bool{spec.KindService: true, spec.KindJob: true, spec.KindSchedule: true, spec.KindRoute: true, spec.KindConfig: true, spec.KindPool: true}
+var historyKinds = map[string]bool{spec.KindService: true, spec.KindJob: true, spec.KindSchedule: true, spec.KindRoute: true, spec.KindConfig: true, spec.KindPool: true, spec.KindWorkflow: true}
 
 const keepHistory = 10
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
@@ -15,6 +16,10 @@ import (
 func jobs(v *View) {
 	for _, name := range sorted(v.Jobs) {
 		j := v.Jobs[name]
+		if j.Spec.Cancel {
+			v.cancelJob(j)
+			continue
+		}
 		st := j.Status
 		if st.Generation != j.Generation {
 			st = spec.JobStatus{Generation: j.Generation, Phase: spec.JobPending}
@@ -38,6 +43,24 @@ func jobs(v *View) {
 			j.Status = st
 			save(v, j)
 		}
+	}
+}
+
+// cancelJob stops j's tries; it ends cancelled unless it had ended.
+func (v *View) cancelJob(j *spec.Job) {
+	for _, in := range v.owned(j.Ref()) {
+		if live(in) {
+			v.stop(in, "job cancelled")
+		}
+	}
+	st := j.Status
+	if !st.Done() {
+		st.Phase, st.Finished, st.Message = spec.JobCancelled, v.Now, "cancelled"
+	}
+	st.Generation = j.Generation
+	if st != j.Status {
+		j.Status = st
+		save(v, j)
 	}
 }
 
@@ -189,11 +212,17 @@ func schedules(v *View) {
 				st.Next = cron.Next(v.Now.In(loc)).UTC()
 			}
 			if !st.Next.IsZero() && !v.Now.Before(st.Next) {
-				st.Message = v.fire(s, made[s.Ref()])
+				var made1 string
+				if s.Spec.Workflow != "" {
+					made1, st.Message = v.fireWorkflow(s)
+				} else {
+					st.Message = v.fire(s, made[s.Ref()])
+					made1 = ScheduledJob(s, v.Now).Name
+				}
 				st.Last = v.Now
 				st.Next = cron.Next(v.Now.In(loc)).UTC()
 				if st.Message == "" {
-					st.LastJob = ScheduledJob(s, v.Now).Name
+					st.LastJob = made1
 				}
 			}
 		}
@@ -215,6 +244,32 @@ func schedules(v *View) {
 			save(v, s)
 		}
 	}
+}
+
+// fireWorkflow starts a run of s's workflow now, following the
+// workflow's concurrency; it returns the run, or why there's none.
+func (v *View) fireWorkflow(s *spec.Schedule) (string, string) {
+	w := v.Workflows[s.Spec.Workflow]
+	if w == nil {
+		return "", "no workflow " + s.Spec.Workflow
+	}
+	cancel, err := Admit(w, v.runsOf()[w.Ref()])
+	if err != nil {
+		return "", "skipped " + v.Now.Format(time.RFC3339) + ": " + strings.TrimPrefix(err.Error(), ErrBusy.Error()+": ")
+	}
+	r, err := NewRun(w, s.Spec.Inputs, s.Ref(), v.Now, func(n string) bool { return v.Runs[n] != nil })
+	if err != nil {
+		return "", err.Error()
+	}
+	for _, c := range cancel {
+		c.Spec.Cancel = true
+		save(v, c)
+	}
+	r.Labels["schedule"] = s.Name
+	v.Runs[r.Name] = r
+	save(v, r)
+	save(v, w)
+	return r.Name, ""
 }
 
 // fire starts a run of s now, following its concurrency; it returns why

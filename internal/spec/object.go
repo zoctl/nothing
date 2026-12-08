@@ -25,21 +25,23 @@ const (
 	KindNode     = "Node"
 	KindInstance = "Instance"
 	KindPool     = "Pool"
+	KindWorkflow = "Workflow"
+	KindRun      = "Run"
 )
 
 // Kinds are every kind, in the order apply writes them: what others refer
 // to comes first.
-var Kinds = []string{KindSecret, KindConfig, KindService, KindJob, KindSchedule, KindRoute, KindPool, KindNode, KindInstance}
+var Kinds = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool, KindNode, KindRun, KindInstance}
 
 // Applied are the kinds people write with apply; the cluster writes the
 // rest.
-var Applied = []string{KindSecret, KindConfig, KindService, KindJob, KindSchedule, KindRoute, KindPool}
+var Applied = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool}
 
 // KnownKind returns the canonical spelling of a kind, accepting any case
 // and plurals ("services", "svc" too).
 func KnownKind(s string) (string, bool) {
 	l := strings.ToLower(s)
-	short := map[string]string{"svc": KindService, "sched": KindSchedule, "inst": KindInstance, "cfg": KindConfig}
+	short := map[string]string{"svc": KindService, "sched": KindSchedule, "inst": KindInstance, "cfg": KindConfig, "wf": KindWorkflow}
 	if k, ok := short[l]; ok {
 		return k, true
 	}
@@ -123,6 +125,9 @@ type (
 	Config   = Typed[ConfigSpec, struct{}]
 	Node     = Typed[NodeSpec, NodeStatus]
 	Instance = Typed[InstanceSpec, InstanceStatus]
+	Workflow = Typed[WorkflowSpec, WorkflowStatus]
+	// WorkflowRun is a Run: the name Run is a process's.
+	WorkflowRun = Typed[WorkflowRunSpec, WorkflowRunStatus]
 )
 
 // Decode turns an object into its typed form.

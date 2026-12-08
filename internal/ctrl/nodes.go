@@ -44,7 +44,8 @@ func nodes(v *View) {
 
 // gc stops instances whose owner is gone and deletes what's finished
 // and no longer needed: those instances, finished instances of services
-// after GCAge, jobs of deleted schedules, and nodes down for NodeGC.
+// after GCAge, jobs of deleted schedules and runs, runs of deleted
+// workflows, and nodes down for NodeGC.
 func gc(v *View) {
 	for _, name := range v.instanceNames() {
 		in := v.Instances[name]
@@ -68,6 +69,11 @@ func gc(v *View) {
 			remove(v, j, v.Jobs)
 		}
 	}
+	for _, name := range sorted(v.Runs) {
+		if r := v.Runs[name]; !v.exists(r.Owner) {
+			remove(v, r, v.Runs)
+		}
+	}
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
 		if !n.Status.Ready && !n.Status.Since.IsZero() && v.Now.Sub(n.Status.Since) > v.NodeGC {
@@ -85,6 +91,10 @@ func (v *View) exists(ref string) bool {
 		return v.Jobs[name] != nil
 	case spec.KindSchedule:
 		return v.Schedules[name] != nil
+	case spec.KindWorkflow:
+		return v.Workflows[name] != nil
+	case spec.KindRun:
+		return v.Runs[name] != nil
 	}
 	return false
 }

@@ -3,7 +3,8 @@
 Unknown fields are errors, and `nothing check` reads files without a
 cluster. `examples/` has a service behind the ingress with a secret
 (`web.yaml`), a container on a volume (`registry.yaml`), a nightly backup
-(`backup.yaml`) and one exporter per node (`node-exporter.yaml`).
+(`backup.yaml`), one exporter per node (`node-exporter.yaml`) and a
+release workflow (`workflow.yaml`, `docs/workflows.md`).
 
 Runs are processes (`exec`) or containers: containerd through `ctr` on
 Linux, and Apple's `container` on macOS. A run with an `image` takes

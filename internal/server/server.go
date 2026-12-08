@@ -207,8 +207,9 @@ func ScrapeToken(token string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// Auth wraps h so every request needs the cluster token, or the scrape
-// token for GET /v1/metrics and /v1/targets.
+// Auth wraps h so every request needs the cluster token, the scrape
+// token for GET /v1/metrics and /v1/targets, or a workflow's run token
+// for POST /v1/workflows/{name}/run.
 func Auth(token string, h http.Handler) http.Handler {
 	if token == "" {
 		return h
@@ -222,11 +223,17 @@ func Auth(token string, h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		if subtle.ConstantTimeCompare(got, want) != 1 {
-			writeErr(w, http.StatusUnauthorized, errors.New("needs the cluster token"))
+		if subtle.ConstantTimeCompare(got, want) == 1 {
+			h.ServeHTTP(w, r)
 			return
 		}
-		h.ServeHTTP(w, r)
+		if wf, ok := runTokenPath(r); ok && subtle.ConstantTimeCompare(got, []byte("Bearer "+RunToken(token, wf))) == 1 {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Nothing-By", "run token")
+			h.ServeHTTP(w, r)
+			return
+		}
+		writeErr(w, http.StatusUnauthorized, errors.New("needs the cluster token"))
 	})
 }
 

@@ -654,8 +654,21 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 	if !gone {
 		return
 	}
-	// Directories of instances that are gone.
+	// Directories of instances that are gone, and workspaces no
+	// instance here names any more: their runs are gone.
 	a.sweep = false
+	used := map[string]bool{}
+	for _, in := range instances {
+		if in.Spec.Node == a.cfg.Name && in.Spec.Template.Workspace != "" {
+			used[in.Spec.Template.Workspace] = true
+		}
+	}
+	wss, _ := os.ReadDir(filepath.Join(a.cfg.DataDir, "workspaces"))
+	for _, e := range wss {
+		if !used[e.Name()] && os.RemoveAll(filepath.Join(a.cfg.DataDir, "workspaces", e.Name())) != nil {
+			a.sweep = true
+		}
+	}
 	entries, _ := os.ReadDir(filepath.Join(a.cfg.DataDir, "instances"))
 	for _, e := range entries {
 		if !mine[e.Name()] && a.runners[e.Name()] == nil {

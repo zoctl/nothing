@@ -36,6 +36,8 @@ type View struct {
 	Nodes     map[string]*spec.Node
 	Instances map[string]*spec.Instance
 	Pools     map[string]*spec.Pool
+	Workflows map[string]*spec.Workflow
+	Runs      map[string]*spec.WorkflowRun
 
 	w writer
 	// byOwner is Instances by owner, each list sorted by name; nil until
@@ -56,7 +58,7 @@ func Load(st *store.Store) (*View, []error) { return new(Cache).Load(st) }
 // view first. One goroutine at a time.
 type Cache struct {
 	m     map[cacheKey]cached
-	sizes [6]int // how many of each kind the last pass had
+	sizes [8]int // how many of each kind the last pass had
 	// same is whether an instance of another generation has its
 	// service's template (current), by the decoded two: they're made
 	// again when either is written, and a template isn't changed in place
@@ -80,7 +82,8 @@ type cached struct {
 func (c *Cache) Load(st *store.Store) (*View, []error) {
 	n := &c.sizes
 	v := &View{Services: make(map[string]*spec.Service, n[0]), Jobs: make(map[string]*spec.Job, n[1]), Schedules: make(map[string]*spec.Schedule, n[2]),
-		Nodes: make(map[string]*spec.Node, n[3]), Instances: make(map[string]*spec.Instance, n[4]), Pools: make(map[string]*spec.Pool, n[5]), cache: c}
+		Nodes: make(map[string]*spec.Node, n[3]), Instances: make(map[string]*spec.Instance, n[4]), Pools: make(map[string]*spec.Pool, n[5]),
+		Workflows: make(map[string]*spec.Workflow, n[6]), Runs: make(map[string]*spec.WorkflowRun, n[7]), cache: c}
 	next := make(map[cacheKey]cached, len(c.m))
 	var errs []error
 	load := func(kind string, f func(*spec.Object) error) {
@@ -106,11 +109,13 @@ func (c *Cache) Load(st *store.Store) (*View, []error) {
 	})
 	v.names = names
 	load(spec.KindPool, func(o *spec.Object) error { return into(c, next, v.Pools, o) })
+	load(spec.KindWorkflow, func(o *spec.Object) error { return into(c, next, v.Workflows, o) })
+	load(spec.KindRun, func(o *spec.Object) error { return into(c, next, v.Runs, o) })
 	c.m = next
 	if len(c.same) > 2*len(v.Instances)+64 {
 		c.same = nil // mostly of instances and services since replaced
 	}
-	*n = [6]int{len(v.Services), len(v.Jobs), len(v.Schedules), len(v.Nodes), len(v.Instances), len(v.Pools)}
+	*n = [8]int{len(v.Services), len(v.Jobs), len(v.Schedules), len(v.Nodes), len(v.Instances), len(v.Pools), len(v.Workflows), len(v.Runs)}
 	return v, errs
 }
 
@@ -165,6 +170,12 @@ func (v *View) defaults() {
 	if v.Pools == nil {
 		v.Pools = map[string]*spec.Pool{}
 	}
+	if v.Workflows == nil {
+		v.Workflows = map[string]*spec.Workflow{}
+	}
+	if v.Runs == nil {
+		v.Runs = map[string]*spec.WorkflowRun{}
+	}
 }
 
 func hex5(n int) string {
@@ -190,6 +201,8 @@ func Run(v *View) []store.Op {
 	services(v)
 	jobs(v)
 	schedules(v)
+	workflows(v)
+	runs(v)
 	pools(v)
 	gc(v)
 	if v.cache != nil {

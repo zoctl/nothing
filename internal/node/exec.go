@@ -102,6 +102,7 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 		if uint64(os.Getuid()) != uid {
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 			chownTree(l.Dir, int(uid), int(gid))
+			chownWorkspace(l, int(uid), int(gid))
 		}
 		env["HOME"], env["USER"] = u.HomeDir, u.Username
 	}
@@ -163,9 +164,15 @@ func ownerOf(path string) (uid, gid int, ok bool) {
 	return int(st.Uid), int(st.Gid), true
 }
 
+func chownWorkspace(l *launch, uid, gid int) {
+	if l.Workspace != "" {
+		chownTree(l.Workspace, uid, gid)
+	}
+}
+
 func chownTree(root string, uid, gid int) {
 	filepath.Walk(root, func(p string, _ os.FileInfo, err error) error {
-		if err == nil && !strings.HasPrefix(filepath.Base(p), ".") {
+		if b := filepath.Base(p); err == nil && (!strings.HasPrefix(b, ".") || b == outputFile) {
 			os.Lchown(p, uid, gid)
 		}
 		return nil

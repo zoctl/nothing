@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -143,6 +144,14 @@ func Check(o *Object) error {
 	case KindPool:
 		s := &PoolSpec{}
 		target, validate = s, func() error { return s.validate() }
+	case KindWorkflow:
+		if len(o.Spec) > maxWorkflowSpec {
+			return fmt.Errorf("%s: a spec of %d KiB, more than %d", o.Ref(), len(o.Spec)>>10, maxWorkflowSpec>>10)
+		}
+		s := &WorkflowSpec{}
+		target, validate = s, func() error { return s.validate() }
+	case KindRun:
+		target, validate = &WorkflowRunSpec{}, func() error { return nil }
 	case KindNode:
 		target, validate = &NodeSpec{}, func() error { return nil }
 	case KindInstance:
@@ -178,6 +187,8 @@ func maxName(kind string) int {
 		return 50
 	case KindSchedule:
 		return 40 // its jobs add -<unix time>
+	case KindWorkflow:
+		return MaxWorkflowName
 	}
 	return 63
 }
@@ -196,6 +207,9 @@ func validKeys(m StringMap) error {
 var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (t *Template) validate(job bool) error {
+	if t.Workspace != "" {
+		return errors.New("workspace: a workflow's, set with workspace: true")
+	}
 	runs := map[string]*Run{"main": &t.Run}
 	if err := t.Run.validate("run"); err != nil {
 		return err
@@ -438,6 +452,21 @@ func (s *ScheduleSpec) validate() error {
 		if _, err := time.LoadLocation(s.Zone); err != nil {
 			return fmt.Errorf("zone %q: %v", s.Zone, err)
 		}
+	}
+	if s.Workflow != "" {
+		if err := ValidName(s.Workflow, MaxWorkflowName); err != nil {
+			return fmt.Errorf("workflow: %w", err)
+		}
+		if !reflect.ValueOf(s.Job).IsZero() {
+			return errors.New("job and workflow: one or the other")
+		}
+		if s.Concurrency != "" || s.Keep != nil {
+			return errors.New("concurrency and keep: the workflow's, not the schedule's")
+		}
+		return validInputs(s.Inputs)
+	}
+	if len(s.Inputs) > 0 {
+		return errors.New("inputs: only with workflow")
 	}
 	switch s.Concurrency {
 	case "":

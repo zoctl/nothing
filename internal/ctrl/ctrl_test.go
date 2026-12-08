@@ -22,12 +22,17 @@ type sim struct {
 	seen  map[string]time.Time
 	fail  map[string]bool // instance owner names whose instances fail
 	stuck map[string]bool // nodes that stop answering
-	ids   int
-	cache Cache
+	// hold keeps instances of these owner names running, and outputs
+	// is what a job's instances write to $NOTHING_OUTPUT.
+	hold    map[string]bool
+	outputs map[string]spec.StringMap
+	ids     int
+	cache   Cache
 }
 
 func newSim(t testing.TB, nodes ...string) *sim {
-	s := &sim{t: t, st: store.New(), now: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC), seen: map[string]time.Time{}, fail: map[string]bool{}, stuck: map[string]bool{}}
+	s := &sim{t: t, st: store.New(), now: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC), seen: map[string]time.Time{}, fail: map[string]bool{}, stuck: map[string]bool{},
+		hold: map[string]bool{}, outputs: map[string]spec.StringMap{}}
 	for _, n := range nodes {
 		s.node(n, nil)
 	}
@@ -115,6 +120,10 @@ func (s *sim) cacheIsTrue() {
 			fresh, err = spec.Decode[spec.InstanceSpec, spec.InstanceStatus](e.from)
 		case spec.KindPool:
 			fresh, err = spec.Decode[spec.PoolSpec, spec.PoolStatus](e.from)
+		case spec.KindWorkflow:
+			fresh, err = spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](e.from)
+		case spec.KindRun:
+			fresh, err = spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](e.from)
 		}
 		if err != nil {
 			s.t.Fatal(err)
@@ -141,11 +150,13 @@ func (s *sim) nodesAct() {
 		switch {
 		case in.Spec.Desired == spec.DesiredStop && !st.Terminal():
 			st.Phase, st.Ready, st.Finished = spec.PhaseStopped, false, s.now
+		case in.Spec.Desired == spec.DesiredRun && in.Spec.Restart == spec.RestartNever && st.Phase == spec.PhaseRunning && !s.hold[owner]:
+			st.Phase, st.Ready, st.Finished, st.Outputs = spec.PhaseSucceeded, false, s.now, s.outputs[owner]
 		case in.Spec.Desired == spec.DesiredRun && (st.Phase == spec.PhasePending || st.Phase == spec.PhaseLost):
 			if s.fail[owner] {
 				st.Phase, st.Finished, st.ExitCode, st.Message = spec.PhaseFailed, s.now, 1, "exit 1"
-			} else if in.Spec.Restart == spec.RestartNever {
-				st.Phase, st.Finished = spec.PhaseSucceeded, s.now
+			} else if in.Spec.Restart == spec.RestartNever && !s.hold[owner] {
+				st.Phase, st.Finished, st.Outputs = spec.PhaseSucceeded, s.now, s.outputs[owner]
 			} else {
 				st.Phase, st.Ready, st.ReadySince, st.Started = spec.PhaseRunning, true, s.now, s.now
 			}

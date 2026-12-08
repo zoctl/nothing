@@ -257,6 +257,57 @@ func TestJobRunsWithEnvFilesSecrets(t *testing.T) {
 	}
 }
 
+// A job's key=value lines in $NOTHING_OUTPUT come back as its outputs,
+// and too many fail it. Two jobs of one run share its workspace, which
+// goes when no instance names it.
+func TestJobOutputsAndWorkspace(t *testing.T) {
+	f := newFakeAPI()
+	a, _ := startAgent(t, f)
+	ws := func(o *spec.Object, w string) *spec.Object {
+		in, _ := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+		in.Spec.Template.Workspace = w
+		return in.Object()
+	}
+	f.put(ws(instance("out-1", `  run: {exec: sh -c 'printf "tag=v1\n# no\n\nmsg=a=b\n" >> "$NOTHING_OUTPUT"; echo hi > "$NOTHING_WORKSPACE/f"'}
+`), "r-1"))
+	waitFor(t, "the job to finish", func() bool { st := f.get("out-1"); return st.Terminal() })
+	if st := f.get("out-1"); st.Phase != spec.PhaseSucceeded || st.Outputs["tag"] != "v1" || st.Outputs["msg"] != "a=b" || len(st.Outputs) != 2 {
+		t.Fatalf("%+v", st)
+	}
+	f.put(ws(instance("out-2", "  run: {exec: \"sh -c 'cat ${workspace}/f'\"}\n"), "r-1"))
+	waitFor(t, "the second job", func() bool { st := f.get("out-2"); return st.Terminal() })
+	if st := f.get("out-2"); st.Phase != spec.PhaseSucceeded || st.Outputs != nil || !strings.Contains(readLog(t, a, "out-2", "main"), "hi") {
+		t.Fatalf("%+v %q", st, readLog(t, a, "out-2", "main"))
+	}
+
+	f.put(instance("big-1", `  run: {exec: sh big.sh}
+  files: [{path: big.sh, content: 'i=0; while [ $i -lt 800 ]; do echo "k$i=0123456789012345678901234567890123456789"; i=$((i+1)); done >> "$NOTHING_OUTPUT"'}]
+`))
+	waitFor(t, "the big one", func() bool { st := f.get("big-1"); return st.Terminal() })
+	if st := f.get("big-1"); st.Phase != spec.PhaseFailed || !strings.Contains(st.Message, "32 KiB") {
+		t.Fatalf("%+v", st)
+	}
+
+	dir := filepath.Join(a.cfg.DataDir, "workspaces", "r-1")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	f.del(spec.KindInstance + "/out-1")
+	f.del(spec.KindInstance + "/out-2")
+	waitFor(t, "the workspace to go", func() bool { _, err := os.Stat(dir); return os.IsNotExist(err) })
+}
+
+func TestReadOutputs(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "o")
+	os.WriteFile(p, []byte("a=1\r\nnot a pair\n"), 0o644)
+	if _, err := readOutputs(p); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatal(err)
+	}
+	if out, err := readOutputs(p + "x"); out != nil || err != nil {
+		t.Fatal(out, err)
+	}
+}
+
 func TestJobFailsAndMissingRef(t *testing.T) {
 	f := newFakeAPI()
 	startAgent(t, f)

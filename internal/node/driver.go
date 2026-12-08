@@ -29,15 +29,18 @@ type launch struct {
 	// Exec says Args start with the run's own command, which replaces the
 	// image's entrypoint and command. Without it, Args go to the image's
 	// entrypoint in place of its command, as with docker run.
-	Exec    bool
-	Env     map[string]string
-	Dir     string // the instance directory on the node
-	Workdir string // as the run sees it; empty for the default
-	User    string
-	Mounts  []mount
-	Ports   []portMap
-	Stdout  io.Writer
-	Stderr  io.Writer
+	Exec bool
+	Env  map[string]string
+	Dir  string // the instance directory on the node
+	// Workspace is the directory a workflow run's jobs share, when it
+	// has one: it goes to the run's user as Dir does.
+	Workspace string
+	Workdir   string // as the run sees it; empty for the default
+	User      string
+	Mounts    []mount
+	Ports     []portMap
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 type mount struct {
@@ -243,6 +246,7 @@ func (c containerd) Start(l *launch) (*handle, error) {
 	// exec run as a named one does, so it can read its secrets.
 	if uid, gid, ok := numericUser(l.User); ok && uid != os.Getuid() {
 		chownTree(l.Dir, uid, gid)
+		chownWorkspace(l, uid, gid)
 	}
 	args := []string{"-n", c.namespace, "run", "--rm", "--net-host", "--env-file", filepath.Join(l.Dir, "."+l.ID+".env"),
 		"--label", "nothing.id=" + l.ID}
@@ -365,6 +369,7 @@ func (a appleContainer) Start(l *launch) (*handle, error) {
 		// The user's services mount the directory and the CLI reads the
 		// env file, both as them.
 		chownTree(l.Dir, a.as.uid, a.as.gid)
+		chownWorkspace(l, a.as.uid, a.as.gid)
 		os.Lchown(path, a.as.uid, a.as.gid)
 	}
 	args := []string{"run", "--rm", "--name", l.ID, "--env-file", path, "-l", "nothing.id=" + l.ID}

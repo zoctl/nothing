@@ -22,6 +22,8 @@ nothing ui                      # move around the cluster, as k9s
 nothing rollback service web
 nothing node drain node2
 nothing secret set web databaseURL < url.txt   # one value, the rest kept
+nothing run release -i ref=v1.2 -f   # a workflow's run, followed (docs/workflows.md)
+nothing cancel release-42
 ```
 
 `nothing logs` with an instance's name prints its log as it is. With a
@@ -48,11 +50,13 @@ changes as soon as the cluster does, through blocking queries, with the
 cluster's leader, nodes and use above it. `:svc` (any kind, tab
 completes) lists another, `/` filters as you type, `j` `k` and the
 arrows move, Enter goes in (a service's, job's, route's or node's
-instances, a schedule's jobs, an instance's log) and Esc comes back. `d`
+instances, a schedule's jobs, a workflow's runs, a run's jobs, an
+instance's log) and Esc comes back. `d`
 shows an object's YAML with its history, `l` an instance's log as it
 comes (`s` the next sidecar, `w` wraps, `/` searches), `ctrl-d` deletes
 and `b` rolls back after asking, `c` `u` and `r` cordon, uncordon and
-drain a node, `t` runs a schedule's job and `x` reveals a secret.
+drain a node, `t` runs a schedule's job or starts a workflow's run, `s`
+cancels a run or a job after asking and `x` reveals a secret.
 Instances and nodes have CPU and memory columns from `/v1/top`;
 `N` `A` `C` `M` sort by name, age, CPU and memory. `?` lists the keys.
 It needs no module past the standard library: the terminal is set raw

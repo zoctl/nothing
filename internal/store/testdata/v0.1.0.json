@@ -1,0 +1,175 @@
+{
+ "index": 1,
+ "kind_index": {
+  "Config": 1,
+  "Instance": 1,
+  "Job": 1,
+  "Node": 1,
+  "Pool": 1,
+  "Route": 1,
+  "Schedule": 1,
+  "Service": 1
+ },
+ "objects": [
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Config",
+   "name": "c",
+   "spec": {
+    "data": {
+     "k": "v"
+    }
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Service",
+   "name": "web",
+   "spec": {
+    "ports": [
+     {
+      "name": "http"
+     }
+    ],
+    "replicas": 2,
+    "run": {
+     "exec": "web"
+    }
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Job",
+   "name": "once",
+   "spec": {
+    "backoff": "10s",
+    "retries": 1,
+    "run": {
+     "exec": "once"
+    }
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Schedule",
+   "name": "nightly",
+   "spec": {
+    "concurrency": "forbid",
+    "cron": "0 3 * * *",
+    "job": {
+     "backoff": "10s",
+     "run": {
+      "exec": "backup"
+     }
+    }
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Route",
+   "name": "web",
+   "spec": {
+    "host": "web.example.com",
+    "path": "/",
+    "service": "web"
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Pool",
+   "name": "spot",
+   "spec": {
+    "aws": {
+     "group": "workers",
+     "region": "us-east-1",
+     "secret": "aws-scaler"
+    },
+    "boot": "10m0s",
+    "cooldown": "2m0s",
+    "drain": "5m0s",
+    "idle": "10m0s",
+    "instanceLabel": "instance",
+    "labels": {
+     "pool": "aws"
+    },
+    "max": 2,
+    "node": {
+     "arch": "arm64",
+     "cpu": 2000,
+     "memory": 4096,
+     "os": "linux",
+     "runtimes": [
+      "exec",
+      "containerd"
+     ]
+    }
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Node",
+   "name": "n1",
+   "spec": {},
+   "status": {
+    "address": "",
+    "arch": "arm64",
+    "ip": "",
+    "os": "linux",
+    "ready": true
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  },
+  {
+   "created": "2026-12-05T12:00:00Z",
+   "generation": 1,
+   "kind": "Instance",
+   "name": "once-abcde",
+   "owner": "Job/once",
+   "spec": {
+    "desired": "run",
+    "generation": 1,
+    "node": "n1",
+    "restart": "never",
+    "template": {
+     "run": {
+      "exec": "once"
+     }
+    }
+   },
+   "status": {
+    "phase": "succeeded",
+    "ready": false
+   },
+   "uid": 1,
+   "updated": "2026-12-05T12:00:00Z",
+   "version": 1
+  }
+ ]
+}

@@ -28,6 +28,9 @@ type Template struct {
 	Resources *Resources        `json:"resources,omitempty"`
 	Labels    StringMap         `json:"labels,omitempty"` // copied onto the instances
 	Stop      *StopPolicy       `json:"stop,omitempty"`
+	// Workspace names the directory a workflow run's jobs share, set by
+	// the run when its workflow asks for one.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // Run is one process or container. Exec is a command line, split like a
@@ -218,6 +221,9 @@ type JobSpec struct {
 	Backoff  Duration `json:"backoff,omitempty"`
 	Deadline Duration `json:"deadline,omitempty"`
 	Every    bool     `json:"every,omitempty"`
+	// Cancel stops the job's tries and starts no more; it ends
+	// cancelled, its logs still there.
+	Cancel bool `json:"cancel,omitempty"`
 }
 
 func (j *JobSpec) RetryCount() int {
@@ -232,6 +238,7 @@ const (
 	JobRunning   = "running"
 	JobSucceeded = "succeeded"
 	JobFailed    = "failed"
+	JobCancelled = "cancelled"
 )
 
 type JobStatus struct {
@@ -243,18 +250,24 @@ type JobStatus struct {
 	Message    string    `json:"message,omitempty"`
 }
 
-func (s *JobStatus) Done() bool { return s.Phase == JobSucceeded || s.Phase == JobFailed }
+func (s *JobStatus) Done() bool {
+	return s.Phase == JobSucceeded || s.Phase == JobFailed || s.Phase == JobCancelled
+}
 
 // Schedule makes a Job from Job on Cron, in Zone (UTC when empty).
 // Concurrency forbid skips a run while the last is going, replace
 // deletes it, allow runs both. Keep finished jobs stay for their logs.
+// With Workflow in place of Job it starts a run of that workflow with
+// Inputs, and the workflow's concurrency and keep hold.
 type ScheduleSpec struct {
-	Cron        string  `json:"cron"`
-	Zone        string  `json:"zone,omitempty"`
-	Concurrency string  `json:"concurrency,omitempty"`
-	Keep        *int    `json:"keep,omitempty"`
-	Suspend     bool    `json:"suspend,omitempty"`
-	Job         JobSpec `json:"job"`
+	Cron        string    `json:"cron"`
+	Zone        string    `json:"zone,omitempty"`
+	Concurrency string    `json:"concurrency,omitempty"`
+	Keep        *int      `json:"keep,omitempty"`
+	Suspend     bool      `json:"suspend,omitempty"`
+	Job         JobSpec   `json:"job,omitzero"`
+	Workflow    string    `json:"workflow,omitempty"`
+	Inputs      StringMap `json:"inputs,omitempty"`
 }
 
 func (s *ScheduleSpec) KeepCount() int {
@@ -267,7 +280,7 @@ func (s *ScheduleSpec) KeepCount() int {
 type ScheduleStatus struct {
 	Last    time.Time `json:"last,omitzero"`
 	Next    time.Time `json:"next,omitzero"`
-	LastJob string    `json:"lastJob,omitempty"`
+	LastJob string    `json:"lastJob,omitempty"` // or run
 	Message string    `json:"message,omitempty"`
 }
 
@@ -365,6 +378,9 @@ type InstanceStatus struct {
 	Started    time.Time             `json:"started,omitzero"`
 	Finished   time.Time             `json:"finished,omitzero"`
 	Tasks      map[string]TaskStatus `json:"tasks,omitempty"`
+	// Outputs are what a job's try wrote to $NOTHING_OUTPUT, key=value
+	// lines, when it succeeded.
+	Outputs StringMap `json:"outputs,omitempty"`
 }
 
 type TaskStatus struct {

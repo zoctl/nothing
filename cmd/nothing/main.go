@@ -35,7 +35,7 @@ import (
 
 var version = "dev"
 
-const usage = `nothing: one binary that runs services and jobs across a cluster.
+const usage = `nothing: one binary that runs services, jobs and workflows across a cluster.
 
   nothing agent [-config FILE]           run this node's agent (/etc/nothing/agent.yaml)
   nothing apply [-dry] -f FILE|DIR|-...  create or change what the YAML describes
@@ -54,7 +54,14 @@ const usage = `nothing: one binary that runs services and jobs across a cluster.
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys
-  nothing run SCHEDULE                   run a schedule's job now
+  nothing run [-i KEY=VALUE]... [-f] WORKFLOW
+                                         start a workflow's run with its inputs; -f
+                                         follows its logs and fails when it does
+  nothing run SCHEDULE                   run a schedule's job (or workflow) now
+  nothing cancel RUN | cancel job JOB    stop a run, or a job's tries, keeping logs
+  nothing approve RUN JOB                let a job that waits for an approval go on
+  nothing rerun [-failed] [-f] RUN       the run again as a new one; -failed keeps
+                                         the jobs that succeeded
   nothing secret reveal NAME             a secret's values
   nothing secret set NAME KEY < FILE     one value from stdin, the others kept; the
                                          secret is made when there's none
@@ -63,11 +70,13 @@ const usage = `nothing: one binary that runs services and jobs across a cluster.
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
   nothing token                          print a new random cluster token
   nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets
+  nothing token -run WORKFLOW            print NOTHING_TOKEN's run token for WORKFLOW, which only starts its runs
   nothing cert ca|request|sign|check     a CA and the nodes' certificates, for tls in the agent config
   nothing version
 
-Kinds: services, jobs, schedules, routes, secrets, configs, pools,
-nodes, instances (singular and short forms work: svc, inst).
+Kinds: services, jobs, workflows, runs, schedules, routes, secrets,
+configs, pools, nodes, instances (singular and short forms work: svc,
+inst, wf).
 
 The commands find the cluster on their own on any machine with an agent:
 the servers, CA and token in its config (/etc/nothing/agent.yaml, or
@@ -199,15 +208,9 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	case "logs":
 		return logs(ctx, out, os.Stderr, cli(), args)
 	case "run":
-		if len(args) != 1 {
-			return errors.New("usage: nothing run SCHEDULE")
-		}
-		var r map[string]string
-		if err := cli().Do(ctx, http.MethodPost, "/v1/schedules/"+url.PathEscape(args[0])+"/run", nil, &r); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "Job/%s created\n", r["job"])
-		return nil
+		return runCmd(ctx, out, cli(), args)
+	case "cancel", "approve", "rerun":
+		return runAction(ctx, out, cli(), cmd, args)
 	case "secret":
 		if len(args) == 3 && args[0] == "set" {
 			v, err := io.ReadAll(os.Stdin)
@@ -262,6 +265,14 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		return printJSON(out, st)
 	case "token":
+		if len(args) == 2 && args[0] == "-run" {
+			tok := cli().Token
+			if tok == "" {
+				return errors.New("token -run: needs NOTHING_TOKEN or a readable agent token")
+			}
+			fmt.Fprintln(out, server.RunToken(tok, args[1]))
+			return nil
+		}
 		if len(args) > 0 && args[0] == "-scrape" {
 			tok := cli().Token
 			if tok == "" {
@@ -421,6 +432,10 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 			err = printObjectsYAML(out, objs)
 		case "":
 			err = table(out, kind, "NAME", objs)
+			if err == nil && kind == spec.KindRun && len(rest) == 2 {
+				fmt.Fprintln(out)
+				err = runJobsTable(out, objs[0])
+			}
 		default:
 			return fmt.Errorf("-o %s: yaml or json", *format)
 		}
@@ -533,6 +548,10 @@ func table(out io.Writer, kind, title string, objs []*spec.Object) error {
 	if err != nil {
 		return err
 	}
+	return writeRows(out, rows)
+}
+
+func writeRows(out io.Writer, rows [][]string) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, r := range rows {
 		fmt.Fprintln(w, strings.Join(r, "\t"))
@@ -572,10 +591,50 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			row(j.Name, dash(j.Status.Phase), j.Status.Attempts, age(j.Status.Started), age(j.Status.Finished), dash(j.Status.Message))
+			phase := dash(j.Status.Phase)
+			if j.Spec.Cancel && !j.Status.Done() {
+				phase += ",cancelling"
+			}
+			row(j.Name, phase, j.Status.Attempts, age(j.Status.Started), age(j.Status.Finished), dash(j.Status.Message))
+		}
+	case spec.KindWorkflow:
+		row(title, "JOBS", "RUNS", "LAST", "PHASE", "SUCCEEDED", "MESSAGE")
+		for _, o := range objs {
+			w, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			row(w.Name, len(w.Spec.Jobs), w.Status.Runs, dash(w.Status.Last), dash(w.Status.LastPhase), age(w.Status.LastSuccess), dash(w.Status.Message))
+		}
+	case spec.KindRun:
+		row(title, "WORKFLOW", "PHASE", "JOBS", "BY", "STARTED", "TOOK", "MESSAGE")
+		for _, o := range objs {
+			r, err := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
+			if err != nil {
+				return nil, err
+			}
+			done := 0
+			for _, js := range r.Status.Jobs {
+				if js.Final() {
+					done++
+				}
+			}
+			took := "-"
+			if !r.Status.Started.IsZero() {
+				end := r.Status.Finished
+				if end.IsZero() {
+					end = time.Now()
+				}
+				took = end.Sub(r.Status.Started).Round(time.Second).String()
+			}
+			phase := dash(r.Status.Phase)
+			if r.Spec.Cancel && !r.Status.Done() {
+				phase += ",cancelling"
+			}
+			row(r.Name, r.Spec.Workflow, phase, fmt.Sprintf("%d/%d", done, len(r.Spec.Jobs)), dash(r.Spec.By), age(r.Status.Started), took, dash(r.Status.Message))
 		}
 	case spec.KindSchedule:
-		row(title, "CRON", "LAST", "NEXT", "LAST JOB", "MESSAGE")
+		row(title, "CRON", "LAST", "NEXT", "LAST RUN", "MESSAGE")
 		for _, o := range objs {
 			s, err := spec.Decode[spec.ScheduleSpec, spec.ScheduleStatus](o)
 			if err != nil {

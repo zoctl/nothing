@@ -15,7 +15,7 @@ import (
 
 // handleMetrics answers in Prometheus's text format: this server's Raft,
 // then (from its copy of the store, so any server answers) the cluster's
-// nodes, services, jobs, schedules and pools.
+// nodes, services, jobs, workflow runs, schedules and pools.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	m := &metrics{w: w}
@@ -128,7 +128,11 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sched, _ := strings.CutPrefix(j.Owner, spec.KindSchedule+"/")
-		m.put("nothing_job_phase", []string{"name", j.Name, "schedule", sched, "phase", cmpOr(j.Status.Phase != "", func() string { return j.Status.Phase }, func() string { return "pending" })}, 1)
+		labels := []string{"name", j.Name, "schedule", sched}
+		if run, ok := strings.CutPrefix(j.Owner, spec.KindRun+"/"); ok {
+			labels = append(labels, "workflow", j.Labels["workflow"], "run", run)
+		}
+		m.put("nothing_job_phase", append(labels, "phase", cmpOr(j.Status.Phase != "", func() string { return j.Status.Phase }, func() string { return "pending" })), 1)
 		if waits(j.Status.Message) {
 			unplaced = append(unplaced, spec.KindJob+"/"+j.Name)
 		}
@@ -139,6 +143,32 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	m.help("nothing_unplaced", "gauge", "1 for a service or job with work no node takes")
 	for _, o := range unplaced {
 		m.put("nothing_unplaced", []string{"owner", o}, 1)
+	}
+	m.help("nothing_run_phase", "gauge", "1 for each workflow run's phase")
+	var durations [][]string
+	var took []float64
+	for _, o := range s.list(spec.KindRun) {
+		r, err := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
+		if err != nil {
+			continue
+		}
+		m.put("nothing_run_phase", []string{"workflow", r.Spec.Workflow, "run", r.Name, "phase", cmpOr(r.Status.Phase != "", func() string { return r.Status.Phase }, func() string { return "pending" })}, 1)
+		if r.Status.Done() && !r.Status.Started.IsZero() {
+			durations = append(durations, []string{"workflow", r.Spec.Workflow, "run", r.Name, "phase", r.Status.Phase})
+			took = append(took, r.Status.Finished.Sub(r.Status.Started).Seconds())
+		}
+	}
+	m.help("nothing_run_duration_seconds", "gauge", "how long each finished workflow run took")
+	for i, l := range durations {
+		m.put("nothing_run_duration_seconds", l, took[i])
+	}
+	m.help("nothing_workflow_last_success_timestamp_seconds", "gauge", "when each workflow's last run to succeed ended: the one to alert on")
+	for _, o := range s.list(spec.KindWorkflow) {
+		wf, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](o)
+		if err != nil || wf.Status.LastSuccess.IsZero() {
+			continue
+		}
+		m.put("nothing_workflow_last_success_timestamp_seconds", []string{"workflow", wf.Name}, float64(wf.Status.LastSuccess.Unix()))
 	}
 	m.help("nothing_schedule_last_run_timestamp_seconds", "gauge", "when each schedule last made a job")
 	for _, o := range s.list(spec.KindSchedule) {

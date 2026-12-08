@@ -142,6 +142,43 @@ func BenchmarkTickSchedules(b *testing.B) {
 	}
 }
 
+// A pass with a thousand finished runs of ten workflows kept, three jobs
+// each: what they cost a tick at rest.
+func BenchmarkTickFinishedRuns(b *testing.B) {
+	s := benchSim(b, 10)
+	for i := range 10 {
+		s.apply(fmt.Sprintf("kind: Workflow\nname: wf%d\nspec:\n  keep: 100\n  concurrency: allow\n  jobs:\n    a: {run: {exec: a}}\n    b: {needs: [a], run: {exec: b}}\n    c: {needs: [b], run: {exec: c}}\n", i))
+	}
+	for range 100 {
+		for i := range 10 {
+			if _, err := s.startRun(fmt.Sprintf("wf%d", i), nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+		for range 5 {
+			s.tick(time.Second)
+		}
+	}
+	for range 10 {
+		s.tick(time.Second)
+	}
+	if runs, _ := s.st.List(spec.KindRun, nil); len(runs) != 1000 {
+		b.Fatalf("%d runs", len(runs))
+	}
+	var c Cache
+	b.ReportAllocs()
+	for b.Loop() {
+		v, errs := c.Load(s.st)
+		if len(errs) > 0 {
+			b.Fatal(errs)
+		}
+		v.Now, v.Seen = s.now, s.seen
+		if ops := Run(v); len(ops) > 0 {
+			b.Fatalf("%d ops at rest: %s", len(ops), ops[0].Object.Ref())
+		}
+	}
+}
+
 // A node picked for one more instance, as for every start in a rollout
 // and every pass of a service that has nowhere to go.
 func BenchmarkPlace(b *testing.B) {

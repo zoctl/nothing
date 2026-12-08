@@ -84,6 +84,7 @@ func TestParseErrors(t *testing.T) {
 	cases := map[string]string{
 		"kind: Service\nname: web\nspec: {replcas: 2, run: {exec: x}}":                              `unknown field "replcas"`,
 		"kind: Instance\nname: x\nspec: {}":                                                         "written by the cluster",
+		"kind: Run\nname: x\nspec: {}":                                                              "written by the cluster",
 		"kind: Service\nname: Web\nspec: {run: {exec: x}}":                                          "lower-case",
 		"kind: Service\nname: web\nspec: {run: {}}":                                                 "set exec",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, ready: {http: /}}":                        "no ports",
