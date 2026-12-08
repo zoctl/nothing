@@ -39,8 +39,11 @@ sidecar.
 `nothing top` shows every node's CPU and memory as meters, with a
 sparkline of its recent CPU, its load, uptime and processes, then every live instance with the CPU,
 resident memory and processes it uses on its node, refreshed every two
-seconds (`-d`). Keys sort the list (`c` CPU, `m` memory, `n` name, `o`
-node, `r` restarts), `a` shows finished instances too and `q` quits. Off
+seconds (`-d`). `j` `k` and the arrows scroll the instances when they
+don't fit, as in `nothing ui`, with Page Up and Down (or `ctrl-b`
+`ctrl-f`) a screen at a time and `g` `G` the top and the end. Keys sort
+the list (`c` CPU, `m` memory, `n` name, `o` node, `r` restarts), `a`
+shows finished instances too, space refreshes now and `q` quits. Off
 a terminal, or with `-n N`, it prints N screens and stops. Instance CPU
 is a share of one CPU, as in htop. An exec run counts its process tree
 and group, and on a node with cgroups what's in its cgroup too; a

@@ -49,7 +49,7 @@ func TestRenderTop(t *testing.T) {
 	prev := topFixture(t0, 100, 400, 10, 50)
 	cur := topFixture(t0.Add(2*time.Second), 101, 408, 11, 50.5)
 
-	lines := renderTop(cur, prev, topOpts{sort: "cpu"}, nil)
+	lines := renderTop(cur, prev, &topOpts{sort: "cpu"}, nil)
 	out := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"nodes 1/2 ready", "● 2 running  ● 1 pending  ● 1 succeeded", "leader n1 of 3 servers",
@@ -81,25 +81,81 @@ func TestRenderTop(t *testing.T) {
 			}
 		}
 	}
-	if out := strings.Join(renderTop(cur, prev, topOpts{sort: "mem", all: true}, nil), "\n"); strings.Index(out, "db-1") > strings.Index(out, "web-1") || !strings.Contains(out, "job-1") {
+	if out := strings.Join(renderTop(cur, prev, &topOpts{sort: "mem", all: true}, nil), "\n"); strings.Index(out, "db-1") > strings.Index(out, "web-1") || !strings.Contains(out, "job-1") {
 		t.Errorf("by memory, all:\n%s", out)
 	}
 
 	// No earlier sample: no CPU yet.
-	first := strings.Join(renderTop(cur, nil, topOpts{sort: "cpu"}, nil), "\n")
+	first := strings.Join(renderTop(cur, nil, &topOpts{sort: "cpu"}, nil), "\n")
 	if !strings.Contains(first, strings.Repeat("░", 20)+"      -") || strings.Contains(first, "50.0") {
 		t.Errorf("first screen:\n%s", first)
 	}
 
 	// A small screen: lines fit its width, the list its height, and the
 	// keys sit at the bottom.
-	small := renderTop(cur, prev, topOpts{sort: "name", color: true, keys: true, width: 60, height: 8}, nil)
+	small := renderTop(cur, prev, &topOpts{sort: "name", color: true, keys: true, width: 60, height: 8}, nil)
 	if len(small) != 8 || !strings.Contains(small[7], "quit") || !strings.Contains(strings.Join(small, "\n"), "more") {
 		t.Fatalf("%d lines:\n%s", len(small), strings.Join(small, "\n"))
 	}
 	for _, l := range small {
 		if n := visible(l); n > 60 {
 			t.Errorf("%d wide: %q", n, l)
+		}
+	}
+}
+
+// The keys scroll the instances as nothing ui's do, and the list stays
+// in bounds.
+func TestTopScroll(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	prev := topFixture(t0, 100, 400, 10, 50)
+	cur := topFixture(t0.Add(2*time.Second), 101, 408, 11, 50.5)
+	// Ten lines: six above the list, the "more" line and the keys
+	// leave two rows for four instances.
+	o := &topOpts{sort: "name", all: true, keys: true, height: 10}
+	shows := func(want ...string) {
+		t.Helper()
+		out := strings.Join(renderTop(cur, prev, o, nil), "\n")
+		var got []string
+		for _, n := range []string{"db-1", "job-1", "web-1", "web-2"} {
+			if strings.Contains(out, n) {
+				got = append(got, n)
+			}
+		}
+		if strings.Join(got, " ") != strings.Join(want[:len(want)-1], " ") || !strings.Contains(out, want[len(want)-1]) {
+			t.Fatalf("scroll %d: want %q in\n%s", o.scroll, want, out)
+		}
+	}
+	press := func(keys string) {
+		for _, k := range decodeKeys([]byte(keys)) {
+			if a := o.key(k); a != topDraw {
+				t.Fatalf("%q: %d", k, a)
+			}
+		}
+	}
+	shows("db-1", "job-1", "… 2 more")
+	if o.page != 2 || o.last != 2 {
+		t.Fatalf("page %d, last %d", o.page, o.last)
+	}
+	press("j")
+	shows("job-1", "web-1", "… 1 above, 1 more")
+	press("jjj") // past the end stays at the end
+	shows("web-1", "web-2", "… 2 above")
+	press("\x1b[A") // up
+	shows("job-1", "web-1", "1 above")
+	press("g\x1b[6~") // top, then a page down
+	shows("web-1", "web-2", "2 above")
+	press("m") // a new sort starts at the top
+	if o.scroll != 0 || o.sort != "mem" {
+		t.Errorf("after m: scroll %d, sort %s", o.scroll, o.sort)
+	}
+	press("G")
+	if o.scroll != 2 {
+		t.Errorf("G: scroll %d", o.scroll)
+	}
+	for k, want := range map[string]int{"q": topQuit, " ": topRefresh, "x": topIgnore, "esc": topIgnore} {
+		if got := o.key(k); got != want {
+			t.Errorf("%q: %d, want %d", k, got, want)
 		}
 	}
 }

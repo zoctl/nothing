@@ -41,6 +41,9 @@ type topOpts struct {
 	color         bool
 	width, height int  // 0 for no limit
 	keys          bool // say which keys do what
+	// The first instance shown. renderTop keeps it in the list and
+	// sets page, the rows that fit, and last, the furthest it goes.
+	scroll, page, last int
 	// Each node's CPU, 0 to 1, a look at a time, the last topHist.
 	hist topHistory
 }
@@ -61,7 +64,48 @@ func (h topHistory) record(cur, prev *topSnap) {
 
 type topHistory map[string][]float64
 
-var topSorts = map[byte]string{'c': "cpu", 'm': "mem", 'n': "name", 'o': "node", 'r': "restarts"}
+var topSorts = map[string]string{"c": "cpu", "m": "mem", "n": "name", "o": "node", "r": "restarts"}
+
+// What a key asks of top, least to most.
+const (
+	topIgnore = iota
+	topDraw
+	topRefresh
+	topQuit
+)
+
+// key takes one key, as decodeKeys names it: j and k, the arrows, the
+// page keys, g and G scroll the instances as nothing ui does; the rest
+// sort, show finished ones, refresh or quit.
+func (o *topOpts) key(k string) int {
+	switch k {
+	case "q", "Q":
+		return topQuit
+	case " ":
+		return topRefresh
+	case "j", "down":
+		o.scroll++
+	case "k", "up":
+		o.scroll--
+	case "pgdn", "ctrl-f":
+		o.scroll += max(1, o.page)
+	case "pgup", "ctrl-b":
+		o.scroll -= max(1, o.page)
+	case "g", "home":
+		o.scroll = 0
+	case "G", "end":
+		o.scroll = o.last
+	case "a":
+		o.all, o.scroll = !o.all, 0
+	default:
+		if topSorts[k] == "" {
+			return topIgnore
+		}
+		o.sort, o.scroll = topSorts[k], 0
+	}
+	o.scroll = max(0, min(o.scroll, o.last))
+	return topDraw
+}
 
 func top(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	fs := flag.NewFlagSet("top", flag.ExitOnError)
@@ -92,11 +136,11 @@ func top(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 	if err != nil {
 		return err
 	}
-	var keys <-chan byte
+	var keys <-chan []byte
 	if tty {
 		if restore, err := keyMode(int(os.Stdin.Fd())); err == nil {
 			defer restore()
-			keys = readKeys(os.Stdin)
+			keys = readInput(os.Stdin)
 			o.keys = true
 		}
 		// The alternate screen, as htop: the shell's comes back after.
@@ -109,10 +153,10 @@ func top(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 		if tty {
 			o.width, o.height = termSize(int(f.Fd()))
 			b.WriteString("\x1b[H")
-			b.WriteString(strings.Join(renderTop(cur, prev, o, fetchErr), "\x1b[K\n"))
+			b.WriteString(strings.Join(renderTop(cur, prev, &o, fetchErr), "\x1b[K\n"))
 			b.WriteString("\x1b[K\x1b[J")
 		} else {
-			for _, l := range renderTop(cur, prev, o, fetchErr) {
+			for _, l := range renderTop(cur, prev, &o, fetchErr) {
 				b.WriteString(l + "\n")
 			}
 		}
@@ -156,47 +200,28 @@ func top(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 				return nil
 			case <-timer.C:
 				break wait
-			case k, ok := <-keys:
+			case b, ok := <-keys:
 				if !ok {
 					keys = nil
 					continue
 				}
-				switch {
-				case k == 'q' || k == 'Q':
+				act := topIgnore
+				for _, k := range decodeKeys(b) {
+					act = max(act, o.key(k))
+				}
+				switch act {
+				case topQuit:
 					timer.Stop()
 					return nil
-				case k == ' ':
+				case topRefresh:
 					timer.Stop()
 					break wait
-				case k == 'a':
-					o.all = !o.all
-				case topSorts[k] != "":
-					o.sort = topSorts[k]
-				default:
-					continue
+				case topDraw:
+					draw(prev, fetchErr)
 				}
-				draw(prev, fetchErr)
 			}
 		}
 	}
-}
-
-func readKeys(r io.Reader) <-chan byte {
-	ch := make(chan byte)
-	go func() {
-		defer close(ch)
-		buf := make([]byte, 64)
-		for {
-			n, err := r.Read(buf)
-			for _, k := range buf[:n] {
-				ch <- k
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return ch
 }
 
 // fetchTop asks for the nodes' usage, the nodes, the instances and Raft
@@ -320,8 +345,9 @@ func nodeCPU(cur, prev *node.Usage) float64 {
 }
 
 // renderTop draws one screen as lines, each cut to o.width; with
-// o.height, the instance list is cut to fit.
-func renderTop(cur, prev *topSnap, o topOpts, fetchErr error) []string {
+// o.height, the instance list shows what fits from o.scroll on, and
+// o.scroll, o.page and o.last are set to match.
+func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 	paint := func(code, s string) string { return paintIf(o.color, code, s) }
 	var lines []string
 	add := func(s string) { lines = append(lines, clip(s, o.width, o.color)) }
@@ -537,7 +563,7 @@ func renderTop(cur, prev *topSnap, o topOpts, fetchErr error) []string {
 	footer := ""
 	if o.keys {
 		var keys []string
-		for _, k := range [][2]string{{"q", "quit"}, {"c", "cpu"}, {"m", "memory"}, {"n", "name"}, {"o", "node"},
+		for _, k := range [][2]string{{"q", "quit"}, {"j k", "scroll"}, {"c", "cpu"}, {"m", "memory"}, {"n", "name"}, {"o", "node"},
 			{"r", "restarts"}, {"a", "all"}, {"space", "refresh"}} {
 			keys = append(keys, keyHint(k[0], k[1], o.color))
 		}
@@ -552,11 +578,13 @@ func renderTop(cur, prev *topSnap, o topOpts, fetchErr error) []string {
 			room-- // the "more" line
 		}
 	}
-	for k, row := range cells {
-		if k >= room {
-			break
-		}
-		line := format(row)
+	o.page, o.last = room, 0
+	if room > 0 {
+		o.last = max(0, len(cells)-room)
+	}
+	o.scroll = max(0, min(o.scroll, o.last))
+	for k := o.scroll; k < min(len(cells), o.scroll+room); k++ {
+		line := format(cells[k])
 		switch p := shown[k].in.Status.Phase; p {
 		case spec.PhaseFailed, spec.PhaseLost, "", spec.PhasePending, spec.PhaseSucceeded, spec.PhaseStopped:
 			line = paint(phaseColor(p), line)
@@ -569,7 +597,14 @@ func renderTop(cur, prev *topSnap, o topOpts, fetchErr error) []string {
 		add(line)
 	}
 	if room < len(cells) {
-		add(paint(ansiDim, fmt.Sprintf(" … %d more", len(cells)-room)))
+		var more []string
+		if o.scroll > 0 {
+			more = append(more, fmt.Sprintf("%d above", o.scroll))
+		}
+		if below := len(cells) - o.scroll - room; below > 0 {
+			more = append(more, fmt.Sprintf("%d more", below))
+		}
+		add(paint(ansiDim, " … "+strings.Join(more, ", ")))
 	}
 	if len(cells) == 0 {
 		add(paint(ansiDim, " no instances"))
