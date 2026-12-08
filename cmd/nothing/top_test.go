@@ -104,26 +104,38 @@ func TestRenderTop(t *testing.T) {
 	}
 }
 
-// The keys scroll the instances as nothing ui's do, and the list stays
-// in bounds.
+// Tab hops between the nodes and the instances, and the keys scroll the
+// one it's on as nothing ui's do, each list in bounds.
 func TestTopScroll(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	prev := topFixture(t0, 100, 400, 10, 50)
 	cur := topFixture(t0.Add(2*time.Second), 101, 408, 11, 50.5)
-	// Ten lines: six above the list, the "more" line and the keys
-	// leave two rows for four instances.
-	o := &topOpts{sort: "name", all: true, keys: true, height: 10}
-	shows := func(want ...string) {
+	for _, name := range []string{"n3", "n4", "n5"} {
+		n := &spec.Node{}
+		n.Name, n.Status.Ready = name, true
+		cur.nodes = append(cur.nodes, n)
+	}
+	// Twelve lines: the header, two headings, the line between and the
+	// keys leave seven for five nodes and four instances. The nodes get
+	// four, three and a "more" line, the instances two and theirs.
+	o := &topOpts{sort: "name", all: true, keys: true, height: 12}
+	shows := func(nodes, insts string, more ...string) {
 		t.Helper()
-		out := strings.Join(renderTop(cur, prev, o, nil), "\n")
-		var got []string
-		for _, n := range []string{"db-1", "job-1", "web-1", "web-2"} {
-			if strings.Contains(out, n) {
-				got = append(got, n)
+		lines := renderTop(cur, prev, o, nil)
+		var gn, gi, gm []string
+		for _, l := range lines {
+			f := strings.Fields(l)
+			switch {
+			case strings.HasPrefix(l, "● "):
+				gn = append(gn, f[1])
+			case strings.HasPrefix(l, " … "):
+				gm = append(gm, strings.TrimPrefix(l, " … "))
+			case strings.HasPrefix(l, " ") && len(f) > 0 && strings.Contains(f[0], "-"):
+				gi = append(gi, f[0])
 			}
 		}
-		if strings.Join(got, " ") != strings.Join(want[:len(want)-1], " ") || !strings.Contains(out, want[len(want)-1]) {
-			t.Fatalf("scroll %d: want %q in\n%s", o.scroll, want, out)
+		if len(lines) != 12 || strings.Join(gn, " ") != nodes || strings.Join(gi, " ") != insts || strings.Join(gm, "|") != strings.Join(more, "|") {
+			t.Fatalf("nodes at %d, instances at %d: want %q %q %q in\n%s", o.nodes.at, o.insts.at, nodes, insts, more, strings.Join(lines, "\n"))
 		}
 	}
 	press := func(keys string) {
@@ -133,25 +145,44 @@ func TestTopScroll(t *testing.T) {
 			}
 		}
 	}
-	shows("db-1", "job-1", "… 2 more")
-	if o.page != 2 || o.last != 2 {
-		t.Fatalf("page %d, last %d", o.page, o.last)
+	shows("n1 n2 n3", "db-1 job-1", "2 more", "2 more")
+	if o.insts.page != 2 || o.insts.last != 2 || o.nodes.page != 3 || o.nodes.last != 2 {
+		t.Fatalf("instances %+v, nodes %+v", o.insts, o.nodes)
 	}
 	press("j")
-	shows("job-1", "web-1", "… 1 above, 1 more")
+	shows("n1 n2 n3", "job-1 web-1", "2 more", "1 above, 1 more")
 	press("jjj") // past the end stays at the end
-	shows("web-1", "web-2", "… 2 above")
+	shows("n1 n2 n3", "web-1 web-2", "2 more", "2 above")
 	press("\x1b[A") // up
-	shows("job-1", "web-1", "1 above")
+	shows("n1 n2 n3", "job-1 web-1", "2 more", "1 above, 1 more")
 	press("g\x1b[6~") // top, then a page down
-	shows("web-1", "web-2", "2 above")
+	shows("n1 n2 n3", "web-1 web-2", "2 more", "2 above")
 	press("m") // a new sort starts at the top
-	if o.scroll != 0 || o.sort != "mem" {
-		t.Errorf("after m: scroll %d, sort %s", o.scroll, o.sort)
+	if o.insts.at != 0 || o.sort != "mem" {
+		t.Errorf("after m: at %d, sort %s", o.insts.at, o.sort)
 	}
+	press("nj")
+	// Tab: the same keys move the nodes and leave the instances be.
+	press("\tj")
+	shows("n2 n3 n4", "job-1 web-1", "1 above, 1 more", "1 above, 1 more")
 	press("G")
-	if o.scroll != 2 {
-		t.Errorf("G: scroll %d", o.scroll)
+	shows("n3 n4 n5", "job-1 web-1", "2 above", "1 above, 1 more")
+	// Back to the instances, the nodes stay where they were.
+	press("\x1b[Zk")
+	shows("n3 n4 n5", "db-1 job-1", "2 above", "2 more")
+
+	// The list the keys move has the heading bar, the other a dim one.
+	o.color = true
+	for _, on := range []bool{false, true} {
+		o.onNodes = on
+		out := strings.Join(renderTop(cur, prev, o, nil), "\n")
+		bar, dim := ansiHead+" INSTANCE", ansiDim+"  NODE"
+		if on {
+			bar, dim = ansiHead+"  NODE", ansiDim+" INSTANCE"
+		}
+		if !strings.Contains(out, bar) || !strings.Contains(out, dim) {
+			t.Errorf("on the nodes %v: no %q or %q in\n%q", on, bar, dim, out)
+		}
 	}
 	for k, want := range map[string]int{"q": topQuit, " ": topRefresh, "x": topIgnore, "esc": topIgnore} {
 		if got := o.key(k); got != want {

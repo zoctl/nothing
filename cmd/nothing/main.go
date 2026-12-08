@@ -51,8 +51,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          after its name; -n the last lines, -f follows
   nothing top [-d 2s] [-n N] [-s cpu|mem|name|node|restarts] [-a] [-node NODE]
                                          every node's CPU, memory and load, and its
-                                         instances' use, refreshed like htop (j k
-                                         scroll, q quits)
+                                         instances' use, refreshed like htop (tab
+                                         hops between them, j k scroll, q quits)
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys

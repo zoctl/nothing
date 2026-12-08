@@ -41,14 +41,47 @@ type topOpts struct {
 	color         bool
 	width, height int  // 0 for no limit
 	keys          bool // say which keys do what
-	// The first instance shown. renderTop keeps it in the list and
-	// sets page, the rows that fit, and last, the furthest it goes.
-	scroll, page, last int
+	// Where the nodes and the instances are scrolled to; the keys
+	// scroll the nodes when onNodes, the instances when not.
+	nodes, insts topScroll
+	onNodes      bool
 	// Each node's CPU, 0 to 1, a look at a time, the last topHist.
 	hist topHistory
 }
 
 const topHist = 60
+
+// topScroll is where a list is scrolled to: at is the first row shown,
+// page the rows that fit and last the furthest at goes. fit sets them.
+type topScroll struct{ at, page, last int }
+
+// fit is what of rows fits in room lines from s.at on, the last line
+// saying what's above and below when they don't all fit, and keeps s in
+// bounds.
+func (s *topScroll) fit(rows []string, room int, paint func(code, s string) string) []string {
+	if room >= len(rows) {
+		*s = topScroll{page: len(rows)}
+		return rows
+	}
+	page := max(0, room-1)
+	s.page, s.last = page, 0
+	if page > 0 {
+		s.last = len(rows) - page
+	}
+	s.at = max(0, min(s.at, s.last))
+	if room <= 0 {
+		return nil
+	}
+	out := slices.Clone(rows[s.at : s.at+page])
+	var more []string
+	if s.at > 0 {
+		more = append(more, fmt.Sprintf("%d above", s.at))
+	}
+	if below := len(rows) - s.at - page; below > 0 {
+		more = append(more, fmt.Sprintf("%d more", below))
+	}
+	return append(out, paint(ansiDim, " … "+strings.Join(more, ", ")))
+}
 
 // record adds each node's CPU between prev and cur to h.
 func (h topHistory) record(cur, prev *topSnap) {
@@ -74,36 +107,43 @@ const (
 	topQuit
 )
 
-// key takes one key, as decodeKeys names it: j and k, the arrows, the
-// page keys, g and G scroll the instances as nothing ui does; the rest
-// sort, show finished ones, refresh or quit.
+// key takes one key, as decodeKeys names it: tab hops between the
+// nodes and the instances, and j and k, the arrows, the page keys, g and
+// G scroll the one it's on as nothing ui does; the rest sort, show
+// finished instances, refresh or quit.
 func (o *topOpts) key(k string) int {
+	s := &o.insts
+	if o.onNodes {
+		s = &o.nodes
+	}
 	switch k {
 	case "q", "Q":
 		return topQuit
 	case " ":
 		return topRefresh
+	case "tab", "backtab":
+		o.onNodes = !o.onNodes
 	case "j", "down":
-		o.scroll++
+		s.at++
 	case "k", "up":
-		o.scroll--
+		s.at--
 	case "pgdn", "ctrl-f":
-		o.scroll += max(1, o.page)
+		s.at += max(1, s.page)
 	case "pgup", "ctrl-b":
-		o.scroll -= max(1, o.page)
+		s.at -= max(1, s.page)
 	case "g", "home":
-		o.scroll = 0
+		s.at = 0
 	case "G", "end":
-		o.scroll = o.last
+		s.at = s.last
 	case "a":
-		o.all, o.scroll = !o.all, 0
+		o.all, o.insts.at = !o.all, 0
 	default:
 		if topSorts[k] == "" {
 			return topIgnore
 		}
-		o.sort, o.scroll = topSorts[k], 0
+		o.sort, o.insts.at = topSorts[k], 0
 	}
-	o.scroll = max(0, min(o.scroll, o.last))
+	s.at = max(0, min(s.at, s.last))
 	return topDraw
 }
 
@@ -345,8 +385,8 @@ func nodeCPU(cur, prev *node.Usage) float64 {
 }
 
 // renderTop draws one screen as lines, each cut to o.width; with
-// o.height, the instance list shows what fits from o.scroll on, and
-// o.scroll, o.page and o.last are set to match.
+// o.height, the nodes and the instances share what's left of it, each
+// showing what fits from where it's scrolled to (o.nodes, o.insts).
 func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 	paint := func(code, s string) string { return paintIf(o.color, code, s) }
 	var lines []string
@@ -391,7 +431,6 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 	if fetchErr != nil {
 		add(paint(ansiRed, "✗ refresh failed: "+fetchErr.Error()) + paint(ansiDim, " (showing "+cur.at.Format("15:04:05")+")"))
 	}
-	add("")
 
 	// A line per node: meters as htop's, and CPU's history.
 	inner, histW := 20, 24
@@ -416,6 +455,7 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 			nameW = max(nameW, min(utf8.RuneCountInString(n.Name), 24))
 		}
 	}
+	var nodeLines []string
 	for _, n := range cur.nodes {
 		if o.node != "" && n.Name != o.node {
 			continue
@@ -448,7 +488,7 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 					why += ": " + n.Status.Message
 				}
 			}
-			add(fmt.Sprintf("%s  %s  %s%s", name, paint(ansiRed, why), plural(running[n.Name], "instance"), note))
+			nodeLines = append(nodeLines, fmt.Sprintf("%s  %s  %s%s", name, paint(ansiRed, why), plural(running[n.Name], "instance"), note))
 			continue
 		}
 		u := tn.Usage
@@ -477,9 +517,8 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 		line += fmt.Sprintf("  %s %.2f %.2f %.2f  %s  %s  %s  %s%s",
 			paint(ansiDim, "load"), u.Load[0], u.Load[1], u.Load[2], plural(u.CPUs, "cpu"),
 			paint(ansiDim, "up ")+uptime(u.Uptime), plural(u.Procs, "proc"), plural(running[n.Name], "instance"), note)
-		add(line)
+		nodeLines = append(nodeLines, line)
 	}
-	add("")
 
 	// The instances.
 	rows := cur.rows(prev)
@@ -550,41 +589,22 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 	if sortCol == 0 || sortCol == 2 {
 		heads[sortCol] = cols[sortCol] + "▲"
 	}
-	title := format(heads)
-	if o.color {
-		// The heading spans the screen.
-		if o.width > 0 {
-			title = pad(title, o.width)
+	// A list's heading: a bar across the screen on the one the keys
+	// scroll, dim on the other.
+	heading := func(s string, focus bool) string {
+		switch {
+		case !o.color:
+			return s
+		case !focus:
+			return paint(ansiDim, s)
+		case o.width > 0:
+			s = pad(s, o.width)
 		}
-		title = ansiHead + title + ansiReset
+		return ansiHead + s + ansiReset
 	}
-	add(title)
-	room := len(cells)
-	footer := ""
-	if o.keys {
-		var keys []string
-		for _, k := range [][2]string{{"q", "quit"}, {"j k", "scroll"}, {"c", "cpu"}, {"m", "memory"}, {"n", "name"}, {"o", "node"},
-			{"r", "restarts"}, {"a", "all"}, {"space", "refresh"}} {
-			keys = append(keys, keyHint(k[0], k[1], o.color))
-		}
-		footer = strings.Join(keys, "  ") + "  " + paint(ansiDim, "sorted by "+o.sort)
-		if o.all {
-			footer += paint(ansiDim, ", all")
-		}
-	}
-	if o.height > 0 {
-		room = max(0, o.height-len(lines)-1)
-		if room < len(cells) && room > 0 {
-			room-- // the "more" line
-		}
-	}
-	o.page, o.last = room, 0
-	if room > 0 {
-		o.last = max(0, len(cells)-room)
-	}
-	o.scroll = max(0, min(o.scroll, o.last))
-	for k := o.scroll; k < min(len(cells), o.scroll+room); k++ {
-		line := format(cells[k])
+	var instLines []string
+	for k, row := range cells {
+		line := format(row)
 		switch p := shown[k].in.Status.Phase; p {
 		case spec.PhaseFailed, spec.PhaseLost, "", spec.PhasePending, spec.PhaseSucceeded, spec.PhaseStopped:
 			line = paint(phaseColor(p), line)
@@ -594,20 +614,49 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 				line = strings.Replace(line, "✓", paint(ansiGreen, "✓"), 1)
 			}
 		}
-		add(line)
+		instLines = append(instLines, line)
 	}
-	if room < len(cells) {
-		var more []string
-		if o.scroll > 0 {
-			more = append(more, fmt.Sprintf("%d above", o.scroll))
-		}
-		if below := len(cells) - o.scroll - room; below > 0 {
-			more = append(more, fmt.Sprintf("%d more", below))
-		}
-		add(paint(ansiDim, " … "+strings.Join(more, ", ")))
+	if len(instLines) == 0 {
+		instLines = []string{paint(ansiDim, " no instances")}
 	}
-	if len(cells) == 0 {
-		add(paint(ansiDim, " no instances"))
+
+	// Each list gets all it needs when the screen has room; when not,
+	// the nodes get at least half and the instances what's left.
+	nodeRoom, instRoom := len(nodeLines), len(instLines)
+	if o.height > 0 {
+		// Past what's drawn: the two headings, the line between and
+		// the keys.
+		avail := max(0, o.height-len(lines)-4)
+		if nodeRoom+instRoom > avail {
+			nodeRoom = min(nodeRoom, max(avail-instRoom, (avail+1)/2))
+			instRoom = avail - nodeRoom
+		}
+	}
+	add(heading("  NODE", o.onNodes))
+	for _, l := range o.nodes.fit(nodeLines, nodeRoom, paint) {
+		add(l)
+	}
+	add("")
+	add(heading(format(heads), !o.onNodes))
+	for _, l := range o.insts.fit(instLines, instRoom, paint) {
+		add(l)
+	}
+
+	footer := ""
+	if o.keys {
+		other := "nodes"
+		if o.onNodes {
+			other = "instances"
+		}
+		var keys []string
+		for _, k := range [][2]string{{"q", "quit"}, {"tab", other}, {"j k", "scroll"}, {"c", "cpu"}, {"m", "memory"}, {"n", "name"}, {"o", "node"},
+			{"r", "restarts"}, {"a", "all"}, {"space", "refresh"}} {
+			keys = append(keys, keyHint(k[0], k[1], o.color))
+		}
+		footer = strings.Join(keys, "  ") + "  " + paint(ansiDim, "sorted by "+o.sort)
+		if o.all {
+			footer += paint(ansiDim, ", all")
+		}
 	}
 	if footer != "" {
 		if o.height > 0 {

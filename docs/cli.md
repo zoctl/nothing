@@ -39,8 +39,10 @@ sidecar.
 `nothing top` shows every node's CPU and memory as meters, with a
 sparkline of its recent CPU, its load, uptime and processes, then every live instance with the CPU,
 resident memory and processes it uses on its node, refreshed every two
-seconds (`-d`). `j` `k` and the arrows scroll the instances when they
-don't fit, as in `nothing ui`, with Page Up and Down (or `ctrl-b`
+seconds (`-d`). When the nodes and the instances don't both fit, they
+share the screen and each scrolls on its own: `tab` hops between them
+(the one the keys move has the heading bar), and `j` `k` and the arrows
+scroll it, as in `nothing ui`, with Page Up and Down (or `ctrl-b`
 `ctrl-f`) a screen at a time and `g` `G` the top and the end. Keys sort
 the list (`c` CPU, `m` memory, `n` name, `o` node, `r` restarts), `a`
 shows finished instances too, space refreshes now and `q` quits. Off
