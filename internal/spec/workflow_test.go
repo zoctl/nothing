@@ -15,40 +15,40 @@ func TestWorkflowRefused(t *testing.T) {
 	for i := range 101 {
 		fmt.Fprintf(&many, "    j%d: {run: {exec: x}}\n", i)
 	}
-	cases := map[string]string{
-		wf("    a: {needs: [b], run: {exec: x}}\n    b: {needs: [a], run: {exec: x}}\n"):                                "cycle",
-		wf("    a: {needs: [nope], run: {exec: x}}\n"):                                                                  `needs "nope"`,
-		wf("    a: {run: {exec: 'x ${inputs.ref}'}}\n"):                                                                 "no such input",
-		wf("    a: {run: {exec: x}}\n    b: {env: {T: '${jobs.a.outputs.t}'}, run: {exec: x}}\n"):                       "isn't among the jobs b needs",
-		wf("    a: {matrix: {n: [1, 2]}, run: {exec: x}}\n    b: {needs: [a], run: {exec: 'x ${jobs.a.outputs.t}'}}\n"): "no outputs",
-		wf("    a: {run: {exec: 'x ${matrix.n}'}}\n"):                                                                   "no such matrix key",
-		wf("    a: {when: sometimes, run: {exec: x}}\n"):                                                                "when",
-		wf("    a: {wait: soon}\n"):                                                                                     "wait",
-		wf("    a: {wait: approval, run: {exec: x}}\n"):                                                                 "runs nothing",
-		wf("    a: {matrix: {a: [1,2,3,4,5,6,7,8], b: [1,2,3,4,5,6,7,8,9]}, run: {exec: x}}\n"):                         "combinations",
-		wf("    a: {parallel: 2, run: {exec: x}}\n"):                                                                    "only with a matrix",
-		wf("    a: {if: 'secret.a.b=c', run: {exec: x}}\n"):                                                             "if",
-		wf("    a: {if: 'inputs.nope=c', run: {exec: x}}\n"):                                                            "no such input",
-		wf("    a-very-long-job-name-indeed: {run: {exec: x}}\n"):                                                       "name",
-		wf("    a: {cancel: true, run: {exec: x}}\n"):                                                                   "cancel",
-		wf("    a: {workspace: x, run: {exec: x}}\n"):                                                                   "workspace",
-		wf(many.String()): "more than 100",
-		"kind: Workflow\nname: a-workflow-name-far-too-long\nspec: {jobs: {a: {run: {exec: x}}}}": "name",
-		"kind: Workflow\nname: w\nspec: {concurrency: sometimes, jobs: {a: {run: {exec: x}}}}":    "concurrency",
-		"kind: Workflow\nname: w\nspec: {}": "at least one",
-		"kind: Schedule\nname: s\nspec: {cron: '* * * * *', workflow: w, job: {run: {exec: x}}}":                                            "one or the other",
-		"kind: Schedule\nname: s\nspec: {cron: '* * * * *', workflow: w, concurrency: allow}":                                               "the workflow's",
-		"kind: Schedule\nname: s\nspec: {cron: '* * * * *', inputs: {a: b}, job: {run: {exec: x}}}":                                         "only with workflow",
-		"kind: Workflow\nname: w\nspec: {jobs: {a: {run: {exec: x}, files: [{path: f, content: '" + strings.Repeat("x", 300<<10) + "'}]}}}": "KiB",
+	cases := []struct{ doc, want string }{
+		{wf("    a: {needs: [b], run: {exec: x}}\n    b: {needs: [a], run: {exec: x}}\n"), "cycle"},
+		{wf("    a: {needs: [nope], run: {exec: x}}\n"), `needs "nope"`},
+		{wf("    a: {run: {exec: 'x ${inputs.ref}'}}\n"), "no such input"},
+		{wf("    a: {run: {exec: x}}\n    b: {env: {T: '${jobs.a.outputs.t}'}, run: {exec: x}}\n"), "isn't among the jobs b needs"},
+		{wf("    a: {matrix: {n: [1, 2]}, run: {exec: x}}\n    b: {needs: [a], run: {exec: 'x ${jobs.a.outputs.t}'}}\n"), "no outputs"},
+		{wf("    a: {run: {exec: 'x ${matrix.n}'}}\n"), "no such matrix key"},
+		{wf("    a: {when: sometimes, run: {exec: x}}\n"), "when"},
+		{wf("    a: {wait: soon}\n"), "wait"},
+		{wf("    a: {wait: approval, run: {exec: x}}\n"), "runs nothing"},
+		{wf("    a: {matrix: {a: [1,2,3,4,5,6,7,8], b: [1,2,3,4,5,6,7,8,9]}, run: {exec: x}}\n"), "combinations"},
+		{wf("    a: {parallel: 2, run: {exec: x}}\n"), "only with a matrix"},
+		{wf("    a: {if: 'secret.a.b=c', run: {exec: x}}\n"), "if"},
+		{wf("    a: {if: 'inputs.nope=c', run: {exec: x}}\n"), "no such input"},
+		{wf("    a-very-long-job-name-indeed: {run: {exec: x}}\n"), "name"},
+		{wf("    a: {cancel: true, run: {exec: x}}\n"), "cancel"},
+		{wf("    a: {workspace: x, run: {exec: x}}\n"), "workspace"},
+		{wf(many.String()), "more than 100"},
+		{"kind: Workflow\nname: a-workflow-name-far-too-long\nspec: {jobs: {a: {run: {exec: x}}}}", "name"},
+		{"kind: Workflow\nname: w\nspec: {concurrency: sometimes, jobs: {a: {run: {exec: x}}}}", "concurrency"},
+		{"kind: Workflow\nname: w\nspec: {}", "at least one"},
+		{"kind: Schedule\nname: s\nspec: {cron: '* * * * *', workflow: w, job: {run: {exec: x}}}", "one or the other"},
+		{"kind: Schedule\nname: s\nspec: {cron: '* * * * *', workflow: w, concurrency: allow}", "the workflow's"},
+		{"kind: Schedule\nname: s\nspec: {cron: '* * * * *', inputs: {a: b}, job: {run: {exec: x}}}", "only with workflow"},
+		{"kind: Workflow\nname: w\nspec: {jobs: {a: {run: {exec: x}, files: [{path: f, content: '" + strings.Repeat("x", 300<<10) + "'}]}}}", "KiB"},
 	}
-	for doc, want := range cases {
-		_, err := ParseYAML([]byte(doc))
-		if err == nil || !strings.Contains(err.Error(), want) {
-			short := doc
+	for _, c := range cases {
+		_, err := ParseYAML([]byte(c.doc))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			short := c.doc
 			if len(short) > 200 {
 				short = short[:200]
 			}
-			t.Errorf("%q: %v, want %q", short, err, want)
+			t.Errorf("%q: %v, want %q", short, err, c.want)
 		}
 	}
 }

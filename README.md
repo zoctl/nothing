@@ -56,7 +56,7 @@ Three nodes, each a server. A release's package and
 
 ```sh
 nothing token > token
-zgap deploy nothing-0.1.0-linux-arm64.zgap --sudo --target admin@10.0.0.11 \
+zgap deploy nothing-0.2.0-linux-arm64.zgap --sudo --target admin@10.0.0.11 \
   --set NAME=node1 --set ADVERTISE=10.0.0.11:4650 --set SERVER=true \
   --set 'SERVERS=["10.0.0.11:4650","10.0.0.12:4650","10.0.0.13:4650"]' \
   --set TOKEN="$(cat token)"
