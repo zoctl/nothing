@@ -64,7 +64,12 @@ type Config struct {
 	// the servers that nothing here is ready any more (5s). See leave.
 	LeaveWithin time.Duration
 	LogMax      int64 // bytes per log before it rotates (10 MiB)
-	Logf        func(format string, args ...any)
+	// GC removes what runs here no longer use (gc.go): a pass every
+	// GCEvery (1h) takes the images this agent pulled that no run has
+	// used for GCImages (72h), and the files but the logs of instances
+	// that finished GCFiles ago (24h). Negative for never.
+	GCEvery, GCImages, GCFiles time.Duration
+	Logf                       func(format string, args ...any)
 	// Check runs one probe; tests replace it.
 	Check func(ctx context.Context, p *spec.Probe, ip string, port int) error
 }
@@ -75,14 +80,20 @@ type Agent struct {
 	rts     map[string]Runtime
 	cg      *cgroups // nil without them
 
-	rtMu    sync.RWMutex // rts and cfg.Runtimes, which AddRuntime grows
-	mu      sync.Mutex
-	runners map[string]*runner
-	dirty   map[string]StatusUpdate
-	values  map[string]map[string]string // Kind/name: data
-	seenVer map[string]uint64            // Kind/name: version, for secrets and configs
-	mine    map[string]bool              // the instances the last sync found placed here; nil before the first
-	sweep   bool                         // a directory of one that's gone couldn't be removed: look again
+	rtMu     sync.RWMutex // rts and cfg.Runtimes, which AddRuntime grows
+	mu       sync.Mutex
+	runners  map[string]*runner
+	dirty    map[string]StatusUpdate
+	values   map[string]map[string]string // Kind/name: data
+	seenVer  map[string]uint64            // Kind/name: version, for secrets and configs
+	mine     map[string]bool              // the instances the last sync found placed here; nil before the first
+	sweep    bool                         // a directory of one that's gone couldn't be removed: look again
+	finished map[string]finished          // the instances here that won't run again, from the last sync
+	wsBusy   map[string]bool              // workspaces an instance here that may still run names
+
+	imgMu   sync.Mutex
+	imgUse  map[string]int       // imageKey: runs that hold it
+	imgSeen map[string]time.Time // imageKey: when a run last let go; only images this agent pulled
 	closing bool
 	kick    chan struct{}
 	resync  chan struct{} // a runner ended for another to start: sync again without waiting for a change
@@ -164,6 +175,15 @@ func New(cfg Config) *Agent {
 	if cfg.LeaveWithin == 0 {
 		cfg.LeaveWithin = 5 * time.Second
 	}
+	if cfg.GCEvery == 0 {
+		cfg.GCEvery = time.Hour
+	}
+	if cfg.GCImages == 0 {
+		cfg.GCImages = 72 * time.Hour
+	}
+	if cfg.GCFiles == 0 {
+		cfg.GCFiles = 24 * time.Hour
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
@@ -180,7 +200,9 @@ func New(cfg Config) *Agent {
 	}
 	a := &Agent{cfg: cfg, fetchHC: &http.Client{Timeout: 30 * time.Minute}, rts: map[string]Runtime{},
 		runners: map[string]*runner{}, dirty: map[string]StatusUpdate{}, values: map[string]map[string]string{},
-		seenVer: map[string]uint64{}, kick: make(chan struct{}, 1), resync: make(chan struct{}, 1)}
+		seenVer: map[string]uint64{}, kick: make(chan struct{}, 1), resync: make(chan struct{}, 1),
+		imgUse: map[string]int{}}
+	a.loadImages()
 	for _, rt := range cfg.Runtimes {
 		a.rts[rt.Name()] = rt
 	}
@@ -298,9 +320,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	runs, stopRuns := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopRuns()
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() { defer wg.Done(); a.watch(ctx, runs) }()
 	go func() { defer wg.Done(); a.sender(ctx) }()
+	go func() { defer wg.Done(); a.gcLoop(ctx) }()
 	wg.Wait()
 	a.leave()
 	a.mu.Lock()
@@ -587,11 +610,22 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 	a.values, a.seenVer = values, versions
 
 	mine := map[string]bool{}
+	done := map[string]finished{}
+	busy := map[string]bool{}
+	defer func() { a.finished, a.wsBusy = done, busy }()
 	for _, in := range instances {
 		if in.Spec.Node != a.cfg.Name {
 			continue
 		}
 		mine[in.Name] = true
+		switch in.Status.Phase {
+		case spec.PhaseSucceeded, spec.PhaseFailed, spec.PhaseStopped:
+			done[in.Name] = finished{in.UID, in.Status.Finished, in.Spec.Template.Workspace}
+		default:
+			if ws := in.Spec.Template.Workspace; ws != "" {
+				busy[ws] = true
+			}
+		}
 		r := a.runners[in.Name]
 		if r != nil && r.uid == in.UID && r.gen != in.Spec.Generation && in.Spec.Desired == spec.DesiredRun {
 			// The same instance from another template than the one it
@@ -778,6 +812,7 @@ func (a *Agent) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/agent/instances/{name}/logs", a.logs)
 	mux.HandleFunc("GET /v1/agent/top", a.top)
+	mux.HandleFunc("POST /v1/agent/gc", a.gcNow)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get("Authorization")
 		if a.cfg.Token != "" && subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+a.cfg.Token)) != 1 {

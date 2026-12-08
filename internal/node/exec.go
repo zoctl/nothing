@@ -25,9 +25,9 @@ import (
 // network, and volumes are links in the instance directory.
 type execRuntime struct{}
 
-func (execRuntime) Name() string                       { return spec.RuntimeExec }
-func (execRuntime) Inside(dir string) (string, bool)   { return dir, true }
-func (execRuntime) Pull(context.Context, string) error { return nil }
+func (execRuntime) Name() string                               { return spec.RuntimeExec }
+func (execRuntime) Inside(dir string) (string, bool)           { return dir, true }
+func (execRuntime) Pull(context.Context, string) (bool, error) { return false, nil }
 
 func (execRuntime) Cleanup(id, dir string) {
 	pidFile := filepath.Join(dir, "."+id+".pid")

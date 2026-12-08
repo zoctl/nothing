@@ -404,6 +404,19 @@ func TestCluster(t *testing.T) {
 		}
 	}
 
+	// A node's gc goes through any server to its agent; a running
+	// service's files and image aren't for it.
+	var gc node.GCReport
+	if err := c.do(http.MethodPost, "/v1/nodes/"+live[0].Spec.Node+"/gc?dry=1&older=0s", nil, &gc); err != nil {
+		t.Fatal(err)
+	}
+	if !gc.Dry || slices.Contains(gc.Instances, live[0].Name) {
+		t.Fatalf("gc: %+v", gc)
+	}
+	if err := c.do(http.MethodPost, "/v1/nodes/nope/gc", nil, nil); err == nil || !strings.Contains(err.Error(), "no node") {
+		t.Fatalf("gc of no node: %v", err)
+	}
+
 	// Every agent's DNS and ingress know the service.
 	for name, a := range c.agents {
 		c.eventually(name+" dns", 5*time.Second, func() error {

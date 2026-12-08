@@ -21,6 +21,7 @@ nothing top                     # htop for the cluster
 nothing ui                      # move around the cluster, as k9s
 nothing rollback service web
 nothing node drain node2
+nothing node gc -dry node2       # unused images and finished instances' files it would remove
 nothing secret set web databaseURL < url.txt   # one value, the rest kept
 nothing run release -i ref=v1.2 -f   # a workflow's run, followed (docs/workflows.md)
 nothing cancel release-42

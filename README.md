@@ -82,7 +82,7 @@ other way.
 
 | Doc | What's in it |
 | --- | --- |
-| [docs/cluster.md](docs/cluster.md) | the agent's config, a node by zgap, what a restart does, adding and removing servers |
+| [docs/cluster.md](docs/cluster.md) | the agent's config, a node by zgap, what a restart does, its gc of old images and files, adding and removing servers |
 | [docs/tls.md](docs/tls.md) | the cluster CA, a node's certificate, switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | jobs that need each other, inputs and outputs, a matrix, approvals, run tokens |

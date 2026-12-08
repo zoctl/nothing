@@ -64,7 +64,9 @@ type Runtime interface {
 	// Inside is where a run sees the instance directory, and whether it
 	// shares the node's network (so it listens on the host port).
 	Inside(dir string) (string, bool)
-	Pull(ctx context.Context, image string) error
+	// Pull gets image unless it's there already: true when it pulled it,
+	// which makes it the agent's to remove again (gc).
+	Pull(ctx context.Context, image string) (bool, error)
 	// Cleanup removes what an earlier agent may have left under id.
 	Cleanup(id, dir string)
 	Start(l *launch) (*handle, error)
@@ -222,12 +224,24 @@ func (c containerd) ctl(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, c.ctr, append([]string{"-n", c.namespace}, args...)...)
 }
 
-func (c containerd) Pull(ctx context.Context, image string) error {
+func (c containerd) Pull(ctx context.Context, image string) (bool, error) {
 	image = NormalizeImage(image)
 	if out, err := c.ctl(ctx, "images", "ls", "-q", "name=="+image); err == nil && out != "" {
-		return nil // there already, from a pull or zgap
+		return false, nil // there already, from a pull or zgap
 	}
 	_, err := c.ctl(ctx, "images", "pull", image)
+	return err == nil, err
+}
+
+// RemoveImage removes image and, with --sync, the content and snapshots
+// only it held. One that's gone already is removed.
+func (c containerd) RemoveImage(ctx context.Context, image string) error {
+	_, err := c.ctl(ctx, "images", "rm", "--sync", image)
+	if err != nil {
+		if out, lerr := c.ctl(ctx, "images", "ls", "-q", "name=="+image); lerr == nil && out == "" {
+			return nil
+		}
+	}
 	return err
 }
 
@@ -359,11 +373,21 @@ func (a appleContainer) Probe(ctx context.Context) error {
 	return err
 }
 
-func (a appleContainer) Pull(ctx context.Context, image string) error {
+func (a appleContainer) Pull(ctx context.Context, image string) (bool, error) {
 	if _, err := a.run(ctx, "image", "inspect", image); err == nil {
-		return nil
+		return false, nil
 	}
 	_, err := a.run(ctx, "image", "pull", image)
+	return err == nil, err
+}
+
+func (a appleContainer) RemoveImage(ctx context.Context, image string) error {
+	_, err := a.run(ctx, "image", "delete", image)
+	if err != nil {
+		if _, ierr := a.run(ctx, "image", "inspect", image); ierr != nil {
+			return nil // gone already
+		}
+	}
 	return err
 }
 

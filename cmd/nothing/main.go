@@ -69,6 +69,10 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing secret set NAME KEY < FILE     one value from stdin, the others kept; the
                                          secret is made when there's none
   nothing node drain|cordon|uncordon NODE
+  nothing node gc [-dry] [-older 24h] NODE
+                                         the node's gc now: images it pulled that no
+                                         run used lately, finished instances' files
+                                         but their logs; -older for another age
   nothing raft                           Raft status of the server answering
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
   nothing token                          print a new random cluster token
@@ -213,6 +217,9 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		json.Unmarshal(o.Spec, &s)
 		return printYAML(out, s.Data)
 	case "node":
+		if len(args) > 0 && args[0] == "gc" {
+			return nodeGC(ctx, out, cli(), args[1:])
+		}
 		if len(args) != 2 {
 			return errors.New("usage: nothing node drain|cordon|uncordon NODE")
 		}

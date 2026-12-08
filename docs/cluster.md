@@ -34,6 +34,7 @@ ingress: {listen: ":8080"}
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
 | `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off): a server silent this long leaves Raft, as long as three stay |
+| `gc` | `every` (1h), `images` (72h), `files` (24h), each a duration or `off`: what runs here left and no longer use goes ([below](#gc)) |
 
 Ship it with zgap, once per node (`deploy/zgap.yaml` lists the vars),
 from a release's package or one `make package` built:
@@ -51,6 +52,24 @@ aren't ready and hold no roles, so the names and the ingress stop sending
 callers before the runs get their signals; with no server answering it
 stops them after 5s all the same. A node silent for 30s is down: its
 instances are lost and placed elsewhere.
+
+## GC
+
+Every `gc.every` each agent removes what runs here left behind:
+
+- images it pulled itself that no run here has used for `gc.images`.
+  Images it found there already (imported by zgap, on a node with no
+  registry, say) are never its to remove. The ones it pulled are listed
+  in `dataDir/images.json`.
+- the files of instances that succeeded, failed or were stopped
+  `gc.files` ago: downloads, rendered files, env files. Their logs stay
+  for `nothing logs` until the instance is deleted.
+- a workflow run's workspace once every job here that names it has
+  finished `gc.files` ago.
+
+A run that wants a removed image pulls it again. `nothing node gc NODE`
+runs a pass now (`-dry` lists what would go, `-older 0s` takes
+everything unused).
 
 ## Servers
 

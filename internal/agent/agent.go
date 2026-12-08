@@ -74,6 +74,29 @@ type Config struct {
 	// Patroni and the like; servers only, off when absent.
 	Etcd   *Etcd   `json:"etcd,omitempty"`
 	Tuning *Tuning `json:"tuning,omitempty"`
+	// GC removes what runs here no longer use: durations, or off.
+	GC *GC `json:"gc,omitempty"`
+}
+
+type GC struct {
+	Every  string `json:"every,omitempty"`  // 1h: how often it looks
+	Images string `json:"images,omitempty"` // 72h: images the agent pulled that no run used for this long
+	Files  string `json:"files,omitempty"`  // 24h: a finished instance's files, all but its logs, this long after
+}
+
+// gcAge is one of GC's fields: 0 for the default, -1 for off.
+func gcAge(s string) (time.Duration, error) {
+	switch s {
+	case "":
+		return 0, nil
+	case "off":
+		return -1, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%q: a duration like 24h, or off", s)
+	}
+	return d, nil
 }
 
 type Etcd struct {
@@ -195,6 +218,13 @@ func (c *Config) fill() error {
 	}
 	if t := c.TLS; t != nil && (t.CA == "" || t.Cert == "" || t.Key == "") {
 		return errors.New("tls needs ca, cert and key")
+	}
+	if g := c.GC; g != nil {
+		for name, v := range map[string]string{"every": g.Every, "images": g.Images, "files": g.Files} {
+			if _, err := gcAge(v); err != nil {
+				return fmt.Errorf("gc.%s: %w", name, err)
+			}
+		}
 	}
 	return nil
 }
@@ -395,6 +425,11 @@ func Run(ctx context.Context, c *Config, version string) error {
 	}
 	if c.Cgroup == "off" {
 		ncfg.Cgroup = ""
+	}
+	if g := c.GC; g != nil {
+		ncfg.GCEvery, _ = gcAge(g.Every)
+		ncfg.GCImages, _ = gcAge(g.Images)
+		ncfg.GCFiles, _ = gcAge(g.Files)
 	}
 	if router != nil {
 		ncfg.OnSync = router.Update

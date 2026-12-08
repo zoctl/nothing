@@ -30,6 +30,7 @@ import (
 //	DELETE /v1/objects/{kind}/{name}
 //	POST   /v1/objects/{kind}/{name}/rollback?generation=N (the one before when empty)
 //	POST   /v1/nodes/{name}/spec             {"unschedulable":true,"drain":true}
+//	POST   /v1/nodes/{name}/gc               ?dry=1&older=24h: the node's gc, now (node.GCReport)
 //	POST   /v1/nodes/{name}/heartbeat        agents
 //	POST   /v1/nodes/{name}/status           agents: instance statuses
 //	GET    /v1/watch?kinds=A,B&index=&wait=  agents: everything of those kinds, Secrets open;
@@ -61,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))
 	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback", write(s.handleRollback))
 	mux.HandleFunc("POST /v1/nodes/{name}/spec", write(s.handleNodeSpec))
+	mux.HandleFunc("POST /v1/nodes/{name}/gc", s.read(s.handleNodeGC))
 	mux.HandleFunc("POST /v1/nodes/{name}/heartbeat", write(s.handleHeartbeat))
 	mux.HandleFunc("POST /v1/nodes/{name}/status", write(s.handleStatus))
 	mux.HandleFunc("GET /v1/watch", s.read(s.handleWatch))
@@ -803,6 +805,36 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLogs fetches an instance's logs from the agent on its node.
+// handleNodeGC asks the node's agent for a gc pass and passes its answer on.
+func (s *Server) handleNodeGC(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	no := s.store.Get(spec.KindNode, name)
+	if no == nil {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no node %q", name))
+		return
+	}
+	n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](no)
+	if err != nil || n.Status.Address == "" {
+		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("node %s has no agent address", name))
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.cfg.Scheme+"://"+n.Status.Address+"/v1/agent/gc?"+r.URL.RawQuery, nil)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.Header.Set("Authorization", r.Header.Get("Authorization"))
+	resp, err := s.cfg.HTTP.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("node %s: %v", name, err))
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+}
+
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	o := s.store.Get(spec.KindInstance, r.PathValue("name"))
 	if o == nil {

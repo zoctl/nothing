@@ -37,6 +37,7 @@ type runner struct {
 	status  spec.InstanceStatus
 	tasks   map[string]*task
 	files   map[string]string // path: content last written
+	images  map[string]bool   // the images its runs hold (imageKey); run's alone
 	stopped chan struct{}     // closed when told to stop
 	why     string
 	deleted bool // gone from the servers: forget it once it's stopped
@@ -89,7 +90,7 @@ func newRunner(a *Agent, in *spec.Instance) *runner {
 	return &runner{a: a, name: in.Name, uid: in.UID, gen: in.Spec.Generation, in: in, status: status,
 		dir:  filepath.Join(a.cfg.DataDir, "instances", in.Name),
 		done: make(chan struct{}), stopped: make(chan struct{}), reload: make(chan struct{}, 1),
-		tasks: map[string]*task{}, files: map[string]string{}}
+		tasks: map[string]*task{}, files: map[string]string{}, images: map[string]bool{}}
 }
 
 // update takes a new version of the instance from the servers.
@@ -191,6 +192,11 @@ func (r *runner) instance() *spec.Instance {
 
 func (r *runner) run(ctx context.Context) {
 	defer close(r.done)
+	defer func() {
+		for key := range r.images {
+			r.a.letGoImage(key)
+		}
+	}()
 	in := r.instance()
 	t := &in.Spec.Template
 	if b, _ := os.ReadFile(filepath.Join(r.dir, ".uid")); strings.TrimSpace(string(b)) != strconv.FormatUint(r.uid, 10) {
@@ -438,12 +444,21 @@ func (r *runner) prepare(ctx context.Context, in *spec.Instance, runs []struct {
 			}
 		}
 		if x.run.Image != "" {
+			rt := r.a.runtimeFor(x.run)
+			key := imageKey(rt, x.run.Image)
+			if !r.images[key] {
+				// Held before the pull, so gc can't take it away between
+				// the pull and the start.
+				r.a.holdImage(key)
+				r.images[key] = true
+			}
 			pctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			err := r.a.runtimeFor(x.run).Pull(pctx, x.run.Image)
+			pulled, err := rt.Pull(pctx, x.run.Image)
 			cancel()
 			if err != nil {
 				return err
 			}
+			r.a.usedImage(key, pulled)
 		}
 	}
 	for _, m := range in.Spec.Template.Volumes {

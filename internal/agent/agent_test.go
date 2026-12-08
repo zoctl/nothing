@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, name, data string) string {
@@ -38,6 +39,15 @@ labels: {zone: a}
 			t.Errorf("cgroup %s: %v", good, err)
 		}
 	}
+	if c, err := Load(write(t, "g.yaml", "advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {every: 30m, images: off}")); err != nil {
+		t.Error(err)
+	} else if e, _ := gcAge(c.GC.Every); e != 30*time.Minute {
+		t.Errorf("gc.every %v", e)
+	} else if i, _ := gcAge(c.GC.Images); i >= 0 {
+		t.Errorf("gc.images off is %v", i)
+	} else if f, _ := gcAge(c.GC.Files); f != 0 {
+		t.Errorf("gc.files unset is %v, want the default (0)", f)
+	}
 
 	for _, bad := range []struct{ yaml, want string }{
 		{`{"advertise":"a:1","servers":["a:1"]}`, "token"},
@@ -49,6 +59,8 @@ labels: {zone: a}
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: nothing", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /a/../b", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /", "cgroup"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {files: soon}", "gc.files"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {every: 0s}", "gc.every"},
 	} {
 		if _, err := Load(write(t, "b.yaml", bad.yaml)); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: %v, want %q", bad.yaml, err, bad.want)
