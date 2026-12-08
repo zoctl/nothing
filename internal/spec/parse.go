@@ -346,6 +346,30 @@ func (t *Template) validate(job bool) error {
 	if t.Stop != nil && t.Stop.Timeout < 0 {
 		return errors.New("stop.timeout can't be negative")
 	}
+	return t.Resources.validate()
+}
+
+func (r *Resources) validate() error {
+	if r == nil {
+		return nil
+	}
+	if r.CPU < 0 || r.Memory < 0 {
+		return errors.New("resources: cpu and memory can't be negative")
+	}
+	l := r.Limit
+	if l == nil {
+		return nil
+	}
+	switch {
+	case l.CPU < 0 || l.Memory < 0:
+		return errors.New("resources.limit: cpu and memory can't be negative")
+	case l.CPU > 0 && l.CPU < 10:
+		return errors.New("resources.limit.cpu: 10 millicores at least")
+	case l.CPU > 0 && l.CPU < r.CPU:
+		return fmt.Errorf("resources.limit.cpu %d is under the %d reserved", l.CPU, r.CPU)
+	case l.Memory > 0 && l.Memory < r.Memory:
+		return fmt.Errorf("resources.limit.memory %d is under the %d reserved", l.Memory, r.Memory)
+	}
 	return nil
 }
 

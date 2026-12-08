@@ -20,9 +20,9 @@ import (
 )
 
 // execRuntime runs a process in its own process group, as the run's user
-// when it names one. There's no chroot and no cgroup: it sees the node's
-// filesystem and network, and volumes are links in the instance
-// directory.
+// when it names one, and on Linux in a cgroup of its own inside the
+// instance's. There's no chroot: it sees the node's filesystem and
+// network, and volumes are links in the instance directory.
 type execRuntime struct{}
 
 func (execRuntime) Name() string                       { return spec.RuntimeExec }
@@ -77,12 +77,11 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 	if !filepath.IsAbs(command) && strings.Contains(command, "/") {
 		command = filepath.Join(l.Dir, command)
 	}
-	cmd := exec.Command(command, l.Args[1:]...)
-	cmd.Dir = l.Dir
+	dir := l.Dir
 	if l.Workdir != "" {
-		cmd.Dir = l.Workdir
+		dir = l.Workdir
 		if !filepath.IsAbs(l.Workdir) {
-			cmd.Dir = filepath.Join(l.Dir, l.Workdir)
+			dir = filepath.Join(l.Dir, l.Workdir)
 		}
 	}
 	env := map[string]string{"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
@@ -90,8 +89,7 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 		env[k] = v
 	}
 	env["NOTHING_ID"] = l.ID
-	cmd.Stdout, cmd.Stderr = l.Stdout, l.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var cred *syscall.Credential
 	if l.User != "" {
 		u, err := user.Lookup(l.User)
 		if err != nil {
@@ -100,24 +98,63 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 		uid, _ := strconv.ParseUint(u.Uid, 10, 32)
 		gid, _ := strconv.ParseUint(u.Gid, 10, 32)
 		if uint64(os.Getuid()) != uid {
-			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+			cred = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 			chownTree(l.Dir, int(uid), int(gid))
 			chownWorkspace(l, int(uid), int(gid))
 		}
 		env["HOME"], env["USER"] = u.HomeDir, u.Username
 	}
-	cmd.Env = envList(env)
+	commandFor := func() *exec.Cmd {
+		cmd := exec.Command(command, l.Args[1:]...)
+		cmd.Dir, cmd.Env = dir, envList(env)
+		cmd.Stdout, cmd.Stderr = l.Stdout, l.Stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: cred}
+		return cmd
+	}
+	cg := l.Cgroup
+	var leaf *os.File
+	if cg != nil {
+		f, err := cg.leaf(l.ID)
+		if err != nil {
+			return nil, fmt.Errorf("cgroup: %w", err)
+		}
+		leaf = f
+		defer leaf.Close()
+	}
 	pidFile := filepath.Join(l.Dir, "."+l.ID+".pid")
 	signal := func(cmd *exec.Cmd, sig syscall.Signal) error { return syscall.Kill(-cmd.Process.Pid, sig) }
-	kill := func(cmd *exec.Cmd) { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	var h *handle
-	h, err := startCmd(cmd, signal, kill, func() {
-		// Whatever the run left in its group goes with it.
+	kill := func(cmd *exec.Cmd) {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if cg != nil {
+			cg.kill(l.ID) // what left the group too
+		}
+	}
+	var cmd *exec.Cmd
+	after := func() {
+		// Whatever the run left in its group, or its cgroup, goes with it.
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if cg != nil {
+			cg.remove(l.ID)
+		}
 		os.Remove(pidFile)
-	})
+	}
+	cmd = commandFor()
+	inside := leaf != nil && intoCgroup(cmd.SysProcAttr, leaf)
+	h, err := startCmd(cmd, signal, kill, after)
+	if err != nil && inside {
+		// A kernel before 5.7 can't start it in the cgroup: it goes in
+		// once started.
+		cmd, inside = commandFor(), false
+		h, err = startCmd(cmd, signal, kill, after)
+	}
 	if err != nil {
+		if cg != nil {
+			cg.remove(l.ID)
+		}
 		return nil, err
+	}
+	if leaf != nil && !inside {
+		cg.add(l.ID, cmd.Process.Pid)
 	}
 	os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 	return h, nil

@@ -15,5 +15,7 @@ spec:
     resize:
       retries: 3
       deadline: 10m
-      resources: {cpu: 500, memory: 256}
+      # Placed by 256 MiB, killed past 1 GiB, and one CPU at most, so
+      # eight on a node leave room for the rest.
+      resources: {cpu: 500, memory: 256, limit: {cpu: 1000, memory: 1024}}
       run: {exec: './resize "${inputs.image}"'}

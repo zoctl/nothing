@@ -121,8 +121,9 @@ func (a *Agent) running() []runProc {
 }
 
 // attribute sums the processes of each instance: for an exec run, its
-// process, its group and everything under it; for a container, the
-// processes in a cgroup named for the run. A process counts once.
+// process, its group and everything under it; for a container, and an
+// exec run on a node with cgroups, the processes in a cgroup named for
+// the run. A process counts once.
 func attribute(runs []runProc, procs []proc) []InstanceUsage {
 	// Each run would otherwise go through the whole table: for its group,
 	// or to read every process's cgroup again. The processes are listed
@@ -187,7 +188,7 @@ func attribute(runs []runProc, procs []proc) []InstanceUsage {
 			for _, i := range byGroup[r.pid] {
 				add(a, &procs[i])
 			}
-			continue
+			// And on a node with cgroups, what got away from both.
 		}
 		any := false
 		for k := 1; k < len(names); k++ {

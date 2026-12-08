@@ -9,7 +9,9 @@ RequiresMountsFor=${DATA_DIR}
 ExecStart=/usr/local/bin/nothing agent -config /etc/nothing/agent.yaml
 Restart=always
 RestartSec=2
-# Stopping the agent stops its runs; give them their stop timeouts.
+# Stopping the agent stops its runs; give them their stop timeouts. With
+# cgroups (the agent's cgroup, /nothing) runs aren't in this unit's: what
+# an agent that crashed left there, the next one ends.
 TimeoutStopSec=90
 KillMode=mixed
 LimitNOFILE=65536

@@ -176,16 +176,26 @@ func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func startAgent(t *testing.T, f *fakeAPI, rts ...Runtime) (*Agent, string) {
 	t.Helper()
+	return startAgentWith(t, f, nil, rts...)
+}
+
+// startAgentWith is startAgent with the config changed by set first.
+func startAgentWith(t *testing.T, f *fakeAPI, set func(*Config), rts ...Runtime) (*Agent, string) {
+	t.Helper()
 	dir := t.TempDir()
 	vol := t.TempDir()
 	if len(rts) == 0 {
 		rts = []Runtime{ExecRuntime()}
 	}
-	a := New(Config{Name: "n1", IP: "127.0.0.1", Labels: map[string]string{"zone": "a"}, Volumes: map[string]string{"data": vol},
+	cfg := Config{Name: "n1", IP: "127.0.0.1", Labels: map[string]string{"zone": "a"}, Volumes: map[string]string{"data": vol},
 		DataDir: dir, Runtimes: rts, Zone: dns.New("", 0), HeartbeatEvery: 50 * time.Millisecond,
 		API:   &api.Client{Addrs: []string{"http://api"}, HTTP: &http.Client{Transport: handlerTransport{f}}},
 		Check: func(context.Context, *spec.Probe, string, int) error { return nil },
-		Logf:  t.Logf})
+		Logf:  t.Logf}
+	if set != nil {
+		set(&cfg)
+	}
+	a := New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
@@ -593,6 +603,7 @@ func TestContainerRuntimes(t *testing.T) {
 	f.put(instance("m-1", `
   run: {image: "registry.example.com/app:2", runtime: container, exec: "app -port ${port.http}"}
   ports: [{name: http, to: 80}]
+  resources: {cpu: 250, memory: 64, limit: {cpu: 1500}}
 `))
 	waitFor(t, "c-1", func() bool { return f.get("c-1").Phase == spec.PhaseSucceeded })
 	waitFor(t, "m-1", func() bool { return f.get("m-1").Phase == spec.PhaseSucceeded })
@@ -620,7 +631,7 @@ func TestContainerRuntimes(t *testing.T) {
 	}
 	b, _ = os.ReadFile(cliArgs)
 	mdir := filepath.Join(a.cfg.DataDir, "instances", "m-1")
-	want := "run --rm --name nothing-m-1-main --env-file " + mdir + "/.nothing-m-1-main.env -l nothing.id=nothing-m-1-main -v " + mdir + ":/nothing -p 20000:80 --entrypoint app registry.example.com/app:2 -port 80"
+	want := "run --rm --name nothing-m-1-main --env-file " + mdir + "/.nothing-m-1-main.env -l nothing.id=nothing-m-1-main -v " + mdir + ":/nothing -p 20000:80 --cpus 2 --memory 200M --entrypoint app registry.example.com/app:2 -port 80"
 	if !strings.Contains(string(b), want+"\n") || !strings.Contains(string(b), "image inspect registry.example.com/app:2\n") {
 		t.Errorf("container wasn't called with\n%s\ncalls:\n%s", want, b)
 	}

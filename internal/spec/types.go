@@ -150,9 +150,37 @@ type Placement struct {
 
 // Resources are what an instance reserves on its node. Nodes advertise
 // what they have; placement skips nodes without room.
+//
+// A node with cgroups holds the instance to them too: Memory is a hard
+// cap, swap included, and CPU its share of a busy node. Limit raises the
+// memory cap above what's reserved, and caps CPU, which is otherwise
+// free to use what the node isn't using.
 type Resources struct {
-	CPU    int `json:"cpu,omitempty"`    // millicores
-	Memory int `json:"memory,omitempty"` // MiB
+	CPU    int    `json:"cpu,omitempty"`    // millicores
+	Memory int    `json:"memory,omitempty"` // MiB
+	Limit  *Limit `json:"limit,omitempty"`
+}
+
+// Limit is the most an instance may use, in the units of Resources.
+type Limit struct {
+	CPU    int `json:"cpu,omitempty"`    // millicores; throttled past it
+	Memory int `json:"memory,omitempty"` // MiB; killed past it
+}
+
+// Caps are what r holds an instance to: CPU in millicores, from Limit
+// alone, and Memory in MiB, Limit's or else the reservation. 0 is no cap.
+func (r *Resources) Caps() (cpu, memory int) {
+	if r == nil {
+		return 0, 0
+	}
+	memory = r.Memory
+	if l := r.Limit; l != nil {
+		cpu = l.CPU
+		if l.Memory > 0 {
+			memory = l.Memory
+		}
+	}
+	return cpu, memory
 }
 
 type StopPolicy struct {
@@ -325,10 +353,13 @@ type NodeStatus struct {
 	Volumes  map[string]string `json:"volumes,omitempty"`
 	CPU      int               `json:"cpu,omitempty"`    // millicores
 	Memory   int               `json:"memory,omitempty"` // MiB
-	Version  string            `json:"version,omitempty"`
-	Ready    bool              `json:"ready"`
-	Since    time.Time         `json:"since,omitzero"` // when Ready last changed
-	Message  string            `json:"message,omitempty"`
+	// Limits are what the node holds instances to with cgroups: cpu,
+	// memory, both or neither.
+	Limits  []string  `json:"limits,omitempty"`
+	Version string    `json:"version,omitempty"`
+	Ready   bool      `json:"ready"`
+	Since   time.Time `json:"since,omitzero"` // when Ready last changed
+	Message string    `json:"message,omitempty"`
 }
 
 func (s *NodeStatus) Has(runtime string) bool {

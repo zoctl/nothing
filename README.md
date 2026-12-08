@@ -28,7 +28,9 @@ kinds, no pods or deployments, no CRDs.
 The cluster writes `Node`, `Instance` and `Run` objects itself.
 
 Runs are processes (`exec`) or containers: containerd through `ctr` on
-Linux, and Apple's `container` on macOS.
+Linux, and Apple's `container` on macOS. An instance's `resources` place
+it, and on Linux a cgroup holds it to them: memory is a hard cap, CPU a
+share, and `limit` caps CPU or lets memory burst.
 
 ## Install
 
@@ -82,7 +84,7 @@ other way.
 | --- | --- |
 | [docs/cluster.md](docs/cluster.md) | the agent's config, a node by zgap, what a restart does, adding and removing servers |
 | [docs/tls.md](docs/tls.md) | the cluster CA, a node's certificate, switching a running cluster |
-| [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement |
+| [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | jobs that need each other, inputs and outputs, a matrix, approvals, run tokens |
 | [docs/cli.md](docs/cli.md) | the commands, `logs`, `top` and `ui` |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |

@@ -4,6 +4,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	goruntime "runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +40,13 @@ type Config struct {
 	DataDir string // instances live in <DataDir>/instances
 	API     *api.Client
 	Token   string // what callers of this agent's API must send
+
+	// Cgroup is where instances' cgroups go on Linux, like /nothing: a
+	// cgroup for the node in it, one for each instance in that. Empty
+	// for none, and no limits.
+	Cgroup string
+	// CgroupMount is where cgroup v2 is (/sys/fs/cgroup); tests set it.
+	CgroupMount string
 
 	// Runtimes are what can run here; nil finds them (Detect).
 	Runtimes  []Runtime
@@ -64,6 +73,7 @@ type Agent struct {
 	cfg     Config
 	fetchHC *http.Client
 	rts     map[string]Runtime
+	cg      *cgroups // nil without them
 
 	rtMu    sync.RWMutex // rts and cfg.Runtimes, which AddRuntime grows
 	mu      sync.Mutex
@@ -174,6 +184,15 @@ func New(cfg Config) *Agent {
 	for _, rt := range cfg.Runtimes {
 		a.rts[rt.Name()] = rt
 	}
+	if mount := cmp.Or(cfg.CgroupMount, cgroupMount); cfg.Cgroup != "" && mount != "" {
+		cg, err := newCgroups(mount, cfg.Cgroup, cfg.Name)
+		if err != nil {
+			cfg.Logf("no resource limits: %v", err)
+		} else {
+			a.cg = cg
+			cfg.Logf("limits on %s in %s%s", strings.Join(cg.controllers(), " and "), mount, cg.base)
+		}
+	}
 	return a
 }
 
@@ -270,6 +289,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(a.cfg.DataDir, "instances"), 0o711); err != nil {
 		return err
 	}
+	// Nothing runs here yet: what's in the cgroups is an earlier agent's.
+	a.cg.sweep()
 	beat, stopBeat := context.WithCancel(context.WithoutCancel(ctx))
 	beats := make(chan struct{})
 	go func() { defer close(beats); a.heartbeats(beat) }()
@@ -296,7 +317,7 @@ func (a *Agent) heartbeat() Heartbeat {
 	return Heartbeat{Labels: a.cfg.Labels, Status: spec.NodeStatus{
 		Address: a.cfg.Address, IP: a.cfg.IP, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
-		Version: a.cfg.Version, Ready: true,
+		Limits: a.cg.controllers(), Version: a.cfg.Version, Ready: true,
 	}}
 }
 

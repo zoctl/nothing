@@ -87,6 +87,8 @@ func TestAttribute(t *testing.T) {
 		{pid: 20, ppid: 1, pgid: 20, cpu: 16, rss: 1600}, // ctr for b: not counted
 		{pid: 30, ppid: 2, pgid: 30, cpu: 32, rss: 3200, cgroup: "0::/k8s.io/nothing-b-main\n"},
 		{pid: 31, ppid: 30, pgid: 30, cpu: 64, rss: 6400, cgroup: "0::/k8s.io/nothing-b-main\n"},
+		// a's daemon, its own group under init, in a's cgroup
+		{pid: 40, ppid: 1, pgid: 40, cpu: 128, rss: 12800, cgroup: "0::/nothing/n1/a/nothing-a-main\n"},
 	}
 	runs := []runProc{
 		{instance: "b", uid: 2, pid: 20, id: "nothing-b-main"},
@@ -96,7 +98,7 @@ func TestAttribute(t *testing.T) {
 	}
 	got := attribute(runs, procs)
 	want := []InstanceUsage{
-		{Name: "a", UID: 1, CPU: 15, Memory: 1500, Procs: 4},
+		{Name: "a", UID: 1, CPU: 143, Memory: 14300, Procs: 5},
 		{Name: "b", UID: 2, CPU: 96, Memory: 9600, Procs: 2},
 		{Name: "c", UID: 3},
 	}

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,6 +52,9 @@ type Config struct {
 	Volumes   map[string]string `json:"volumes,omitempty"`
 	CPU       int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
 	Memory    int               `json:"memory,omitempty"` // MiB to offer; all when 0
+	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
+	// mount: /nothing when empty, off for none (and no limits).
+	Cgroup string `json:"cgroup,omitempty"`
 	// Runtimes limits what runs here (exec, containerd, container); every
 	// one found when empty.
 	Runtimes   []string `json:"runtimes,omitempty"`
@@ -182,6 +186,9 @@ func (c *Config) fill() error {
 	}
 	if c.DNS == nil {
 		c.DNS = &Listen{Listen: "127.0.0.1:5354"}
+	}
+	if g := c.Cgroup; g != "" && g != "off" && (!strings.HasPrefix(g, "/") || g == "/" || path.Clean(g) != g) {
+		return fmt.Errorf("cgroup %q: a path like /nothing, or off", g)
 	}
 	if c.Etcd != nil && !c.Server {
 		return errors.New("etcd needs server: true")
@@ -384,7 +391,10 @@ func Run(ctx context.Context, c *Config, version string) error {
 	ncfg := node.Config{
 		Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
 		CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
-		Runtimes: rts, Zone: zone, Logf: logf,
+		Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
+	}
+	if c.Cgroup == "off" {
+		ncfg.Cgroup = ""
 	}
 	if router != nil {
 		ncfg.OnSync = router.Update

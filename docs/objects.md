@@ -43,7 +43,7 @@ spec:
   ready: {http: /healthz}       # or tcp: true
   alive: {http: /healthz, failures: 3}
   roles: {primary: {http: /primary}}  # primary.web.nothing while it passes
-  resources: {cpu: 250, memory: 128}
+  resources: {cpu: 250, memory: 128, limit: {cpu: 1000}}
   stop: {signal: SIGINT, timeout: 30s}
 ```
 
@@ -78,3 +78,32 @@ preferred nodes, and a preferred node has been ready for 5 minutes, an
 extra instance starts there and the one elsewhere stops once it's ready.
 That's at most once an hour unless a preferred node came back since, so
 a service that likes a spot machine returns to it after a preemption.
+
+## Resources
+
+`resources` is what an instance reserves: `cpu` in millicores and
+`memory` in MiB. Placement only puts it on a node with that much left of
+what the node offers, and pools size their machines from it. On a Linux
+node with cgroup v2 it's also what the instance is held to:
+
+| Field | On the node |
+| --- | --- |
+| `memory` | the most it may use, page cache included, with no swap: past it the kernel kills a process, and the instance says `out of memory, past its limit of N MiB` |
+| `cpu` | its share of a busy node (`cpu.weight`, a tenth of the millicores); an idle node lets it use more |
+| `limit.memory` | a cap above the reservation, for a run that bursts: it's placed by `memory` and killed past this |
+| `limit.cpu` | a cap: throttled past it, idle node or not |
+
+An instance without `resources` has no cap. Every run of an instance,
+sidecars too, shares its cgroup, and anything a run starts stays in it:
+the agent gives each instance one under its node's (`/nothing/<node>/`,
+the agent's `cgroup`) and each run one inside that. containerd's runs
+take theirs through `ctr --cgroup`. A node whose kernel has no memory
+controller (Raspberry Pi OS turns it off unless `cgroup_enable=memory`
+is on the kernel's command line) holds instances to CPU alone; `nothing
+get nodes` shows which under `LIMITS`. An agent that can't make the
+cgroups (not root, cgroup v1) logs it and runs everything without limits.
+
+On macOS the exec runtime has no limits. Apple's `container` runs each
+container in a VM: it gets `limit.cpu` rounded up to whole CPUs and the
+memory cap, no less than the 200 MiB the CLI takes, with its kernel in
+it.

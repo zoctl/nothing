@@ -168,6 +168,12 @@ func TestParseRefusesWhatCantWork(t *testing.T) {
 		"kind: Service\nname: web\nspec: {run: {exec: x}, rollout: {minReady: -1s}}":                          "minReady",
 		"kind: Route\nname: r\nspec: {host: 'a.example.com', service: web, path: '/a b'}":                     "path",
 		"kind: Route\nname: r\nspec: {host: '*.example.com?', service: web}":                                  "host",
+		"kind: Service\nname: web\nspec: {run: {exec: x}, resources: {cpu: -1}}":                              "negative",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {limit: {memory: -5}}}":                        "negative",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {limit: {cpu: 5}}}":                            "10 millicores",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {cpu: 500, limit: {cpu: 250}}}":                "limit.cpu 250 is under the 500",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {memory: 512, limit: {memory: 256}}}":          "limit.memory 256 is under the 512",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {limit: {disk: 5}}}":                           "disk",
 	}
 	for doc, want := range cases {
 		_, err := ParseYAML([]byte(doc))
@@ -178,6 +184,8 @@ func TestParseRefusesWhatCantWork(t *testing.T) {
 	for _, doc := range []string{
 		"kind: Service\nname: web\nspec: {run: {exec: x}, stop: {signal: SIGINT, timeout: 5s}, files: [{path: a, content: b, onChange: SIGHUP, mode: '0640'}]}",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, ports: [{name: a, port: 80}, {name: b}, {name: c}]}",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {cpu: 500, memory: 256, limit: {cpu: 2000, memory: 1024}}}",
+		"kind: Job\nname: j\nspec: {run: {exec: x}, resources: {limit: {memory: 64}}}",
 	} {
 		if _, err := ParseYAML([]byte(doc)); err != nil {
 			t.Errorf("%q: %v", doc, err)
@@ -252,6 +260,24 @@ func TestStringOrOtherEdges(t *testing.T) {
 		}
 		if got, _ := json.Marshal(map[string]string(s)); string(got) != want {
 			t.Errorf("Selector %s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestResourceCaps(t *testing.T) {
+	for _, c := range []struct {
+		r           *Resources
+		cpu, memory int
+	}{
+		{nil, 0, 0},
+		{&Resources{CPU: 500}, 0, 0},
+		{&Resources{CPU: 500, Memory: 256}, 0, 256},
+		{&Resources{Memory: 256, Limit: &Limit{Memory: 1024}}, 0, 1024},
+		{&Resources{CPU: 500, Memory: 256, Limit: &Limit{CPU: 2000}}, 2000, 256},
+		{&Resources{Limit: &Limit{CPU: 1000, Memory: 64}}, 1000, 64},
+	} {
+		if cpu, memory := c.r.Caps(); cpu != c.cpu || memory != c.memory {
+			t.Errorf("%+v: %d, %d; want %d, %d", c.r, cpu, memory, c.cpu, c.memory)
 		}
 	}
 }

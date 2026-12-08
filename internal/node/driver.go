@@ -41,6 +41,12 @@ type launch struct {
 	Ports     []portMap
 	Stdout    io.Writer
 	Stderr    io.Writer
+	// Cgroup is the instance's, with its limits, on a node with cgroups:
+	// exec and containerd runs each get one in it, named ID.
+	Cgroup *cgroup
+	// CPU and Memory are the instance's caps, in millicores and MiB, 0
+	// for none, for a runtime that takes them itself (Apple's container).
+	CPU, Memory int
 }
 
 type mount struct {
@@ -274,6 +280,11 @@ func (c containerd) Start(l *launch) (*handle, error) {
 	if l.User != "" {
 		args = append(args, "--user", l.User)
 	}
+	if l.Cgroup != nil {
+		// runc makes it, under the instance's, and removes it with the
+		// container.
+		args = append(args, "--cgroup", l.Cgroup.path(l.ID))
+	}
 	image := NormalizeImage(l.Image)
 	args = append(args, image, l.ID)
 	if !l.Exec && len(l.Args) > 0 {
@@ -303,6 +314,9 @@ func (c containerd) Start(l *launch) (*handle, error) {
 // as root (a launchd daemon) reaches them through as: each CLI call goes
 // through launchctl asuser and sudo, and instance directories are given
 // to that user, whose services read them.
+// appleMinMemory is the least memory, in MiB, Apple's CLI gives a VM.
+const appleMinMemory = 200
+
 type appleContainer struct {
 	cli string
 	as  *owner
@@ -391,6 +405,15 @@ func (a appleContainer) Start(l *launch) (*handle, error) {
 	}
 	if l.User != "" {
 		args = append(args, "-u", l.User)
+	}
+	// Its VM is the cap: as many CPUs as the limit, rounded up, and the
+	// memory, its own kernel's included, which the CLI takes from 200 MiB.
+	// Without them it gets the CLI's defaults.
+	if l.CPU > 0 {
+		args = append(args, "--cpus", strconv.Itoa((l.CPU+999)/1000))
+	}
+	if l.Memory > 0 {
+		args = append(args, "--memory", strconv.Itoa(max(l.Memory, appleMinMemory))+"M")
 	}
 	rest := l.Args
 	if l.Exec && len(rest) > 0 {

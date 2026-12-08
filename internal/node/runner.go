@@ -44,6 +44,9 @@ type runner struct {
 	leaving bool // the agent is stopping: not ready and in no role, whatever a probe says
 	reload  chan struct{}
 	alive   int // probe failures in a row
+	// cg is the instance's cgroup, set before its runs start: nil on a
+	// node without them.
+	cg *cgroup
 }
 
 // task is one run (main or a sidecar) and its restarts.
@@ -272,6 +275,17 @@ func (r *runner) run(ctx context.Context) {
 		r.mu.Lock()
 		r.tasks[x.name] = &task{name: x.name, run: x.run, rt: rt, log: log}
 		r.mu.Unlock()
+	}
+
+	if c := r.a.cg; c != nil {
+		cg, err := c.instance(r.name, limitsOf(t.Resources))
+		if err != nil {
+			// Run all the same: better unlimited than down.
+			r.a.cfg.Logf("%s: no cgroup, so no limits: %v", r.name, err)
+		} else {
+			r.cg = cg
+			defer cg.close()
+		}
 	}
 
 	r.set(func(s *spec.InstanceStatus) {
@@ -651,7 +665,8 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 		args = append(args, x)
 	}
 	l := &launch{ID: "nothing-" + in.Name + "-" + tk.name, Args: args, Image: tk.run.Image, Exec: tk.run.Exec != "", Env: env, Dir: r.dir,
-		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log}
+		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log, Cgroup: r.cg}
+	l.CPU, l.Memory = t.Resources.Caps()
 	if t.Workspace != "" {
 		l.Workspace = r.workspace(t.Workspace)
 	}
@@ -692,6 +707,7 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 	for ctx.Err() == nil {
 		l, err := r.launchFor(in, tk)
 		var h *handle
+		ooms := r.cg.ooms()
 		if err == nil {
 			tk.mu.Lock()
 			tk.sig = l.signature()
@@ -745,7 +761,19 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		tk.h = nil
 		tk.mu.Unlock()
 		code := h.code
-		r.setTask(tk.name, func(ts *spec.TaskStatus) { ts.State, ts.ExitCode = "exited", code })
+		// The kernel killed it, or one of its processes, for memory. The
+		// count is the instance's: a sidecar's kill at the same time is
+		// put down to this run too.
+		oom := ""
+		if r.cg.ooms() > ooms {
+			oom = r.cg.oomMessage()
+		}
+		r.setTask(tk.name, func(ts *spec.TaskStatus) {
+			ts.State, ts.ExitCode = "exited", code
+			if oom != "" {
+				ts.Message = oom
+			}
+		})
 		// stopAll ended it: a stop, not a restart (counting it made every
 		// rollout look like a crash loop).
 		if ctx.Err() != nil || ended {
@@ -753,7 +781,12 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		}
 		if !restarting && in.Spec.Restart == spec.RestartNever {
 			if tk.name == "main" {
-				exits <- exit{tk.name, code, ""}
+				// One that got over losing a process still succeeds.
+				msg := ""
+				if oom != "" && code != 0 {
+					msg = fmt.Sprintf("exit %d, %s", code, oom)
+				}
+				exits <- exit{tk.name, code, msg}
 				return
 			}
 			// A job's sidecar that ends early is restarted.
@@ -765,6 +798,9 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		r.set(func(s *spec.InstanceStatus) {
 			s.Restarts++
 			s.Message = fmt.Sprintf("%s exited %d", tk.name, code)
+			if oom != "" {
+				s.Message += ", " + oom
+			}
 			// One stopped on purpose didn't crash, whatever its exit code.
 			if restarting {
 				s.Message = tk.name + " restarted: " + why

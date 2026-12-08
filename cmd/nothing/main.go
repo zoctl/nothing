@@ -713,7 +713,7 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			row(o.Name, dash(strings.Join(keys, ",")), age(o.Updated))
 		}
 	case spec.KindNode:
-		row(title, "READY", "IP", "RUNTIMES", "OS", "VERSION", "LABELS", "MESSAGE")
+		row(title, "READY", "IP", "RUNTIMES", "LIMITS", "OS", "VERSION", "LABELS", "MESSAGE")
 		for _, o := range objs {
 			n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
 			if err != nil {
@@ -728,7 +728,7 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			} else if n.Spec.Unschedulable {
 				ready += ",cordoned"
 			}
-			row(n.Name, ready, n.Status.IP, strings.Join(n.Status.Runtimes, ","), n.Status.OS+"/"+n.Status.Arch,
+			row(n.Name, ready, n.Status.IP, strings.Join(n.Status.Runtimes, ","), dash(strings.Join(n.Status.Limits, ",")), n.Status.OS+"/"+n.Status.Arch,
 				dash(n.Status.Version), dash(spec.Selector(n.Labels).String()), dash(n.Status.Message))
 		}
 	case spec.KindInstance:

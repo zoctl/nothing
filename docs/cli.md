@@ -42,7 +42,8 @@ seconds (`-d`). Keys sort the list (`c` CPU, `m` memory, `n` name, `o`
 node, `r` restarts), `a` shows finished instances too and `q` quits. Off
 a terminal, or with `-n N`, it prints N screens and stops. Instance CPU
 is a share of one CPU, as in htop. An exec run counts its process tree
-and group; a containerd run counts the processes in its cgroup; Apple's
+and group, and on a node with cgroups what's in its cgroup too; a
+containerd run counts the processes in its cgroup; Apple's
 container runs in a VM the node can't see into, so it shows `-`. Linux
 nodes read `/proc`; macOS nodes ask `ps`, `vm_stat` and sysctl.
 

@@ -33,6 +33,11 @@ labels: {zone: a}
 	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
 		t.Fatalf("%+v", c)
 	}
+	for _, good := range []string{"off", "/nothing", "/srv.slice/nothing"} {
+		if _, err := Load(write(t, "c.yaml", "advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: "+good)); err != nil {
+			t.Errorf("cgroup %s: %v", good, err)
+		}
+	}
 
 	for _, bad := range []struct{ yaml, want string }{
 		{`{"advertise":"a:1","servers":["a:1"]}`, "token"},
@@ -41,6 +46,9 @@ labels: {zone: a}
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ntypo: 1", "unknown field"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\nruntimes: [docker]", "docker"},
 		{"name: Bad_Name\nadvertise: a:1\nservers: [a:1]\ntoken: x", "name"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: nothing", "cgroup"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /a/../b", "cgroup"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /", "cgroup"},
 	} {
 		if _, err := Load(write(t, "b.yaml", bad.yaml)); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: %v, want %q", bad.yaml, err, bad.want)

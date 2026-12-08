@@ -25,6 +25,7 @@ ingress: {listen: ":8080"}
 | `labels` | what placement selects on |
 | `volumes` | host volumes: name to path |
 | `cpu`, `memory` | millicores and MiB to offer; the whole machine when 0 |
+| `cgroup` | where instances' cgroups go on Linux, under `/sys/fs/cgroup`: `/nothing` (a cgroup for the node in it, one per instance in that), `off` for none and no limits ([objects.md](objects.md#resources)) |
 | `runtimes` | limit to some of `exec`, `containerd`, `container`; every one found when empty |
 | `containerd` | `ctr` (found on `PATH`), `namespace` (`k8s.io`, where zgap imports images) |
 | `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
