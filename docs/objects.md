@@ -72,12 +72,26 @@ fixed port or `spread: node` with the old instances on every node that
 fits) replaces them in place instead, one at a time, whatever
 `unavailable` says.
 
-Placement never moves a running instance, with one exception: when every
-replica of a service with `prefer` is ready and one runs off the
-preferred nodes, and a preferred node has been ready for 5 minutes, an
-extra instance starts there and the one elsewhere stops once it's ready.
-That's at most once an hour unless a preferred node came back since, so
-a service that likes a spot machine returns to it after a preemption.
+Placement never moves a running instance. Two things do, both the same
+way: an extra instance starts on the new node and the old one stops once
+it's ready.
+
+When every replica of a service with `prefer` is ready and one runs off
+the preferred nodes, and a preferred node has been ready for 5 minutes,
+one moves there. That's at most once an hour unless a preferred node
+came back since, so a service that likes a spot machine returns to it
+after a preemption.
+
+The cluster also rebalances itself, so services spread out again after
+a lost node comes back or a new one joins. One of a service's
+instances moves to a node with two fewer of that service's instances, or
+one fewer and two fewer instances of services in all, that's been ready
+for 5 minutes and is as preferred. That happens one move at a time across
+the cluster, only while nothing else is changing. Services with
+`volumes`, whose data stays where it is, or with `surge: 0`, which
+can't run an extra one, never move this way. Like placement, it counts
+instances, not cpu or memory, and it leaves `every` and `stable`
+services alone.
 
 ## Resources
 

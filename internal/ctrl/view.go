@@ -45,6 +45,10 @@ type View struct {
 	byOwner map[string][]*spec.Instance
 	names   []string // of Instances, sorted; nil like byOwner
 	cache   *Cache
+	// wrote counts the instances written this pass, and bal is what
+	// rebalance reads, made the first time it asks.
+	wrote int
+	bal   *balance
 }
 
 // Load decodes the store's objects into a view. Objects that don't decode
@@ -193,7 +197,7 @@ func hex5(n int) string {
 func Run(v *View) []store.Op {
 	v.defaults()
 	v.w = writer{at: map[string]int{}}
-	v.byOwner = nil
+	v.byOwner, v.wrote, v.bal = nil, 0, nil
 	if !v.namesHold() {
 		v.names = nil
 	}
@@ -238,6 +242,9 @@ func save[S, T any](v *View, t *spec.Typed[S, T]) {
 	if o.Status == nil {
 		o.Status = json.RawMessage("{}")
 	}
+	if o.Kind == spec.KindInstance {
+		v.wrote++
+	}
 	v.w.add(o.Ref(), store.Put(o).IfVersion(t.Version))
 }
 
@@ -245,6 +252,7 @@ func remove[S, T any](v *View, t *spec.Typed[S, T], m map[string]*spec.Typed[S, 
 	delete(m, t.Name)
 	if t.Kind == spec.KindInstance {
 		v.byOwner, v.names = nil, nil
+		v.wrote++
 	}
 	v.w.add(t.Ref(), store.Delete(t.Kind, t.Name).IfVersion(t.Version))
 }

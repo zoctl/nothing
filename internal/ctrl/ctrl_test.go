@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -358,13 +359,7 @@ spec:
 	}
 	// The spot machine comes; nothing moves until it's settled.
 	s.node("spot", map[string]string{"spot": "true"})
-	spot := func(since time.Time) {
-		n, _ := spec.Decode[spec.NodeSpec, spec.NodeStatus](s.st.Get(spec.KindNode, "spot"))
-		n.Status.Since = since
-		b, _ := json.Marshal(n.Status)
-		s.write(store.Status(spec.KindNode, "spot", b))
-	}
-	spot(s.now)
+	s.since("spot")
 	s.tick(time.Minute)
 	if got := nodesOf(s.instances("Service/web")); got != "base" {
 		t.Fatalf("moved before the node settled: %s", got)
@@ -387,12 +382,93 @@ spec:
 	}
 	delete(s.stuck, "spot")
 	s.node("spot", map[string]string{"spot": "true"})
-	spot(s.now)
+	s.since("spot")
 	s.tick(6 * time.Minute)
 	s.tick(time.Second)
 	s.tick(time.Second)
 	if got := nodesOf(s.instances("Service/web")); got != "spot" {
 		t.Fatalf("after it came back: %s", got)
+	}
+}
+
+// since makes a node ready from now on, as a newly joined one is.
+func (s *sim) since(node string) {
+	s.t.Helper()
+	n, _ := spec.Decode[spec.NodeSpec, spec.NodeStatus](s.st.Get(spec.KindNode, node))
+	n.Status.Since = s.now
+	b, _ := json.Marshal(n.Status)
+	s.write(store.Status(spec.KindNode, node, b))
+}
+
+// Everything runs on a until b and c join; once they've settled the
+// services spread over the three, one move at a time, and then stay.
+func TestRebalance(t *testing.T) {
+	s := newSim(t, "a")
+	s.apply("kind: Service\nname: web\nspec:\n  replicas: 3\n  run: {exec: web}\n  ports: [http]\n")
+	s.apply("kind: Service\nname: pinned\nspec:\n  run: {exec: pinned}\n  rollout: {surge: 0, unavailable: 1}\n")
+	for _, name := range []string{"w", "x", "y", "z"} {
+		s.apply(fmt.Sprintf("kind: Service\nname: %s\nspec:\n  run: {exec: %s}\n", name, name))
+	}
+	s.tick(time.Second)
+	s.tick(time.Second)
+	load := func() map[string]int {
+		m := map[string]int{}
+		objs, _ := s.st.List(spec.KindService, nil)
+		for _, o := range objs {
+			for _, in := range s.instances(spec.KindService + "/" + o.Name) {
+				m[in.Spec.Node]++
+			}
+		}
+		return m
+	}
+	if m := load(); m["a"] != 8 {
+		t.Fatalf("before b and c: %v", m)
+	}
+	s.node("b", nil)
+	s.since("b")
+	s.node("c", nil)
+	s.since("c")
+	s.tick(time.Minute)
+	if m := load(); m["a"] != 8 {
+		t.Fatalf("moved before b and c settled: %v", m)
+	}
+	s.tick(4 * time.Minute)
+	for i := range 60 {
+		s.tick(5 * time.Second)
+		if n := len(s.instances("Service/web")); n > 4 {
+			t.Fatalf("tick %d: web has %d live", i, n)
+		}
+		moving := 0
+		objs, _ := s.st.List(spec.KindService, nil)
+		for _, o := range objs {
+			sv, _ := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](o)
+			if sv.Status.Moving != "" {
+				moving++
+			}
+		}
+		if moving > 1 {
+			t.Fatalf("tick %d: %d moves at once", i, moving)
+		}
+	}
+	web := strings.Split(nodesOf(s.instances("Service/web")), ",")
+	sort.Strings(web)
+	if got := strings.Join(web, ","); got != "a,b,c" {
+		t.Fatalf("web on %s", got)
+	}
+	if got := nodesOf(s.instances("Service/pinned")); got != "a" {
+		t.Fatalf("pinned, with surge 0, moved to %s", got)
+	}
+	m := load()
+	lo, hi := min(m["a"], m["b"], m["c"]), max(m["a"], m["b"], m["c"])
+	if hi-lo > 1 || m["a"]+m["b"]+m["c"] != 8 {
+		t.Fatalf("load %v", m)
+	}
+	// At rest: another pass writes nothing.
+	v, _ := Load(s.st)
+	v.Now, v.Seen = s.now, s.seen
+	v.NewID = func() string { s.ids++; return fmt.Sprintf("%05d", s.ids) }
+	if ops := Run(v); len(ops) > 0 {
+		t.Fatalf("still writing %d ops, the first to %s", len(ops), opName(ops[0]))
 	}
 }
 

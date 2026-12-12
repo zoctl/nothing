@@ -3,8 +3,10 @@ package ctrl
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
@@ -109,12 +111,16 @@ func (v *View) replicas(s *spec.Service) string {
 		}
 	}
 	if len(old) == 0 && msg == "" {
-		if in := v.moveToPreferred(s, cur, n, minReady); in != nil {
+		in := v.moveToPreferred(s, cur, n, minReady)
+		if in == nil && len(cur) == n {
+			in = v.rebalance(s, cur, minReady)
+		}
+		if in != nil {
 			cur = append(cur, in)
 		}
 	}
 	// Scaled down, with nothing to roll: stop the extras, though not while
-	// one moving to a preferred node is still getting ready.
+	// one moving to another node is still getting ready.
 	if len(old) == 0 && len(cur) > n {
 		if mv := v.Instances[s.Status.Moving]; mv != nil && live(mv) && !v.ready(mv, minReady) {
 			return msg
@@ -207,9 +213,116 @@ func (v *View) moveToPreferred(s *spec.Service, cur []*spec.Instance, n int, min
 	return in
 }
 
-// sortForStop orders instances by how little stopping them costs: not
-// ready, then off the preferred nodes, then on the busiest node, then
-// newest.
+// rebalance starts one extra instance of s where it evens the nodes out,
+// as moveToPreferred does for a preferred node: the extra one takes over
+// by surge, and the stop order picks the one it relieves. It goes to a
+// node with two fewer of the service's instances than the one it
+// relieves, or one fewer and two fewer services' instances in all, that's
+// been ready for moveSettle and is as preferred. Each such move leaves the
+// spread strictly more even, so they come to an end. It moves only while
+// the cluster is quiet (no instance written yet this pass, no other move
+// under way), so what it counts is true and moves come one at a time, and
+// never a service with volumes, whose data stays on its node, or with
+// surge 0, which can't run one extra.
+func (v *View) rebalance(s *spec.Service, cur []*spec.Instance, minReady time.Duration) *spec.Instance {
+	t := &s.Spec.Template
+	if surge, _, _ := s.Spec.RolloutPolicy(); surge < 1 || len(t.Volumes) > 0 || len(cur) == 0 || v.wrote > 0 {
+		return nil
+	}
+	for _, in := range cur {
+		if !v.ready(in, minReady) {
+			return nil
+		}
+	}
+	b := v.balance()
+	if b.moving {
+		return nil
+	}
+	sib := make(map[string]int, len(cur))
+	for _, in := range cur {
+		sib[in.Spec.Node]++
+	}
+	prefer := s.Spec.Placement.Prefer
+	preferred := func(node string) bool {
+		nd := v.Nodes[node]
+		return len(prefer) > 0 && nd != nil && prefer.Matches(NodeLabels(nd))
+	}
+	// From where a stop would take one.
+	first := slices.Clone(cur)
+	sortForStop(v, first, minReady, prefer)
+	from := first[0].Spec.Node
+	to, toSib, toLoad := "", 0, 0
+	for _, name := range sorted(v.Nodes) {
+		n, sn, ln := v.Nodes[name], sib[name], b.load[name]
+		if name == from || preferred(name) != preferred(from) || v.Now.Sub(n.Status.Since) < moveSettle ||
+			sn > 0 && s.Spec.Placement.Spread == "node" {
+			continue
+		}
+		if d := sib[from] - sn; d < 1 || d == 1 && b.load[from]-ln < 2 {
+			continue
+		}
+		if to != "" && (sn > toSib || sn == toSib && ln >= toLoad) {
+			continue
+		}
+		if fitsBeside(n, t, func() *held {
+			if h := b.on[name]; h != nil {
+				return h
+			}
+			return &held{}
+		}) != "" {
+			continue
+		}
+		to, toSib, toLoad = name, sn, ln
+	}
+	if to == "" {
+		return nil
+	}
+	in := v.newInstance(spec.KindService, s.Name, s.Generation, s.Labels, t, to, v.ports(to, t), "")
+	save(v, in)
+	s.Status.Moving = in.Name
+	return in
+}
+
+// balance is what rebalance reads, once a pass: whether a move is under
+// way, what each node's instances hold, and how many instances of
+// services each runs. Jobs' instances come and go, so they don't count.
+type balance struct {
+	moving bool
+	on     map[string]*held
+	load   map[string]int
+}
+
+func (v *View) balance() *balance {
+	if v.bal != nil {
+		return v.bal
+	}
+	b := &balance{}
+	v.bal = b
+	for _, s := range v.Services {
+		if mv := v.Instances[s.Status.Moving]; mv != nil && live(mv) {
+			b.moving = true
+			return b
+		}
+	}
+	b.on, b.load = map[string]*held{}, map[string]int{}
+	for _, in := range v.Instances {
+		h := b.on[in.Spec.Node]
+		if h == nil {
+			h = &held{}
+			b.on[in.Spec.Node] = h
+		}
+		h.add(in, "")
+		if live(in) && strings.HasPrefix(in.Owner, spec.KindService+"/") {
+			b.load[in.Spec.Node]++
+		}
+	}
+	return b
+}
+
+// sortForStop orders instances of one owner by how little stopping them
+// costs: not ready, then off the preferred nodes, then where most of the
+// owner's run, then on the node running the most instances of services,
+// then newest.
 func sortForStop(v *View, ins []*spec.Instance, minReady time.Duration, prefer spec.Selector) {
 	if len(ins) < 2 {
 		return
@@ -221,9 +334,15 @@ func sortForStop(v *View, ins []*spec.Instance, minReady time.Duration, prefer s
 		nd := v.Nodes[in.Spec.Node]
 		return nd == nil || !prefer.Matches(NodeLabels(nd))
 	}
-	load := map[string]int{}
+	sib, load := map[string]int{}, map[string]int{}
 	for _, in := range v.Instances {
-		if live(in) {
+		if !live(in) {
+			continue
+		}
+		if in.Owner == ins[0].Owner {
+			sib[in.Spec.Node]++
+		}
+		if strings.HasPrefix(in.Owner, spec.KindService+"/") {
 			load[in.Spec.Node]++
 		}
 	}
@@ -234,6 +353,9 @@ func sortForStop(v *View, ins []*spec.Instance, minReady time.Duration, prefer s
 		}
 		if oi, oj := off(ins[i]), off(ins[j]); oi != oj {
 			return oi
+		}
+		if si, sj := sib[ins[i].Spec.Node], sib[ins[j].Spec.Node]; si != sj {
+			return si > sj
 		}
 		if li, lj := load[ins[i].Spec.Node], load[ins[j].Spec.Node]; li != lj {
 			return li > lj

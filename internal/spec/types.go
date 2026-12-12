@@ -233,9 +233,9 @@ type ServiceStatus struct {
 	Ready      int    `json:"ready"`
 	Updated    int    `json:"updated"` // running the current generation
 	Message    string `json:"message,omitempty"`
-	// Moving is an extra instance started on a preferred node, to take
-	// over from one elsewhere once it's ready; Moved is when the last
-	// such move began.
+	// Moving is an extra instance started on a preferred node, or on one
+	// that evens the nodes out, to take over from one elsewhere once it's
+	// ready; Moved is when the last move to a preferred node began.
 	Moving string    `json:"moving,omitempty"`
 	Moved  time.Time `json:"moved,omitzero"`
 }
