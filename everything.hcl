@@ -7,5 +7,5 @@ required_version = "~> 0.5"
 # The Go that everything builds and tests with, from go.dev; its sums
 # are in everything.hcl.lock.
 toolchain "go" {
-  version = "1.26.12"
+  version = "1.27.5"
 }
