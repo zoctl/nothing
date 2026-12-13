@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help build install test vet cross dist package release check cover clean
+.PHONY: help build install test vet cross dist pins package release check cover clean
 
 BINDIR ?= $(HOME)/.local/bin
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -27,7 +27,8 @@ help:
 		'  test     run tests with the race detector' \
 		'  vet      run go vet' \
 		'  cross    compile every package for each of PLATFORMS, without cgo' \
-		'  check    run gofmt, the cgo check, vet, test, cross and check the examples' \
+		'  pins     go.mod and everything.hcl name the same Go' \
+		'  check    run pins, gofmt, the cgo check, vet, test, cross and check the examples' \
 		'' \
 		'Other' \
 		'  cover    write coverage to cover.out and print a summary' \
@@ -76,7 +77,16 @@ release: dist
 	$(MAKE) --no-print-directory package ARCH=amd64
 	cd dist && $(SHA256) nothing-* > checksums.txt
 
-check:
+# go.mod's toolchain line sets the Go that CI and a release build with;
+# everything.hcl pins the one everything's actions fetch. A Go bump moves
+# both.
+pins:
+	@want=$$(sed -n 's/^toolchain go//p' go.mod); \
+	for f in everything.hcl everything.hcl.lock; do \
+		grep -q "version *= *\"$$want\"" $$f || { echo "$$f doesn't pin Go $$want, go.mod's toolchain: set it there, then everything lock -upgrade"; exit 1; }; \
+	done
+
+check: pins
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo 'gofmt needed'; exit 1; }
 	@cgo="$$(CGO_ENABLED=1 go list -deps -f '{{if and .CgoFiles (not .Standard)}}{{.ImportPath}}{{end}}' ./...)"; test -z "$$cgo" || { echo "cgo in: $$cgo"; exit 1; }
 	go vet ./...

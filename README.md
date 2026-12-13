@@ -101,7 +101,7 @@ on a volume, a nightly backup and one exporter per node.
 ```sh
 make build        # bin/nothing
 make install      # into ~/.local/bin (BINDIR=... to change it)
-make check        # gofmt, no cgo, vet, tests with -race, cross builds, examples
+make check        # the Go pins, gofmt, no cgo, vet, tests with -race, cross builds, examples
 ```
 
 ## Security

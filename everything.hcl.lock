@@ -1,5 +1,6 @@
 # What everything picked for the toolchains in everything.hcl that don't
-# give their own sha256. everything writes it; keep it in version control.
+# give their own sha256, and for its git repos, the commit and the
+# sha256 of its files. everything writes it; keep it in version control.
 
 toolchain "go" {
   version = "1.27.5"

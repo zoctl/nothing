@@ -3,9 +3,19 @@
 ```sh
 make build        # bin/nothing
 make install      # into ~/.local/bin (BINDIR=... to change it)
-make check        # gofmt, no cgo, vet, tests with -race, cross builds, examples
+make check        # the Go pins, gofmt, no cgo, vet, tests with -race, cross builds, examples
 make package      # dist/nothing-<version>-linux-arm64.zgap (ARCH=amd64 for x86)
 make release      # what a release carries, in dist/
+```
+
+go.mod's `toolchain` line is the Go that CI and a release build with,
+and `everything.hcl` pins the one everything's actions fetch. A new Go
+release moves both, and `make check` fails while they differ:
+
+```sh
+go get toolchain@go1.27.6
+# version = "1.27.6" in everything.hcl, then:
+everything lock -upgrade
 ```
 
 Releases: `make check`, then push a `v*` tag. The release workflow runs
