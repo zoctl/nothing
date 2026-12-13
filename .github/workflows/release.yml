@@ -36,7 +36,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       # zgap makes the agent's packages; pinned to a release.
-      - run: go install github.com/zoctl/zgap@v0.1.0
+      - run: go install github.com/zoctl/zgap@v0.1.1
       # The binaries, the linux arm64 and amd64 packages, checksums.txt.
       - run: make release VERSION="$GITHUB_REF_NAME" ZGAP="$(go env GOPATH)/bin/zgap"
       - name: publish
