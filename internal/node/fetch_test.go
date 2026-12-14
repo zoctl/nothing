@@ -2,8 +2,12 @@ package node
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -83,5 +87,77 @@ func TestFetchRefusesTooMuch(t *testing.T) {
 	maxFetch = 10
 	if err := fetch(context.Background(), hc, dir, spec.Fetch{URL: "http://example.com/app"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A fetch lands as a file, or unpacked from tar.gz and zip, with its
+// SHA-256 checked, and nothing is left beside it.
+func TestFetchFilesAndArchives(t *testing.T) {
+	var tgz bytes.Buffer
+	zw := gzip.NewWriter(&tgz)
+	zw.Write(tarOf(t, tar.Header{Name: "bin/", Typeflag: tar.TypeDir}, tar.Header{Name: "bin/app", Typeflag: tar.TypeReg}))
+	zw.Close()
+	var zipped bytes.Buffer
+	w := zip.NewWriter(&zipped)
+	fw, _ := w.Create("lib/app.txt")
+	fw.Write([]byte("zip"))
+	w.Close()
+	bodies := map[string][]byte{"/app": []byte("plain"), "/app.tar.gz": tgz.Bytes(), "/app.zip": zipped.Bytes()}
+	gets := 0
+	hc := &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gets++
+		w.Write(bodies[r.URL.Path])
+	})}}
+	sum := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	dir := t.TempDir()
+	ctx := context.Background()
+	plain := spec.Fetch{URL: "http://example.com/app", SHA256: sum(bodies["/app"])}
+	for _, f := range []spec.Fetch{plain,
+		{URL: "http://example.com/app.tar.gz", To: "a", Unpack: true, SHA256: sum(tgz.Bytes())},
+		{URL: "http://example.com/app.zip", To: "b", Unpack: true}} {
+		if err := fetch(ctx, hc, dir, f); err != nil {
+			t.Fatalf("%s: %v", f.URL, err)
+		}
+	}
+	for name, want := range map[string]string{"app": "plain", "a/bin/app": "x", "b/lib/app.txt": "zip"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v", name, b, err)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "app")); err != nil || fi.Mode().Perm()&0o100 == 0 {
+		t.Errorf("app can't be run: %v, %v", fi, err)
+	}
+	filepath.Walk(dir, func(p string, _ os.FileInfo, _ error) error {
+		if strings.HasSuffix(p, ".tmp") {
+			t.Errorf("%s left behind", p)
+		}
+		return nil
+	})
+	// The same file again isn't fetched again.
+	before := gets
+	if err := fetch(ctx, hc, dir, plain); err != nil || gets != before {
+		t.Errorf("fetched again: %v, %d requests", err, gets-before)
+	}
+	// Another file under its name is refused and not installed.
+	bad := spec.Fetch{URL: "http://example.com/app", As: "other", SHA256: sum([]byte("something else"))}
+	if err := fetch(ctx, hc, dir, bad); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("a wrong sha256: %v", err)
+	}
+	if es, _ := filepath.Glob(filepath.Join(dir, "*other*")); len(es) > 0 {
+		t.Errorf("a wrong download stayed: %v", es)
+	}
+	// A link the run left where the fetch goes isn't followed.
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fetch(ctx, hc, dir, spec.Fetch{URL: "http://example.com/app", To: "out"}); err != nil {
+		t.Fatal(err)
+	}
+	if es, _ := os.ReadDir(elsewhere); len(es) > 0 {
+		t.Errorf("fetched through a link: %s", es[0].Name())
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "out", "app")); string(b) != "plain" {
+		t.Errorf("out/app: %q", b)
 	}
 }

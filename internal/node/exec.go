@@ -67,6 +67,9 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := noLinks(l.Dir, link); err != nil {
+			return nil, err
+		}
 		os.MkdirAll(filepath.Dir(link), 0o755)
 		os.Remove(link)
 		if err := os.Symlink(m.Host, link); err != nil {
@@ -156,7 +159,7 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 	if leaf != nil && !inside {
 		cg.add(l.ID, cmd.Process.Pid)
 	}
-	os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
+	writeFresh(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 	return h, nil
 }
 

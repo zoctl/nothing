@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -26,11 +25,19 @@ var maxFetch int64 = 2 << 30
 
 // fetch downloads f into dir (f.To under it), checks its SHA-256, and
 // unpacks tar, tar.gz and zip files when f.Unpack. A file already there
-// with the right SHA-256 isn't fetched again.
+// with the right SHA-256 isn't fetched again. The download goes to a file
+// beside where it ends up, never into memory: it may be as large as
+// maxFetch.
 func fetch(ctx context.Context, hc *http.Client, dir string, f spec.Fetch) error {
 	dest, err := inside(dir, f.To)
 	if err != nil {
 		return err
+	}
+	if dest != dir {
+		// The run may have left a link where to was.
+		if err := noLinks(dir, dest); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
@@ -52,7 +59,7 @@ func fetch(ctx context.Context, hc *http.Client, dir string, f spec.Fetch) error
 			return nil
 		}
 	}
-	var data []byte
+	var src io.Reader
 	switch u.Scheme {
 	case "http", "https":
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
@@ -67,46 +74,73 @@ func fetch(ctx context.Context, hc *http.Client, dir string, f spec.Fetch) error
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("fetch %s: %s", f.URL, resp.Status)
 		}
-		if data, err = io.ReadAll(io.LimitReader(resp.Body, maxFetch+1)); err != nil {
-			return err
-		}
-		if int64(len(data)) > maxFetch {
-			return fmt.Errorf("fetch %s: more than %d bytes", f.URL, maxFetch)
-		}
+		src = io.LimitReader(resp.Body, maxFetch+1)
 	case "file":
-		if data, err = os.ReadFile(u.Path); err != nil {
+		local, err := os.Open(u.Path)
+		if err != nil {
 			return err
 		}
+		defer local.Close()
+		src = local
 	default:
 		return fmt.Errorf("fetch %s: only http, https and file", f.URL)
 	}
+	tmp := filepath.Join(dest, "."+name+".tmp")
+	out, err := createFresh(tmp, 0o755)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // gone already once it has its name
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, sum), src)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("fetch %s: %w", f.URL, err)
+	}
+	if u.Scheme != "file" && n > maxFetch {
+		return fmt.Errorf("fetch %s: more than %d bytes", f.URL, maxFetch)
+	}
 	if f.SHA256 != "" {
-		sum := sha256.Sum256(data)
-		if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, f.SHA256) {
+		if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, f.SHA256) {
 			return fmt.Errorf("fetch %s: sha256 %s, want %s", f.URL, got, f.SHA256)
 		}
 	}
-	err = nil
 	switch {
 	case f.Unpack && (strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz")):
-		var zr *gzip.Reader
-		if zr, err = gzip.NewReader(bytes.NewReader(data)); err == nil {
-			err = untar(zr, dest)
-		}
+		err = unpack(tmp, func(r io.Reader) error {
+			zr, err := gzip.NewReader(r)
+			if err != nil {
+				return err
+			}
+			return untar(zr, dest)
+		})
 	case f.Unpack && strings.HasSuffix(name, ".tar"):
-		err = untar(bytes.NewReader(data), dest)
+		err = unpack(tmp, func(r io.Reader) error { return untar(r, dest) })
 	case f.Unpack && strings.HasSuffix(name, ".zip"):
-		err = unzip(data, dest)
-	default:
-		tmp := filepath.Join(dest, "."+name+".tmp")
-		if err = os.WriteFile(tmp, data, 0o755); err == nil {
-			err = os.Rename(tmp, filepath.Join(dest, name))
+		var zr *zip.ReadCloser
+		if zr, err = zip.OpenReader(tmp); err == nil {
+			err = unzip(&zr.Reader, dest)
+			zr.Close()
 		}
+	default:
+		err = os.Rename(tmp, filepath.Join(dest, name))
 	}
 	if err == nil && f.SHA256 != "" {
-		os.WriteFile(marker, []byte(f.SHA256), 0o644)
+		writeFresh(marker, []byte(f.SHA256), 0o644)
 	}
 	return err
+}
+
+// unpack gives the archive at path to f.
+func unpack(path string, f func(io.Reader) error) error {
+	a, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	return f(bufio.NewReader(a))
 }
 
 // inside joins rel to root and refuses anything that leaves root.
@@ -190,11 +224,7 @@ func untar(r io.Reader, dir string) error {
 	}
 }
 
-func unzip(data []byte, dir string) error {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return err
-	}
+func unzip(zr *zip.Reader, dir string) error {
 	for _, f := range zr.File {
 		p, err := inside(dir, f.Name)
 		if err != nil {

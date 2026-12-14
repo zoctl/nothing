@@ -80,9 +80,17 @@ type handle struct {
 	kill   func()
 }
 
+// outputWait is how long a run's output is read for after it has exited,
+// when something it started still holds the pipe.
+var outputWait = 5 * time.Second
+
 // startCmd starts cmd and waits for it in the background; after runs once
 // it has exited.
 func startCmd(cmd *exec.Cmd, signal func(*exec.Cmd, syscall.Signal) error, kill func(*exec.Cmd), after func()) (*handle, error) {
+	// A run has ended when its process has. Without this, Wait reads the
+	// output until every process holding it is gone: a job that left one
+	// in the background would never end, and after never get to kill it.
+	cmd.WaitDelay = outputWait
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -95,6 +103,8 @@ func startCmd(cmd *exec.Cmd, signal func(*exec.Cmd, syscall.Signal) error, kill 
 		switch {
 		case errors.As(err, &ee):
 			h.code = ee.ExitCode()
+		case errors.Is(err, exec.ErrWaitDelay):
+			h.code = cmd.ProcessState.ExitCode() // it exited; its output was cut
 		case err != nil:
 			h.code = -1
 		}
@@ -173,7 +183,7 @@ func envFile(path string, env map[string]string) (multiline []string, err error)
 		b.WriteString(kv)
 		b.WriteByte('\n')
 	}
-	return multiline, os.WriteFile(path, b.Bytes(), 0o600)
+	return multiline, writeFresh(path, b.Bytes(), 0o600)
 }
 
 func run(ctx context.Context, name string, args ...string) (string, error) {

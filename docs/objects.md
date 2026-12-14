@@ -61,6 +61,10 @@ log, since it holds up its service's update and its node's drain by that
 long every time. An image's first process only gets the signals it
 handles, so one that handles none wants `stop: {signal: SIGKILL}`.
 
+A run has ended when its process exits, with that exit code. Whatever it
+left in the background is killed with it, and output those still held is
+read for 5 seconds more.
+
 A Job takes `retries` (2), `backoff` (10s, doubling), `deadline` for each
 try, `every` (once on each node that fits) and `priority`: pending jobs
 are placed the highest priority first, so when room is short the

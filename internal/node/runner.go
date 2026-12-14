@@ -206,11 +206,14 @@ func (r *runner) run(ctx context.Context) {
 		r.finish(spec.PhaseFailed, -1, err.Error())
 		return
 	}
-	os.WriteFile(filepath.Join(r.dir, ".uid"), []byte(strconv.FormatUint(r.uid, 10)), 0o600)
-	os.MkdirAll(filepath.Join(r.dir, ".logs"), 0o700)
+	writeFresh(filepath.Join(r.dir, ".uid"), []byte(strconv.FormatUint(r.uid, 10)), 0o600)
+	if err := ownDir(filepath.Join(r.dir, ".logs"), 0o700); err != nil {
+		r.finish(spec.PhaseFailed, -1, err.Error())
+		return
+	}
 	if in.Spec.Restart == spec.RestartNever {
 		// A job's outputs, key=value lines: empty for each try.
-		os.WriteFile(filepath.Join(r.dir, outputFile), nil, 0o644)
+		writeFresh(filepath.Join(r.dir, outputFile), nil, 0o644)
 	}
 	if t.Workspace != "" {
 		if err := os.MkdirAll(r.workspace(t.Workspace), 0o711); err != nil {
@@ -386,9 +389,12 @@ const maxOutputs = 32 << 10
 // are skipped, and a later key wins. Over maxOutputs is an error: half of
 // them is worse than none.
 func readOutputs(p string) (spec.StringMap, error) {
-	f, err := os.Open(p)
-	if err != nil {
+	if _, err := os.Lstat(p); err != nil {
 		return nil, nil
+	}
+	f, err := openFile(p)
+	if err != nil {
+		return nil, fmt.Errorf("outputs: $NOTHING_OUTPUT: %w", err)
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxOutputs+1))
@@ -496,9 +502,12 @@ func (r *runner) render(in *spec.Instance) ([]spec.File, error) {
 			m, _ := strconv.ParseUint(f.Mode, 8, 32)
 			mode = os.FileMode(m)
 		}
+		if err := noLinks(r.dir, p); err != nil {
+			return nil, fmt.Errorf("file %w", err)
+		}
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		tmp := p + ".tmp"
-		if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+		if err := writeFresh(tmp, []byte(content), mode); err != nil {
 			return nil, err
 		}
 		os.Chmod(tmp, mode)
