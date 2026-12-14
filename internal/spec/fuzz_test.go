@@ -49,7 +49,7 @@ func FuzzParseYAML(f *testing.F) {
 }
 
 func FuzzCron(f *testing.F) {
-	for _, s := range []string{"* * * * *", "*/5 0 1 1 *", "0 0 29 2 1", "5-10/2 */3 * jan-mar mon", "@daily"} {
+	for _, s := range []string{"* * * * *", "*/5 0 1 1 *", "0 0 29 2 1", "5-10/2 */3 * jan-mar mon", "@daily", "1/9223372036854775807 * * * *"} {
 		f.Add(s, int64(1700000000))
 	}
 	f.Fuzz(func(t *testing.T, s string, at int64) {

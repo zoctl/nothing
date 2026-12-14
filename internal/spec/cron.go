@@ -73,7 +73,9 @@ func cronField(s string, lo, hi int) (uint64, error) {
 			if err != nil || n < 1 {
 				return 0, fmt.Errorf("bad step %q", st)
 			}
-			step, part = n, r
+			// A step past the end of the field picks its first value, as one
+			// just past it does: the count below can't run over an int.
+			step, part = min(n, hi+1), r
 		}
 		from, to := lo, hi
 		switch {

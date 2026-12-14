@@ -32,6 +32,16 @@ func TestCronNext(t *testing.T) {
 			t.Errorf("%s after %s: %s, want %s", c.spec, c.from, got.Format("2006-01-02 15:04"), c.want)
 		}
 	}
+	// A step as large as an int holds is a step past the end, not a panic.
+	for _, big := range []string{"0 0 */9223372036854775807 * *", "1/9223372036854775807 * * * *", "0 0 1-31/9223372036854775806 * *"} {
+		cr, err := ParseCron(big)
+		if err != nil {
+			t.Fatalf("%s: %v", big, err)
+		}
+		if got := cr.Next(at("2026-03-10 00:00")); got.IsZero() {
+			t.Errorf("%s never comes", big)
+		}
+	}
 	for _, bad := range []string{"* * * *", "60 * * * *", "*/0 * * * *", "a * * * *", "5-1 * * * *"} {
 		if _, err := ParseCron(bad); err == nil {
 			t.Errorf("%q parsed", bad)
