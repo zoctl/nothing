@@ -79,6 +79,8 @@ func TestCgroupLimits(t *testing.T) {
 		{"reserved", &spec.Resources{CPU: 250, Memory: 64}, "25", "max 100000", "67108864", "0", "64 MiB"},
 		{"limited", &spec.Resources{CPU: 500, Memory: 64, Limit: &spec.Limit{CPU: 1500, Memory: 256}}, "50", "150000 100000", "268435456", "0", "256 MiB"},
 		{"tiny", &spec.Resources{CPU: 1, Limit: &spec.Limit{CPU: 10}}, "1", "1000 100000", "max", "max", "out of memory"},
+		// Past what 32 bits hold, as an int is on linux/arm.
+		{"large", &spec.Resources{CPU: 1000, Memory: 1024, Limit: &spec.Limit{CPU: 32000, Memory: 4096}}, "100", "3200000 100000", "4294967296", "0", "4096 MiB"},
 	} {
 		g, err := c.instance(x.name, limitsOf(x.r))
 		if err != nil {

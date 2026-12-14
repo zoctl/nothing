@@ -150,7 +150,9 @@ func (c *cgroups) instance(name string, l cgLimits) (*cgroup, error) {
 			weight = strconv.Itoa(l.Weight)
 		}
 		if l.CPU > 0 {
-			quota = strconv.Itoa(max(l.CPU*cpuPeriod/1000, 1000))
+			// In 64 bits: an int is 32 on linux/arm, and 22 cores or 2 GiB
+			// don't fit it once multiplied.
+			quota = strconv.FormatInt(max(int64(l.CPU)*cpuPeriod/1000, 1000), 10)
 		}
 		if err := cgwrite(g.dir, "cpu.weight", weight); err != nil {
 			return nil, err
@@ -162,7 +164,7 @@ func (c *cgroups) instance(name string, l cgLimits) (*cgroup, error) {
 	if c.memory {
 		limit, swap := "max", "max"
 		if l.Memory > 0 {
-			limit, swap = strconv.Itoa(l.Memory<<20), "0"
+			limit, swap = strconv.FormatInt(int64(l.Memory)<<20, 10), "0"
 		}
 		if err := cgwrite(g.dir, "memory.max", limit); err != nil {
 			return nil, err
