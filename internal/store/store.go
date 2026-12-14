@@ -113,6 +113,10 @@ const keepHistory = 10
 type Store struct {
 	mu      sync.RWMutex
 	objects map[string]map[string]*spec.Object
+	// sorted is each kind's objects by name, kept in step with objects:
+	// a list is a copy of it, where sorting the map's took most of the
+	// time of one.
+	sorted  map[string][]*spec.Object
 	index   uint64
 	kindIdx map[string]uint64
 	changed chan struct{}
@@ -120,7 +124,7 @@ type Store struct {
 }
 
 func New() *Store {
-	return &Store{objects: map[string]map[string]*spec.Object{}, kindIdx: map[string]uint64{}, changed: make(chan struct{})}
+	return &Store{objects: map[string]map[string]*spec.Object{}, sorted: map[string][]*spec.Object{}, kindIdx: map[string]uint64{}, changed: make(chan struct{})}
 }
 
 // Encode is a batch as Raft carries it.
@@ -215,6 +219,9 @@ func (s *Store) write(index uint64, now time.Time, op *Op) *spec.Object {
 	switch op.Type {
 	case OpDelete:
 		delete(s.objects[kind], name)
+		if i, ok := s.find(kind, name); ok {
+			s.sorted[kind] = slices.Delete(s.sorted[kind], i, i+1)
+		}
 		return nil
 	case OpStatus:
 		o := cur.Clone()
@@ -254,6 +261,16 @@ func (s *Store) set(o *spec.Object) {
 		s.objects[o.Kind] = m
 	}
 	m[o.Name] = o
+	if i, ok := s.find(o.Kind, o.Name); ok {
+		s.sorted[o.Kind][i] = o
+	} else {
+		s.sorted[o.Kind] = slices.Insert(s.sorted[o.Kind], i, o)
+	}
+}
+
+// find is where name is in its kind's sorted list, or would go.
+func (s *Store) find(kind, name string) (int, bool) {
+	return slices.BinarySearchFunc(s.sorted[kind], name, func(o *spec.Object, name string) int { return strings.Compare(o.Name, name) })
 }
 
 func sameJSON(a, b json.RawMessage) bool {
@@ -281,13 +298,18 @@ func (s *Store) Get(kind, name string) *spec.Object {
 func (s *Store) List(kind string, keep func(*spec.Object) bool) ([]*spec.Object, uint64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]*spec.Object, 0, len(s.objects[kind]))
-	for _, o := range s.objects[kind] {
-		if keep == nil || keep(o) {
+	all := s.sorted[kind]
+	if keep == nil {
+		out := make([]*spec.Object, len(all))
+		copy(out, all)
+		return out, s.kindIdx[kind]
+	}
+	out := make([]*spec.Object, 0, len(all))
+	for _, o := range all {
+		if keep(o) {
 			out = append(out, o)
 		}
 	}
-	slices.SortFunc(out, func(a, b *spec.Object) int { return strings.Compare(a.Name, b.Name) })
 	return out, s.kindIdx[kind]
 }
 
@@ -370,14 +392,7 @@ func (s *Store) gather() *snapshot {
 	}
 	sort.Strings(others)
 	for _, kind := range append(kinds, others...) {
-		names := make([]string, 0, len(s.objects[kind]))
-		for n := range s.objects[kind] {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, n := range names {
-			snap.Objects = append(snap.Objects, s.objects[kind][n])
-		}
+		snap.Objects = append(snap.Objects, s.sorted[kind]...)
 	}
 	for _, key := range sortedKeys(s.kv.keys) {
 		snap.KV = append(snap.KV, s.kv.keys[key])
@@ -400,14 +415,29 @@ func (s *Store) Restore(data []byte) error {
 		s.changed = make(chan struct{})
 		s.mu.Unlock()
 	}()
-	s.objects = map[string]map[string]*spec.Object{}
+	s.objects, s.sorted = map[string]map[string]*spec.Object{}, map[string][]*spec.Object{}
 	s.index = snap.Index
 	s.kindIdx = snap.KindIdx
 	if s.kindIdx == nil {
 		s.kindIdx = map[string]uint64{}
 	}
+	// Sorted once at the end, whatever order the snapshot has them in:
+	// set would move the rest of a list over for each one out of place.
 	for _, o := range snap.Objects {
-		s.set(o)
+		m := s.objects[o.Kind]
+		if m == nil {
+			m = map[string]*spec.Object{}
+			s.objects[o.Kind] = m
+		}
+		m[o.Name] = o
+	}
+	for kind, m := range s.objects {
+		list := make([]*spec.Object, 0, len(m))
+		for _, o := range m {
+			list = append(list, o)
+		}
+		slices.SortFunc(list, func(a, b *spec.Object) int { return strings.Compare(a.Name, b.Name) })
+		s.sorted[kind] = list
 	}
 	// Watches can't go back past a snapshot: what happened before it is
 	// gone.

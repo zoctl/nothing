@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +233,80 @@ func TestBadOpsAreRefused(t *testing.T) {
 		default:
 			t.Errorf("%s: %v", b, r)
 		}
+	}
+}
+
+// A list is the kind's objects by name, the ones Get returns, whatever
+// order they were put and deleted in, and after a snapshot that has them
+// in another.
+func TestListStaysSorted(t *testing.T) {
+	check := func(s *Store, want map[string]bool) {
+		t.Helper()
+		list, _ := s.List(spec.KindJob, nil)
+		if list == nil || len(list) != len(want) {
+			t.Fatalf("%d listed, want %d", len(list), len(want))
+		}
+		for i, o := range list {
+			if !want[o.Name] || o != s.Get(spec.KindJob, o.Name) {
+				t.Fatalf("listed %s, which isn't what Get has", o.Name)
+			}
+			if i > 0 && list[i-1].Name >= o.Name {
+				t.Fatalf("%s listed before %s", list[i-1].Name, o.Name)
+			}
+		}
+		some, _ := s.List(spec.KindJob, func(o *spec.Object) bool { return strings.HasSuffix(o.Name, "3") })
+		for i, o := range some {
+			if !strings.HasSuffix(o.Name, "3") || (i > 0 && some[i-1].Name >= o.Name) {
+				t.Fatalf("filtered list: %s", o.Name)
+			}
+		}
+	}
+	s, want := New(), map[string]bool{}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for idx := uint64(1); idx <= 2000; idx++ {
+		name := "j" + strconv.Itoa(rng.IntN(60))
+		switch k := rng.IntN(4); {
+		case k == 0 && want[name]:
+			apply(t, s, idx, &Batch{Ops: []Op{{Type: OpDelete, Kind: spec.KindJob, Name: name}}})
+			delete(want, name)
+		case k == 1 && want[name]:
+			apply(t, s, idx, &Batch{Ops: []Op{{Type: OpStatus, Kind: spec.KindJob, Name: name, Status: json.RawMessage(`{"phase":"running"}`)}}})
+		default:
+			apply(t, s, idx, &Batch{Ops: []Op{Put(obj(spec.KindJob, name, `{"n":`+strconv.FormatUint(idx, 10)+`}`))}})
+			want[name] = true
+		}
+		check(s, want)
+	}
+	if list, _ := s.List(spec.KindRoute, nil); list == nil || len(list) != 0 {
+		t.Fatalf("a kind with nothing in it lists %v", list)
+	}
+	// A list is the caller's: changing it changes nobody else's.
+	mine, _ := s.List(spec.KindJob, nil)
+	clear(mine)
+	check(s, want)
+
+	var snap snapshot
+	data, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &snap); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(snap.Objects)
+	if data, err = json.Marshal(snap); err != nil {
+		t.Fatal(err)
+	}
+	r := New()
+	if err := r.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	check(r, want)
+	again, err := r.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first, _ := s.Snapshot(); string(first) != string(again) {
+		t.Fatal("restored from another order, it snapshots differently")
 	}
 }
