@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -48,7 +49,7 @@ func TestUntarCantLeaveThroughLinks(t *testing.T) {
 		tar.Header{Name: "d/a/b", Typeflag: tar.TypeSymlink, Linkname: ".."},
 		tar.Header{Name: "d/a/b/evil", Typeflag: tar.TypeReg},
 	)
-	err := untar(bytes.NewReader(data), dir)
+	err := untar(bytes.NewReader(data), dir, false)
 	if _, serr := os.Stat(filepath.Join(root, "evil")); serr == nil {
 		t.Fatal("the archive wrote outside its directory")
 	}
@@ -61,7 +62,7 @@ func TestUntarCantLeaveThroughLinks(t *testing.T) {
 		tar.Header{Name: "l", Typeflag: tar.TypeSymlink, Linkname: "target"},
 		tar.Header{Name: "l", Typeflag: tar.TypeReg},
 	)
-	if err := untar(bytes.NewReader(data), dir); err != nil {
+	if err := untar(bytes.NewReader(data), dir, false); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "target")); string(b) != "keep" {
@@ -87,6 +88,70 @@ func TestFetchRefusesTooMuch(t *testing.T) {
 	maxFetch = 10
 	if err := fetch(context.Background(), hc, dir, spec.Fetch{URL: "http://example.com/app"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The marker is what stops a second fetch, so the files are synced before
+// it's written: a power cut between the two once left the marker beside a
+// binary cut short. A sync that fails leaves no marker, and a fetch with
+// no SHA-256 has none to keep true.
+func TestFetchSyncsBeforeItsMarker(t *testing.T) {
+	var tgz bytes.Buffer
+	zw := gzip.NewWriter(&tgz)
+	zw.Write(tarOf(t, tar.Header{Name: "bin/", Typeflag: tar.TypeDir}, tar.Header{Name: "bin/app", Typeflag: tar.TypeReg}))
+	zw.Close()
+	bodies := map[string][]byte{"/app": []byte("plain"), "/app.tar.gz": tgz.Bytes()}
+	hc := &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(bodies[r.URL.Path])
+	})}}
+	sum := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	defer func(f func(*os.File) error) { syncFile = f }(syncFile)
+	var synced []string
+	var fail error
+	var marker string
+	syncFile = func(f *os.File) error {
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("%s was there before %s was synced", marker, f.Name())
+		}
+		synced = append(synced, filepath.Base(f.Name()))
+		return fail
+	}
+	for _, c := range []struct {
+		f      spec.Fetch
+		marker string
+		file   string // as it's named when it's synced
+	}{
+		{spec.Fetch{URL: "http://example.com/app.tar.gz", To: "a", Unpack: true, SHA256: sum(tgz.Bytes())}, "a/.app.tar.gz.sha256", "app"},
+		{spec.Fetch{URL: "http://example.com/app", To: "b", SHA256: sum(bodies["/app"])}, "b/.app.sha256", ".app.tmp"},
+	} {
+		marker = filepath.Join(dir, c.marker)
+		synced, fail = nil, errors.New("no disk")
+		if err := fetch(ctx, hc, dir, c.f); !errors.Is(err, fail) {
+			t.Fatalf("%s with a sync that fails: %v", c.f.URL, err)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: a marker for files that weren't synced", c.f.URL)
+		}
+		synced, fail = nil, nil
+		if err := fetch(ctx, hc, dir, c.f); err != nil {
+			t.Fatal(err)
+		}
+		if len(synced) != 1 || synced[0] != c.file {
+			t.Errorf("%s synced %v, want %s", c.f.URL, synced, c.file)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("%s: no marker: %v", c.f.URL, err)
+		}
+	}
+	synced = nil
+	if err := fetch(ctx, hc, dir, spec.Fetch{URL: "http://example.com/app.tar.gz", To: "c", Unpack: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) > 0 {
+		t.Errorf("a fetch with no marker synced %v", synced)
 	}
 }
 

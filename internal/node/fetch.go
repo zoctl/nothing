@@ -23,9 +23,15 @@ import (
 // maxFetch is the largest download a fetch takes.
 var maxFetch int64 = 2 << 30
 
+// syncFile puts a file's contents on the disk. Tests stand in for it.
+var syncFile = (*os.File).Sync
+
 // fetch downloads f into dir (f.To under it), checks its SHA-256, and
 // unpacks tar, tar.gz and zip files when f.Unpack. A file already there
-// with the right SHA-256 isn't fetched again. The download goes to a file
+// with the right SHA-256 isn't fetched again: a marker beside it says so,
+// and what it stands for is synced to the disk before the marker is
+// written. Without that a power cut left the marker beside a binary cut
+// short, which no later start fetched again. The download goes to a file
 // beside where it ends up, never into memory: it may be as large as
 // maxFetch.
 func fetch(ctx context.Context, hc *http.Client, dir string, f spec.Fetch) error {
@@ -107,6 +113,9 @@ func fetch(ctx context.Context, hc *http.Client, dir string, f spec.Fetch) error
 			return fmt.Errorf("fetch %s: sha256 %s, want %s", f.URL, got, f.SHA256)
 		}
 	}
+	// Only a fetch with a marker is kept across starts, so only that one
+	// pays for the syncs.
+	kept := f.SHA256 != ""
 	switch {
 	case f.Unpack && (strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz")):
 		err = unpack(tmp, func(r io.Reader) error {
@@ -114,20 +123,34 @@ func fetch(ctx context.Context, hc *http.Client, dir string, f spec.Fetch) error
 			if err != nil {
 				return err
 			}
-			return untar(zr, dest)
+			return untar(zr, dest, kept)
 		})
 	case f.Unpack && strings.HasSuffix(name, ".tar"):
-		err = unpack(tmp, func(r io.Reader) error { return untar(r, dest) })
+		err = unpack(tmp, func(r io.Reader) error { return untar(r, dest, kept) })
 	case f.Unpack && strings.HasSuffix(name, ".zip"):
 		var zr *zip.ReadCloser
 		if zr, err = zip.OpenReader(tmp); err == nil {
-			err = unzip(&zr.Reader, dest)
+			err = unzip(&zr.Reader, dest, kept)
 			zr.Close()
 		}
 	default:
-		err = os.Rename(tmp, filepath.Join(dest, name))
+		if kept {
+			var a *os.File
+			if a, err = os.Open(tmp); err == nil {
+				err = syncFile(a)
+				a.Close()
+			}
+		}
+		if err == nil {
+			err = os.Rename(tmp, filepath.Join(dest, name))
+		}
 	}
-	if err == nil && f.SHA256 != "" {
+	if err == nil && kept {
+		// The names too, where the filesystem takes a sync of a directory.
+		if d, derr := os.Open(dest); derr == nil {
+			d.Sync()
+			d.Close()
+		}
 		writeFresh(marker, []byte(f.SHA256), 0o644)
 	}
 	return err
@@ -183,7 +206,8 @@ func noLinks(dir, p string) error {
 	return nil
 }
 
-func untar(r io.Reader, dir string) error {
+// untar unpacks r into dir, syncing each file when sync.
+func untar(r io.Reader, dir string, sync bool) error {
 	tr := tar.NewReader(bufio.NewReader(r))
 	for {
 		h, err := tr.Next()
@@ -208,7 +232,7 @@ func untar(r io.Reader, dir string) error {
 				return err
 			}
 		case tar.TypeReg:
-			if err := writeFrom(p, tr, os.FileMode(h.Mode)&0o777); err != nil {
+			if err := writeFrom(p, tr, os.FileMode(h.Mode)&0o777, sync); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
@@ -224,7 +248,7 @@ func untar(r io.Reader, dir string) error {
 	}
 }
 
-func unzip(zr *zip.Reader, dir string) error {
+func unzip(zr *zip.Reader, dir string, sync bool) error {
 	for _, f := range zr.File {
 		p, err := inside(dir, f.Name)
 		if err != nil {
@@ -248,7 +272,7 @@ func unzip(zr *zip.Reader, dir string) error {
 		if err != nil {
 			return err
 		}
-		err = writeFrom(p, rc, f.Mode()&0o777)
+		err = writeFrom(p, rc, f.Mode()&0o777, sync)
 		rc.Close()
 		if err != nil {
 			return err
@@ -257,7 +281,7 @@ func unzip(zr *zip.Reader, dir string) error {
 	return nil
 }
 
-func writeFrom(p string, r io.Reader, mode os.FileMode) error {
+func writeFrom(p string, r io.Reader, mode os.FileMode, sync bool) error {
 	if mode == 0 {
 		mode = 0o644
 	}
@@ -271,6 +295,12 @@ func writeFrom(p string, r io.Reader, mode os.FileMode) error {
 	if _, err := io.Copy(f, r); err != nil {
 		f.Close()
 		return err
+	}
+	if sync {
+		if err := syncFile(f); err != nil {
+			f.Close()
+			return err
+		}
 	}
 	return f.Close()
 }
