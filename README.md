@@ -88,7 +88,7 @@ other way.
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | jobs that need each other, inputs and outputs, a matrix, approvals, run tokens |
 | [docs/web.md](docs/web.md) | Private operator UI, health graphs, logs and changes |
-| [docs/cli.md](docs/cli.md) | the commands, Git drift, autoscaling, rollout guards, node loss simulation and online and offline snapshots |
+| [docs/cli.md](docs/cli.md) | the commands, Git drift, autoscaling, rollout guards, node loss simulation and snapshot backup, drills and recovery |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups that grow and shrink |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |

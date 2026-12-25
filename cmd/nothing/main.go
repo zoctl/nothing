@@ -95,8 +95,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                      [--fail] [--require-quorum]  simulate node losses
   nothing raft                           Raft status of the server answering
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
-  nothing snapshot save|verify|restore   save online or offline, verify, or
-                                         export its store to a new isolated directory
+  nothing snapshot save|verify|restore   save, verify or export the store
+  nothing snapshot drill|recover         test recovery or prepare new voters offline
   nothing token                          print a new random cluster token
   nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets
   nothing token -run WORKFLOW            print NOTHING_TOKEN's run token for WORKFLOW, which only starts its runs

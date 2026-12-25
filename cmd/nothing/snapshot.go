@@ -24,6 +24,10 @@ const snapshotUsage = `usage:
   nothing snapshot save -online -key-file KEY -out FILE
   nothing snapshot verify -key-file KEY -in FILE
   nothing snapshot restore -key-file KEY -in FILE -isolated -dir NEW_DIR
+  nothing snapshot drill -key-file KEY -in FILE -isolated
+  nothing snapshot recover -key-file KEY -in FILE -isolated -dir NEW_DIR
+      -old-token-file OLD -new-token-file NEW [-omit-pools]
+      -peer IP:PORT (repeat for 3 or 5 voters)
 KEY is a private file of 32 random bytes, not the cluster token.
 Offline save reads only the compacted checkpoint. Online save needs HTTPS and the cluster token.
 Restore exports plaintext store data, not a server.`
@@ -47,11 +51,20 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	in := fs.String("in", "", "")
 	var dest string
 	var isolated, online bool
+	var recovery recoveryOptions
 	switch op {
 	case "save":
 		fs.StringVar(&dest, "out", "", "")
 		fs.BoolVar(&online, "online", false, "")
 	case "verify":
+	case "drill":
+		fs.BoolVar(&isolated, "isolated", false, "")
+	case "recover":
+		fs.StringVar(&recovery.oldFile, "old-token-file", "", "")
+		fs.StringVar(&recovery.newFile, "new-token-file", "", "")
+		fs.BoolVar(&recovery.omitPools, "omit-pools", false, "")
+		fs.Var(&recovery.peers, "peer", "")
+		fallthrough
 	case "restore":
 		fs.StringVar(&dest, "dir", "", "")
 		fs.BoolVar(&isolated, "isolated", false, "")
@@ -59,7 +72,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		return errors.New(snapshotUsage)
 	}
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *key == "" || online == (*in != "") ||
-		(op != "verify" && dest == "") || (op == "restore" && !isolated) {
+		(op != "verify" && op != "drill" && dest == "") || (op != "save" && op != "verify" && !isolated) {
 		return errors.New(snapshotUsage)
 	}
 
@@ -83,7 +96,9 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		raw, err = onlineSnapshot(ctx, c)
 	} else {
 		// Offline saves and restores still finish once started.
-		ctx = context.WithoutCancel(ctx)
+		if op != "drill" && op != "recover" {
+			ctx = context.WithoutCancel(ctx)
+		}
 		raw, err = readSnapshotFile(*in, limit, false)
 	}
 	if err != nil {
@@ -124,6 +139,8 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		}
 	case "verify":
 		result = "verified snapshot"
+	case "drill", "recover":
+		return recovery.run(ctx, out, dest, index, data)
 	case "restore":
 		// No snapshot.json, peer configuration or hard state. An agent
 		// can't mistake the export for a Raft data directory.

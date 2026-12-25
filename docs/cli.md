@@ -316,3 +316,63 @@ leases. Keep it outside all agent directories. It is for offline recovery
 and inspection only, not a bootable Raft directory or an `apply` manifest.
 The command never starts a server, changes membership or restores into a
 running cluster.
+
+### Isolated recovery
+
+To test a backup without contacting a cluster:
+
+```sh
+nothing snapshot drill -isolated -in backup.enc -key-file recovery.key
+```
+
+`drill` restores three temporary voters from the authenticated store. They
+communicate in memory, elect a leader, commit an empty batch and compare
+all three stores byte for byte. Neither `drill` nor `recover` starts an
+agent, listens on a socket, dials peers or runs controllers. Both write
+sensitive plaintext under the system temporary directory, then remove it.
+Use a private, encrypted disk with room for a copy per voter. Check for
+`nothing-recovery-*` directories after a crash. The report gives the
+source index, counts and time spent on isolated recovery, not backup age
+or total time to restore service. A drill doesn't test Secret decryption,
+TLS, disk contents outside Raft or whether services can start.
+
+Use `recover` only for a replacement cluster, not to repair a single
+member. It writes a bootable Raft directory. Work offline, outside any
+agent's data directory, with a trusted backup and private files. Keep
+the original cluster and all its workers stopped or isolated from the
+replacement, its clients, external services and storage. `-isolated` is
+your acknowledgement, not a network or storage fence.
+
+```sh
+(umask 077; set -C; nothing token > new.token)
+nothing snapshot recover -isolated -in backup.enc -key-file recovery.key \
+  -old-token-file original.token -new-token-file new.token -dir seed \
+  -peer 10.0.0.21:4650 -peer 10.0.0.22:4650 -peer 10.0.0.23:4650
+```
+
+- Use three or five distinct new IPs with ports, in canonical form. The
+  original voters, votes, term and log tail are not imported. The CLI
+  can't check that these addresses are unused. Use a new, clean path for
+  `-dir`, without `.` or `..` components. Discard partial output on error.
+- The temporary voters commit one recovery batch. It reseals every Secret
+  under the fresh token, advancing its generation. Without Secrets there's
+  no way to authenticate the old token. This doesn't rotate credentials
+  inside Secrets, Configs, KV data or workload specs.
+- Recovery clears Node statuses, marks unfinished and lost Instances
+  stopped in the copy, and cancels unfinished maintenance Jobs. Stable
+  node bindings remain. If the backup has Pools, recovery refuses unless
+  you add `-omit-pools`. This leaves all Pools out of the seed so a new
+  leader can't replay cloud operations. Review and reapply them separately.
+- Copy the **same unopened seed** to `dataDir/raft` on each new server,
+  with no other Raft or agent files. Don't run `recover` once per server:
+  the generated ciphertext and timestamps would differ. Protect the
+  directory (`0700`) and both files (`0600`); only Secrets are resealed.
+  Configure `server: true`, each `advertise` matching its `-peer`, the
+  same replacement `servers` list, new token and fresh TLS credentials.
+- Before starting anything, restore volumes and external data separately.
+  Review bindings, credentials, leases and pending work. Use new clients
+  and discard cached watches: the restored index can precede a client's
+  last read. Starting agents enables normal reconciliation, including
+  retries, schedules and workflows. It can repeat external side effects.
+  Verify `nothing raft` on every new voter and `nothing doctor` before
+  reconnecting clients. Never rejoin a machine with its old data directory.
