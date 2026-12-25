@@ -31,10 +31,11 @@ import (
 )
 
 type Config struct {
-	ID    string   // this server's advertised host:port; its Raft ID
-	Peers []string // every server's host:port, this one included
-	Dir   string   // Raft's directory
-	Token string   // cluster token; also keys the secrets
+	ID      string   // this server's advertised host:port; its Raft ID
+	Peers   []string // every server's host:port, this one included
+	Dir     string   // Raft's directory
+	Token   string   // cluster token; also keys the secrets
+	Workers Workers  // static enrollments, identical on every server
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
 	// Scheme is http or https.
@@ -85,6 +86,14 @@ type Server struct {
 }
 
 func New(cfg Config) (*Server, error) {
+	if len(cfg.Workers) > 0 {
+		if cfg.Scheme != "https" || cfg.Token == "" || IsWorkerToken(cfg.Token) {
+			return nil, errors.New("static workers need HTTPS and a cluster token")
+		}
+		if err := cfg.Workers.Validate(cfg.ID, cfg.Peers); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.HeartbeatTTL == 0 {
 		cfg.HeartbeatTTL = 30 * time.Second
 	}
@@ -112,6 +121,13 @@ func New(cfg Config) (*Server, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(cfg.Workers) > 0 {
+		// The membership recovered from disk can differ from the seeds.
+		if err := cfg.Workers.Validate(cfg.ID, n.Peers()); err != nil {
+			n.Close()
+			return nil, err
+		}
 	}
 	s.raft = n
 	s.wg.Add(2)
@@ -145,6 +161,11 @@ func (s *Server) Raft() *raft.Node    { return s.raft }
 // AddServer makes the server at addr (its advertise host:port) a Raft
 // voter once it has caught up; RemoveServer takes one out. Leader only.
 func (s *Server) AddServer(ctx context.Context, addr string) error {
+	for _, worker := range s.cfg.Workers {
+		if worker.Address == addr {
+			return errors.New("a static worker cannot join Raft")
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	return s.raft.AddVoter(ctx, addr)

@@ -19,7 +19,8 @@ vars:
   ADVERTISE: {description: "host:port the other agents reach this one on"}
   SERVERS: {description: 'JSON list of every server''s advertise address'}
   SERVER: {default: "false", description: true on the three servers}
-  TOKEN: {description: cluster token (nothing token makes one)}
+  TOKEN: {description: cluster token or this node's scoped worker token}
+  WORKERS_FILE: {default: "", description: servers only - protected JSON enrollment file already on the host}
   TLS: {default: "null", description: 'JSON of the CA and this node''s certificate and key, there already (nothing cert): {"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}'}
   LABELS: {default: "{}", description: 'JSON map of node labels, for placement'}
   VOLUMES: {default: "{}", description: 'JSON map of host volume name to path'}

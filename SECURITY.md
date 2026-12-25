@@ -14,6 +14,10 @@ one before anything is made public. Only the latest release is fixed.
   a workflow's run token (`nothing token -run NAME`) starts that
   workflow's runs only, with the inputs its caller picks: a workflow
   whose inputs reach a shell trusts whoever holds it that far.
+- [Scoped workers](docs/cluster.md#scoped-workers) can see their assigned
+  workloads and referenced keys and can report arbitrary results for them.
+  Trust the host with those workloads. Unscoped agents still have root
+  access to the cluster. Protect the enrollment file like a credential.
 - Without `tls` everything is plain HTTP, the token in every request with
   it (`docs/tls.md`).
 - The ingress is HTTP. What terminates TLS for the outside goes in front

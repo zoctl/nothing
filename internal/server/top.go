@@ -48,7 +48,7 @@ func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			u, err := s.agentUsage(r.Context(), n.Status.Address, r.Header.Get("Authorization"))
+			u, err := s.agentUsage(r.Context(), n.Status.Address, n.Name)
 			if err != nil {
 				out[k].Error = err.Error()
 				return
@@ -61,15 +61,14 @@ func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Index(), out)
 }
 
-func (s *Server) agentUsage(ctx context.Context, addr, auth string) (*node.Usage, error) {
+func (s *Server) agentUsage(ctx context.Context, addr, name string) (*node.Usage, error) {
 	ctx, cancel := context.WithTimeout(ctx, topTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.Scheme+"://"+addr+"/v1/agent/top", nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", auth)
-	resp, err := s.cfg.HTTP.Do(req)
+	resp, err := s.callback(req, name)
 	if err != nil {
 		return nil, err
 	}

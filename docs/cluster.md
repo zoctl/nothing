@@ -18,7 +18,8 @@ ingress: {listen: ":8080"}
 | `advertise` | host:port the others reach this agent on; a server's is its Raft ID |
 | `servers` | every server's `advertise`, the same list everywhere |
 | `server` | this agent is a server; leave false on client-only nodes |
-| `token`, `tokenFile` | the cluster token (`nothing token` makes one). Every request needs it, and it keys the secrets |
+| `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
+| `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `ip` | where instances' ports are; the host of `advertise` when empty |
 | `bind` | `:4650` |
 | `dataDir` | `/var/lib/nothing`: Raft's log and snapshots, instance directories |
@@ -87,3 +88,32 @@ until a leader tells it how far its log is committed. It answers reads
 to the next server; `nothing raft` shows it as `caught_up: false`. An
 agent leaves aside a server that is behind what it last saw, and takes it
 only after a minute with nothing newer.
+
+## Scoped workers
+
+For a static non-server, generate a unique bearer credential: `worker-v1.`
+followed by 32 cryptographically random bytes in lowercase hex. Provision
+it only to that worker's root-only `tokenFile`. On every server set
+`workersFile` (`WORKERS_FILE` with zgap) to a root-only JSON file like this:
+
+```json
+{"worker1":{"tokenSHA256":"<sha256 of the full credential without a newline, lowercase hex>","address":"10.0.0.21:4650","ip":"10.0.0.21","os":"linux","arch":"arm64","labels":{"pool":"compute"},"runtimes":["exec"],"cpu":2000,"memory":4096}}
+```
+
+Match the worker's name and advertise address. The server sets placement
+from this entry, including any `volumes`, rather than trusting heartbeats.
+Protect the digest: it authorizes agent callbacks, not server API calls.
+Use TLS without `plain`, provision certificates separately, and authenticate
+any etcd gateway. Upgrade all agents before switching credentials. Restart
+servers one at a time with identical enrollments, then switch the worker.
+During the transition logs, top and GC may be unavailable on older agents.
+To revoke, remove the entry on every server and restart them (omit
+`workersFile` for an empty set). Stop or isolate a removed host too:
+revocation doesn't erase running processes, secrets or previous credentials.
+
+The worker can heartbeat, report its own instance status and watch its
+assignments with only their referenced Config and Secret keys, never the
+signing Secret. It cannot serve ingress or DNS, even with the package
+defaults. Don't use it for dynamic Pool membership. A previously shared
+cluster token is still privileged: replacing a worker file is not rotation
+of the key that seals existing Secrets.

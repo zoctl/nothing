@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -44,14 +45,16 @@ type Config struct {
 	Servers []string `json:"servers"`
 	// Server makes this agent a server. One whose advertise address isn't
 	// in Servers joins the running cluster through them.
-	Server    bool              `json:"server"`
-	Token     string            `json:"token,omitempty"`
-	TokenFile string            `json:"tokenFile,omitempty"`
-	TLS       *TLS              `json:"tls,omitempty"`
-	Labels    map[string]string `json:"labels,omitempty"`
-	Volumes   map[string]string `json:"volumes,omitempty"`
-	CPU       int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
-	Memory    int               `json:"memory,omitempty"` // MiB to offer; all when 0
+	Server      bool              `json:"server"`
+	WorkersFile string            `json:"workersFile,omitempty"`
+	Workers     server.Workers    `json:"-"`
+	Token       string            `json:"token,omitempty"`
+	TokenFile   string            `json:"tokenFile,omitempty"`
+	TLS         *TLS              `json:"tls,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Volumes     map[string]string `json:"volumes,omitempty"`
+	CPU         int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
+	Memory      int               `json:"memory,omitempty"` // MiB to offer; all when 0
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
 	Cgroup string `json:"cgroup,omitempty"`
@@ -200,6 +203,41 @@ func (c *Config) fill() error {
 	if c.Token == "" {
 		return errors.New("token or tokenFile is required")
 	}
+	if c.WorkersFile != "" {
+		b, err := os.ReadFile(c.WorkersFile)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &c.Workers); err != nil || len(c.Workers) == 0 {
+			return errors.New("workersFile needs a nonempty JSON map of worker enrollments")
+		}
+	}
+	if len(c.Workers) != 0 {
+		if !c.Server || c.TLS == nil || c.TLS.Plain {
+			return errors.New("workers needs server: true and TLS without plain")
+		}
+		if _, ok := c.Workers[c.Name]; ok {
+			return errors.New("a server cannot enroll itself as a worker")
+		}
+		if c.Etcd != nil && c.Etcd.Users == "" {
+			return errors.New("workers needs authentication on the etcd gateway")
+		}
+		if err := c.Workers.Validate(c.Advertise, c.Servers); err != nil {
+			return err
+		}
+	}
+	if server.IsWorkerToken(c.Token) {
+		if c.TokenFile == "" || !server.ValidWorkerToken(c.Token) || c.Server || slices.Contains(c.Servers, c.Advertise) {
+			return errors.New("a worker credential needs a valid tokenFile on a non-server")
+		}
+		if c.TLS == nil || c.TLS.Plain {
+			return errors.New("a worker credential needs TLS without plain")
+		}
+		// The packaged defaults enable both listeners. A scoped watch
+		// doesn't carry routing or service discovery data.
+		c.Ingress = nil
+		c.DNS = &Listen{Listen: "off"}
+	}
 	for _, r := range c.Runtimes {
 		switch r {
 		case spec.RuntimeExec, spec.RuntimeContainerd, spec.RuntimeContainer:
@@ -242,7 +280,11 @@ func (c *Config) HTTPClient() (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Client{Transport: tr}, nil
+	client := &http.Client{Transport: tr}
+	if server.IsWorkerToken(c.Token) || len(c.Workers) > 0 {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return client, nil
 }
 
 // runtimes finds what can run here: exec always, then containerd and
@@ -344,6 +386,34 @@ func duration(s string, def time.Duration) time.Duration {
 	return def
 }
 
+// A scoped worker has no general API. A legacy node also accepts the
+// cluster token so older servers can still reach its agent during upgrades.
+func (c *Config) handler(srv *server.Server, local, api http.Handler) http.Handler {
+	top := http.NewServeMux()
+	top.Handle("/v1/agent/", local)
+	top.Handle("/", api)
+	h := server.Auth(c.Token, top)
+	if srv != nil {
+		h = srv.WithWorkers(h)
+	}
+	if c.TLS == nil {
+		return h
+	}
+	callback := []byte("Bearer " + server.CallbackToken(c.Token, c.Name))
+	scoped := server.IsWorkerToken(c.Token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && strings.HasPrefix(r.URL.Path, "/v1/agent/") && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), callback) == 1 {
+			local.ServeHTTP(w, r)
+			return
+		}
+		if scoped {
+			http.Error(w, "bad callback credential", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
 // Run starts the agent and runs until ctx ends.
 func Run(ctx context.Context, c *Config, version string) error {
 	logger := log.New(os.Stderr, "", log.LstdFlags)
@@ -370,7 +440,7 @@ func Run(ctx context.Context, c *Config, version string) error {
 	if c.Server {
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
-			HTTP: hc, Scheme: c.scheme(), Logf: logf,
+			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers,
 		}
 		if tc != nil {
 			cfg.CertEnds = func() time.Time { return certEnds(tc) }
@@ -435,12 +505,8 @@ func Run(ctx context.Context, c *Config, version string) error {
 		ncfg.OnSync = router.Update
 	}
 	ag := node.New(ncfg)
-	// The node agent's own API (logs) sits beside the server's.
-	top := http.NewServeMux()
-	top.Handle("/v1/agent/", ag.Handler())
-	top.Handle("/", mux)
-
-	hs := &http.Server{Addr: c.Bind, Handler: server.Auth(c.Token, top), ReadHeaderTimeout: 10 * time.Second}
+	handler := c.handler(srv, ag.Handler(), mux)
+	hs := &http.Server{Addr: c.Bind, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	ln, err := net.Listen("tcp", c.Bind)
 	if err != nil {
 		return err

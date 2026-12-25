@@ -5,6 +5,7 @@ bind: ":4650"
 advertise: ${ADVERTISE}
 servers: ${SERVERS}
 server: ${SERVER}
+workersFile: "${WORKERS_FILE}"
 tokenFile: /etc/nothing/token
 tls: ${TLS}
 labels: ${LABELS}

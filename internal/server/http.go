@@ -525,6 +525,14 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	if worker, ok := s.cfg.Workers[name]; ok {
+		hb.Labels = worker.Labels
+		hb.Status = spec.NodeStatus{
+			Address: worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
+			Runtimes: worker.Runtimes, Volumes: worker.Volumes, CPU: worker.CPU, Memory: worker.Memory,
+			Version: hb.Status.Version, Limits: hb.Status.Limits,
+		}
+	}
 	s.mu.Lock()
 	ended, gone := s.gone[name]
 	s.mu.Unlock()
@@ -546,6 +554,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodeName := r.PathValue("name")
+	_, enrolled := s.cfg.Workers[nodeName]
 	var ops []store.Op
 	for _, u := range ups {
 		o := s.store.Get(spec.KindInstance, u.Name)
@@ -566,10 +575,24 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		op := store.Status(spec.KindInstance, u.Name, b)
 		op.UID = u.UID
+		if enrolled {
+			var prev spec.InstanceStatus
+			if len(o.Status) != 0 && (json.Unmarshal(o.Status, &prev) != nil || finished(&prev)) {
+				continue
+			}
+			op = op.IfVersion(o.Version)
+		}
 		ops = append(ops, op)
 	}
 	if len(ops) > 0 {
-		if _, err := s.apply(r.Context(), &store.Batch{Ops: ops}); err != nil {
+		res, err := s.apply(r.Context(), &store.Batch{Ops: ops})
+		if err == nil && enrolled && res.Err() != nil {
+			// The assignment or status changed concurrently. Have the agent
+			// retry; a stale or finished instance will then be skipped above.
+			writeErr(w, http.StatusServiceUnavailable, res.Err())
+			return
+		}
+		if err != nil {
 			writeErr(w, errCode(err), err)
 			return
 		}
@@ -823,8 +846,7 @@ func (s *Server) handleNodeGC(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	req.Header.Set("Authorization", r.Header.Get("Authorization"))
-	resp, err := s.cfg.HTTP.Do(req)
+	resp, err := s.callback(req, name)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("node %s: %v", name, err))
 		return
@@ -862,8 +884,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	req.Header.Set("Authorization", r.Header.Get("Authorization"))
-	resp, err := s.cfg.HTTP.Do(req)
+	resp, err := s.callback(req, in.Spec.Node)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("node %s: %v", in.Spec.Node, err))
 		return
