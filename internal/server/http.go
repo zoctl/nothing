@@ -722,7 +722,31 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errCode(err), err)
 		return
 	}
+	if r.URL.Query().Get("idle") == "1" {
+		s.confirmIdle(w, r, name)
+		return
+	}
 	writeJSON(w, s.store.Index(), map[string]bool{"ok": true})
+}
+
+// An unchanged heartbeat need not have written anything. Commit a barrier
+// before confirming idleness so a partitioned leader can't authorize exit.
+func (s *Server) confirmIdle(w http.ResponseWriter, r *http.Request, name string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if !s.raft.Ready() {
+		writeErr(w, http.StatusServiceUnavailable, errStarting)
+		return
+	}
+	if _, err := s.raft.Apply(ctx, nil); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	index := s.store.Index()
+	v, errs := ctrl.Load(s.store)
+	v.Now = time.Now().UTC()
+	idle := len(errs) == 0 && v.SupervisorIdle(name) && index == s.store.Index() && s.raft.Ready()
+	writeJSON(w, index, map[string]any{"ok": true, "idle": idle, "index": index})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

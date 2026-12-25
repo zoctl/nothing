@@ -524,6 +524,9 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		}
 		exe, _ := os.Executable()
 		ncfg.InstalledVersion = installedProbe(exe, runningBinary(), version, ncfg.ControlVersion)
+		if part == "supervisor" && os.Getenv("NOTHING_UPGRADE_IDLE") == "1" {
+			ncfg.UpgradeIdle = func() bool { return liveControl(exe, controlVersion) }
+		}
 		ag = node.New(ncfg)
 	}
 	var handler http.Handler
@@ -610,6 +613,9 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		if fi := runningBinary(); fi != nil {
 			_ = os.WriteFile(controlVersion+".id", []byte(binaryStamp(fi, version)), 0600)
 			defer os.Remove(controlVersion + ".id")
+			if err := os.WriteFile(controlVersion+".pid", []byte(fmt.Sprint(os.Getpid())), 0600); err == nil {
+				defer os.Remove(controlVersion + ".pid")
+			}
 		}
 	}
 	agentDone := make(chan error, 1)

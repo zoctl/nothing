@@ -1,0 +1,69 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// upgradeIdle runs only on the watch goroutine, between syncs. Returning
+// true ends that goroutine: later assignments wait for the next supervisor.
+func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
+	if a.cfg.UpgradeIdle == nil || a.cfg.ControlVersion == "" || a.cfg.Version == "" || floor == 0 || !a.idle() {
+		return false
+	}
+	hb := a.heartbeat()
+	target := hb.Status.Version
+	if target == "" || target == "supervisor-only" || target == a.cfg.Version || target != hb.Status.InstalledVersion || !a.cfg.UpgradeIdle() {
+		return false
+	}
+	// A failed attempt to clear the offline plan must not permit a stale
+	// assignment to start if the cluster goes away during the restart.
+	data, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "offline.json"))
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || string(data) != "null") {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var reply struct {
+		Idle  bool   `json:"idle"`
+		Index uint64 `json:"index"`
+	}
+	path := "/v1/nodes/" + url.PathEscape(a.cfg.Name) + "/heartbeat?idle=1"
+	// Decode only the successful reply. A partial response from one server
+	// must not fill in fields missing from an older server on retry.
+	var raw json.RawMessage
+	if err := a.cfg.API.Do(ctx, http.MethodPost, path, &hb, &raw); err != nil {
+		return false
+	}
+	if json.Unmarshal(raw, &reply) != nil || !reply.Idle || reply.Index < floor {
+		return false
+	}
+	st := a.heartbeat().Status
+	if st.Version != target || st.InstalledVersion != target || !a.cfg.UpgradeIdle() || !a.idle() || ctx.Err() != nil {
+		return false
+	}
+	a.cfg.Logf("idle supervisor: exiting for upgrade from %s to %s", a.cfg.Version, target)
+	return true
+}
+
+func (a *Agent) idle() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mine == nil || len(a.mine) != len(a.finished) || len(a.dirty) != 0 || a.sending != 0 || len(a.partitions) != 0 {
+		return false
+	}
+	for _, r := range a.runners {
+		select {
+		case <-r.done:
+		default:
+			return false
+		}
+	}
+	return true
+}

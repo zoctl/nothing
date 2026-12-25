@@ -30,6 +30,11 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
 | `/v1/nodes/{name}/heartbeat`, `/status`, `/v1/watch` | the agents' side |
 
+A supervisor considering an [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
+adds `?idle=1` to its own heartbeat. The leader commits a Raft no-op before
+returning `idle` and the store `index` alongside `ok`. This is a point-in-time
+check, not a reservation. Older servers omit the fields, which defers the exit.
+
 ## Checked apply
 
 Send an array of manifests and an `expect` entry for each `Kind/name`:

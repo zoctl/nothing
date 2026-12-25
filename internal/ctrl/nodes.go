@@ -6,6 +6,21 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+// SupervisorIdle is stricter than pool idleness. Every-node jobs and
+// services count, as do lost instances that could resume on this node.
+func (v *View) SupervisorIdle(name string) bool {
+	n := v.Nodes[name]
+	if n == nil || !n.Status.Ready || n.Spec.Drain || v.maintenanceReservations()[name] {
+		return false
+	}
+	for _, in := range v.Instances {
+		if in.Spec.Node == name && (!in.Status.Terminal() || in.Status.Phase == spec.PhaseLost) {
+			return false
+		}
+	}
+	return true
+}
+
 // nodes marks silent nodes down and what ran on them lost, and drains
 // nodes asked to.
 func nodes(v *View) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 )
 
@@ -55,6 +56,24 @@ func installedProbe(path string, self os.FileInfo, version, controlFile string) 
 		}
 		return ""
 	}
+}
+
+// A stamp left by an abrupt control exit isn't enough to restart on.
+func liveControl(path, controlFile string) bool {
+	b, err := os.ReadFile(controlFile + ".pid")
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(string(b))
+	if err != nil || pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	fi, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return false
+	}
+	installed, err := os.Stat(path)
+	return err == nil && installed.Mode().IsRegular() && installed.Mode().Perm()&0111 != 0 && os.SameFile(fi, installed)
 }
 
 // The public handler authenticates callbacks before forwarding them here.

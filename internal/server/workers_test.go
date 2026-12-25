@@ -86,6 +86,19 @@ func TestStaticWorkers(t *testing.T) {
 	hb := node.Heartbeat{Labels: map[string]string{"pool": "bob", "name": "bob"}, Status: spec.NodeStatus{Address: peers[0], IP: "10.0.0.22", OS: "darwin", Arch: "amd64", CPU: 9999, Memory: 9999, Runtimes: []string{"containerd"}, Volumes: map[string]string{"db": "/tmp"}}}
 	hb.Status.Version, hb.Status.SupervisorVersion, hb.Status.InstalledVersion = "v2", "v1", "v2"
 	request(a, "POST", "/v1/nodes/alice/heartbeat", hb, 200)
+	checkIdle := func(want bool) {
+		t.Helper()
+		resp := request(a, "POST", "/v1/nodes/alice/heartbeat?idle=1", hb, 200)
+		var answer struct {
+			Idle  *bool
+			Index uint64
+		}
+		if json.Unmarshal(resp.Body.Bytes(), &answer) != nil || answer.Idle == nil || *answer.Idle != want || answer.Index == 0 {
+			t.Fatalf("want idle %t: %s", want, resp.Body)
+		}
+	}
+	checkIdle(true)
+	request(a, "POST", "/v1/nodes/bob/heartbeat?idle=1", hb, 403)
 	request(b, "POST", "/v1/nodes/bob/heartbeat", hb, 200)
 	n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](s.store.Get(spec.KindNode, "alice"))
 	if err != nil || !n.Status.Ready || n.Status.Address != ws["alice"].Address || n.Status.IP != ws["alice"].IP || n.Status.OS != "linux" || n.Status.Arch != "arm64" || n.Status.CPU != 1000 || n.Status.Memory != 512 || len(n.Status.Volumes) != 0 || !n.Status.Has("exec") || n.Status.Has("containerd") || len(n.Labels) != 1 || n.Labels["pool"] != "alice" {
@@ -137,6 +150,7 @@ spec:
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	checkIdle(false)
 	one, two := instances["Job/one"], instances["Job/two"]
 	if one == nil || two == nil {
 		t.Fatal("jobs not placed")

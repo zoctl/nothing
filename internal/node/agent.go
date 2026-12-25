@@ -45,6 +45,9 @@ type Config struct {
 	// InstalledVersion checks the binary on disk at each heartbeat.
 	// Nil or an empty result means the installed version is unknown.
 	InstalledVersion func(control string) string
+	// UpgradeIdle is set only on a split supervisor managed by a restarter.
+	// It confirms that the local control process runs the installed file.
+	UpgradeIdle func() bool
 
 	// Cgroup is where instances' cgroups go on Linux, like /nothing: a
 	// cgroup for the node in it, one for each instance in that. Empty
@@ -90,6 +93,7 @@ type Agent struct {
 	runners    map[string]*runner
 	partitions map[*runner]*partition // protected by mu, like runners
 	dirty      map[string]StatusUpdate
+	sending    int                          // status batches awaiting an answer
 	values     map[string]map[string]string // Kind/name: data
 	seenVer    map[string]uint64            // Kind/name: version, for secrets and configs
 	mine       map[string]bool              // the instances the last sync found placed here; nil before the first
@@ -337,7 +341,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer stopRuns()
 	var wg sync.WaitGroup
 	wg.Add(3)
-	go func() { defer wg.Done(); a.watch(ctx, runs) }()
+	// When the watch returns for an idle upgrade, stop the sender and GC
+	// too. No other goroutine admits runners, even from the offline plan.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { defer wg.Done(); defer cancel(); a.watch(ctx, runs) }()
 	go func() { defer wg.Done(); a.sender(ctx) }()
 	go func() { defer wg.Done(); a.gcLoop(ctx) }()
 	wg.Wait()
@@ -443,6 +451,16 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	var floor uint64 // unlike high this never falls on stale fallback
 	var refresh time.Duration
 	cached := a.loadOffline()
+	// Only reconsider an upgrade after a successful watch. A resync from
+	// cache, a failed watch or a stale fallback doesn't qualify.
+	nextUpgrade := time.Now().Add(30 * time.Second)
+	upgrade := func() bool {
+		if a.cfg.UpgradeIdle == nil || high == 0 || high < floor || time.Now().Before(nextUpgrade) {
+			return false
+		}
+		nextUpgrade = time.Now().Add(30 * time.Second)
+		return a.upgradeIdle(ctx, floor)
+	}
 	for ctx.Err() == nil {
 		var w Watch
 		leader := high == 0 || refresh != 0
@@ -515,6 +533,9 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		if w.Unchanged && w.Index == index && index != 0 {
 			// Nothing new in the wait: what it has, once more.
 			a.sync(runs, last)
+			if upgrade() {
+				return
+			}
 			continue
 		}
 		if w.Unchanged {
@@ -573,6 +594,9 @@ func (a *Agent) watch(ctx, runs context.Context) {
 			confirmed = asked // charge retries and decoding to the timeout
 		}
 		refresh = a.syncFrom(runs, w.Objects, confirmed)
+		if refresh == 0 && upgrade() {
+			return
+		}
 		if refresh != 0 && confirmed.IsZero() {
 			index = 0 // first sight on a follower: ask the leader now
 		}
@@ -919,11 +943,14 @@ func (a *Agent) flush(ctx context.Context, within time.Duration) error {
 	for _, u := range a.dirty {
 		batch = append(batch, u)
 	}
-	a.dirty = map[string]StatusUpdate{}
-	a.mu.Unlock()
 	if len(batch) == 0 {
+		a.mu.Unlock()
 		return nil
 	}
+	a.dirty = map[string]StatusUpdate{}
+	a.sending++
+	a.mu.Unlock()
+	defer func() { a.mu.Lock(); a.sending--; a.mu.Unlock() }()
 	err := a.cfg.API.DoWithin(ctx, within, http.MethodPost, "/v1/nodes/"+url.PathEscape(a.cfg.Name)+"/status", batch, nil)
 	if err != nil {
 		var ae *api.Error

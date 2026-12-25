@@ -64,8 +64,8 @@ runs a replacement to check its version. `-` means unknown, including on
 older nodes that don't report these fields. In JSON the status fields are
 `version`, `supervisorVersion` and `installedVersion`.
 
-Changing supervisor code or settings (including credentials, labels and
-runtimes) needs `systemctl restart nothing-supervisor` or a reboot. Drain
+By default, changing supervisor code or settings (including credentials,
+labels and runtimes) needs `systemctl restart nothing-supervisor` or a reboot. Drain
 first when needed and do this one host at a time. To take a host out, stop
 both units. Don't run another agent against the same data. Standalone
 `nothing agent` still runs both parts in one process. A supervisor stop
@@ -76,6 +76,35 @@ On boot the first watch asks the leader. If it fails or takes over four
 seconds, only [offline services](objects.md#offline-services) can start
 from local state. The first full view reconciles by UID and generation.
 
+## Upgrade an idle supervisor
+
+On Linux, to let an idle supervisor pick up the next installed version,
+use a systemd drop-in for `nothing-supervisor.service`:
+
+```ini
+[Service]
+Environment=NOTHING_UPGRADE_IDLE=1
+```
+
+The setting takes effect on the next supervisor start, not on a daemon
+reload alone. Keep the package's `Restart=always`. Both the running
+supervisor and the new control process must support the check. Deploy as
+usual. Starting 30 seconds after startup, the supervisor checks after
+successful watches, at most once every 30 seconds. It exits for systemd
+to restart only when:
+
+- The installed executable matches the live control process and has a
+  different version from the running supervisor. This includes downgrades.
+- No local run or status report is outstanding and no offline plan could
+  start work on reboot.
+- The leader confirms with a quorum that the node is ready, isn't draining
+  or reserved for maintenance and has no unfinished or lost assignments.
+
+This never drains the node or adopts running processes. Even an `every`
+Service can defer the restart indefinitely. Later assignments wait for
+the new supervisor. DNS and ingress can still be interrupted, even on a
+node with no workloads. Leave this off where that's not acceptable. A
+settings-only change still needs a manual restart.
 ## Partitions
 
 By default the supervisor keeps existing runs going during a partition.
