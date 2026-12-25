@@ -280,7 +280,12 @@ function describe(o) {
       ?.instances?.find((i) => i.uid === o.uid && i.name === o.name);
   switch (o.kind) {
     case "Node":
-      return [s.ready ? "Ready" : "Offline", `${s.os} / ${s.arch} · ${s.ip}`];
+      return [
+        s.ready ? "Ready" : "Offline",
+        [`${s.os} / ${s.arch} · ${s.ip}`, state.upgrades?.[o.name]]
+          .filter(Boolean)
+          .join(" · "),
+      ];
     case "Service":
       return [
         `${s.ready ?? 0}/${p.every ? (s.replicas ?? 0) : (p.replicas ?? 1)} ready`,
@@ -429,7 +434,11 @@ function detail(o) {
         s.ip,
         s.os,
         s.arch,
-        s.version,
+        `Control: ${s.version || "unknown"}`,
+        `Supervisor: ${s.supervisorVersion || "unknown"}`,
+        `Installed: ${s.installedVersion || "unknown"}`,
+        s.idleUpgrade && `Idle upgrade: ${s.idleUpgrade}`,
+        state.upgrades?.[n],
         u?.uptime ? Math.floor(u.uptime / 3600) + "h uptime" : null,
         u?.procs ? u.procs + " processes" : null,
         bytes(u?.memUsed) + " / " + bytes(u?.memTotal),

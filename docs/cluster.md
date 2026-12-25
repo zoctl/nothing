@@ -105,6 +105,11 @@ Service can defer the restart indefinitely. Later assignments wait for
 the new supervisor. DNS and ingress can still be interrupted, even on a
 node with no workloads. Leave this off where that's not acceptable. A
 settings-only change still needs a manual restart.
+
+See [`nothing upgrade status`](cli.md#upgrade-status) for the versions and
+last reported wait on each node. The optional Node status field
+`idleUpgrade` comes from the supervisor, not the control process.
+
 ## Partitions
 
 By default the supervisor keeps existing runs going during a partition.

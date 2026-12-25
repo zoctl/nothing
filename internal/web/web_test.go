@@ -31,6 +31,20 @@ func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	return w
 }
 
+func TestUpgradeState(t *testing.T) {
+	h := testHandler(func(r *http.Request) *http.Response {
+		if r.URL.Path == "/v1/objects/Node" {
+			return answer(200, `[{"kind":"Node","name":"node-a","status":{"ready":true,"version":"v2","supervisorVersion":"v1","installedVersion":"v2","idleUpgrade":"assignments"}}]`)
+		}
+		return answer(200, `[]`)
+	})
+	w := get(h, "/state")
+	var state struct{ Upgrades map[string]string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Upgrades["node-a"] != "waiting: unfinished or lost assignments" {
+		t.Fatal(w.Body)
+	}
+}
+
 func TestCanaryRoute(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -47,6 +61,12 @@ const fetch = () => new Promise(() => {}), setInterval = () => {};
 `
 	const checks = `
 const assert = require("node:assert/strict");
+const host = {kind:"Node", name:"node-a", status:{version:"v2", supervisorVersion:"v1", installedVersion:"<v2>", idleUpgrade:"assignments", ready:true}};
+state.upgrades = {"node-a":"waiting: unfinished or lost assignments"};
+assert.match(rows([host]), /waiting: unfinished or lost assignments/);
+assert.match(detail(host), /Supervisor: v1/);
+assert.match(detail(host), /Installed: &#60;v2&#62;/);
+assert.match(detail(host), /Idle upgrade: assignments/);
 const primary = {kind: "Service", name: "web"};
 const canary = {kind: "Service", name: "web-next"};
 const split = {kind: "Route", name: "split", spec: {service: "web", canaryService: "web-next", canaryPercent: 10}};

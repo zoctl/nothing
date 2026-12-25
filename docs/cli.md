@@ -182,6 +182,27 @@ changed. The leader checks the Service and sampled instances by UID and
 version and rechecks rollout readiness. On a conflict, let the next run
 sample again.
 
+## Upgrade status
+
+`nothing upgrade status` reads the Node list once. It doesn't install,
+drain or restart anything. `CONTROL`, `SUPERVISOR` and `INSTALLED` are the
+last reported versions. `-` means unknown. `versions match` compares
+labels on one ready node, not checksums, cluster health or a desired tag.
+`IDLE UPGRADE` is the split supervisor's last local check, or `manual`
+when [idle upgrades](cluster.md#upgrade-an-idle-supervisor) are off.
+Older nodes and standalone agents don't report that field.
+
+For a supervisor still on the old version, `STATUS` explains the wait.
+For unfinished or lost assignments, check the node's instances, including
+`every` Services. `waiting: cluster check` means the local checks passed,
+not that the leader authorized a restart. Check quorum, maintenance and
+server versions. Reports can lag, especially during a partition.
+
+`nothing upgrade status -o json` returns an array sorted by `node`, with
+`control`, `supervisor`, `installed`, `idleUpgrade` and `status`. Unknown
+versions and absent checks are empty strings. A successful read exits 0
+even when some nodes are waiting.
+
 ## Doctor
 
 `nothing doctor` checks the cluster without changing it. It reads Raft

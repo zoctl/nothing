@@ -104,31 +104,45 @@ func TestUpgradeIdleChecks(t *testing.T) {
 			t.Fatalf("got %t, want %t", got, want)
 		}
 	}
+	state := func(want spec.IdleUpgrade) {
+		t.Helper()
+		if got := a.heartbeat().Status.IdleUpgrade; got != want {
+			t.Fatalf("idle upgrade = %q, want %q", got, want)
+		}
+	}
 	check(false) // no watch
+	state(spec.UpgradeWatch)
 	a.sync(t.Context(), nil)
 	a.mine["work"] = true
 	check(false)
+	state(spec.UpgradeAssignments)
 	delete(a.mine, "work")
 	a.runners["work"] = &runner{done: make(chan struct{})}
 	check(false)
+	state(spec.UpgradeRunners)
 	close(a.runners["work"].done)
 	a.dirty["work"] = StatusUpdate{}
 	check(false)
+	state(spec.UpgradeReports)
 	delete(a.dirty, "work")
 	a.sending++
 	check(false)
+	state(spec.UpgradeReports)
 	a.sending--
 	live = false
 	check(false)
+	state(spec.UpgradeControl)
 	live = true
 	a.cfg.Version = "v2"
 	check(false)
+	state(spec.UpgradeEnabled)
 	a.cfg.Version = "v1"
 	plan := filepath.Join(a.cfg.DataDir, "offline.json")
 	if err := os.WriteFile(plan, []byte(`[{}]`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	check(false)
+	state(spec.UpgradePlan)
 	if err := os.Remove(plan); err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +152,15 @@ func TestUpgradeIdleChecks(t *testing.T) {
 	for _, answer = range []string{`{"idle":true,"index":9}`, `{"idle":false,"index":11}`, `{}`, `bad`} {
 		check(false)
 	}
+	state(spec.UpgradeCheck)
 	answer = yes
 	change = func() { live = false }
 	check(false)
 	live = true
 	change = nil
 	check(true)
+	a.cfg.UpgradeIdle = nil
+	state(spec.UpgradeManual)
+	a.cfg.ControlVersion = ""
+	state("")
 }

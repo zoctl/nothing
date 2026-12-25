@@ -88,6 +88,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing observer mint [-ttl 15m] NAME  issue a read-only monitoring token
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
+  nothing upgrade status [-o json]       show node versions and upgrade waits
   nothing doctor [-o json]               check cluster health, exit 1 on findings or read failure
   nothing dns-check [-authority IP:PORT] -resolver IP:PORT NAME  compare DNS answers
   nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE]
@@ -289,6 +290,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return drift(ctx, out, cli(), args)
 	case "dns-check":
 		return dnsCheck(ctx, out, args)
+	case "upgrade":
+		return upgradeStatus(ctx, out, cli(), args)
 	case "doctor":
 		c := cli()
 		c.HTTP.Timeout = 10 * time.Second

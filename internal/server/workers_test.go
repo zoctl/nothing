@@ -85,6 +85,7 @@ func TestStaticWorkers(t *testing.T) {
 	}
 	hb := node.Heartbeat{Labels: map[string]string{"pool": "bob", "name": "bob"}, Status: spec.NodeStatus{Address: peers[0], IP: "10.0.0.22", OS: "darwin", Arch: "amd64", CPU: 9999, Memory: 9999, Runtimes: []string{"containerd"}, Volumes: map[string]string{"db": "/tmp"}}}
 	hb.Status.Version, hb.Status.SupervisorVersion, hb.Status.InstalledVersion = "v2", "v1", "v2"
+	hb.Status.IdleUpgrade = spec.UpgradeAssignments
 	request(a, "POST", "/v1/nodes/alice/heartbeat", hb, 200)
 	checkIdle := func(want bool) {
 		t.Helper()
@@ -104,7 +105,7 @@ func TestStaticWorkers(t *testing.T) {
 	if err != nil || !n.Status.Ready || n.Status.Address != ws["alice"].Address || n.Status.IP != ws["alice"].IP || n.Status.OS != "linux" || n.Status.Arch != "arm64" || n.Status.CPU != 1000 || n.Status.Memory != 512 || len(n.Status.Volumes) != 0 || !n.Status.Has("exec") || n.Status.Has("containerd") || len(n.Labels) != 1 || n.Labels["pool"] != "alice" {
 		t.Fatal("heartbeat changed trusted placement")
 	}
-	if n.Status.Version != "v2" || n.Status.SupervisorVersion != "v1" || n.Status.InstalledVersion != "v2" {
+	if n.Status.Version != "v2" || n.Status.SupervisorVersion != "v1" || n.Status.InstalledVersion != "v2" || n.Status.IdleUpgrade != spec.UpgradeAssignments {
 		t.Fatalf("worker lost versions: %+v", n.Status)
 	}
 	results(t, call(t, s, "POST", "/v1/apply", tok, "kind: Config\nname: app\nspec: {data: {level: private-history}}\n"))

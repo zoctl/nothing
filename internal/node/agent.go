@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zoctl/nothing/internal/api"
@@ -113,6 +114,7 @@ type Agent struct {
 	seenSpare            map[seenKey]seenObj // the one before, to fill for the next
 	seenNodes, seenInsts int                 // how many of each the last watch had
 	offlinePlan          []byte              // last durable assignments, watch goroutine only
+	upgradeWait          atomic.Value        // spec.IdleUpgrade; don't block heartbeats on a local check
 }
 
 // StatusUpdate is what an agent reports for one instance.
@@ -378,6 +380,7 @@ func (a *Agent) heartbeat() Heartbeat {
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
 		Limits: a.cg.controllers(), Ready: true,
 		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
+		IdleUpgrade: a.upgradeState(),
 	}}
 }
 
@@ -456,6 +459,10 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	nextUpgrade := time.Now().Add(30 * time.Second)
 	upgrade := func() bool {
 		if a.cfg.UpgradeIdle == nil || high == 0 || high < floor || time.Now().Before(nextUpgrade) {
+			return false
+		}
+		if refresh != 0 {
+			a.upgradeWait.Store(spec.UpgradeAssignments)
 			return false
 		}
 		nextUpgrade = time.Now().Add(30 * time.Second)
@@ -594,7 +601,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 			confirmed = asked // charge retries and decoding to the timeout
 		}
 		refresh = a.syncFrom(runs, w.Objects, confirmed)
-		if refresh == 0 && upgrade() {
+		if upgrade() {
 			return
 		}
 		if refresh != 0 && confirmed.IsZero() {

@@ -709,6 +709,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			Runtimes: worker.Runtimes, Volumes: worker.Volumes, CPU: worker.CPU, Memory: worker.Memory,
 			Limits: hb.Status.Limits, Version: hb.Status.Version,
 			SupervisorVersion: hb.Status.SupervisorVersion, InstalledVersion: hb.Status.InstalledVersion,
+			IdleUpgrade: hb.Status.IdleUpgrade,
 		}
 	}
 	s.mu.Lock()

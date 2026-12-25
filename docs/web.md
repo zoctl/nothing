@@ -42,7 +42,9 @@ membership. Press `/` to search across kinds, owners, labels and status.
   Open a node for each mount, traffic and disk rates, temperature, load,
   uptime, capacity and the instances placed there. History refreshes each
   minute. Without exporter data, CPU, memory and load use recent agent
-  samples in this tab. Missing measurements aren't zero.
+  samples in this tab. Missing measurements aren't zero. The Nodes list
+  shows [upgrade status](cli.md#upgrade-status). Open a node for the control,
+  supervisor and installed versions and the last idle upgrade check.
 - A service shows readiness, summed resident memory and CPU (100% per
   core) for running replicas over the last 120 live samples. A second
   sample is needed for CPU counters. A process hidden from the agent

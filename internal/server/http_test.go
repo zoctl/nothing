@@ -266,7 +266,7 @@ func TestHeartbeatVersionsInNodeList(t *testing.T) {
 	ss, _ := cluster(t, 1)
 	s, _ := leader(t, ss)
 	for _, want := range []map[string]any{
-		{"version": "v2", "supervisorVersion": "v1", "installedVersion": "v2"},
+		{"version": "v2", "supervisorVersion": "v1", "installedVersion": "v2", "idleUpgrade": "reports"},
 		{"version": "v2", "supervisorVersion": "v2", "installedVersion": "v2"},
 		{"version": "v2"}, // an older agent must clear, not inherit, the other versions
 	} {
@@ -281,7 +281,7 @@ func TestHeartbeatVersionsInNodeList(t *testing.T) {
 		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &nodes) != nil || len(nodes) != 1 {
 			t.Fatal(rec.Code, rec.Body)
 		}
-		for _, key := range []string{"version", "supervisorVersion", "installedVersion"} {
+		for _, key := range []string{"version", "supervisorVersion", "installedVersion", "idleUpgrade"} {
 			if got := nodes[0].Status[key]; got != want[key] {
 				t.Fatalf("%s: got %v, want %v", key, got, want[key])
 			}

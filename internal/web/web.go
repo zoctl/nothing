@@ -89,6 +89,17 @@ func handler(c *api.Client, origin, metrics string) http.Handler {
 			read(kind, "/v1/objects/"+kind)
 		}
 		group.Wait()
+		// Summarize the same Node list the page displays, not a second read.
+		if raw, ok := out[spec.KindNode].(json.RawMessage); ok {
+			var nodes []spec.Node
+			if json.Unmarshal(raw, &nodes) == nil {
+				states := make(map[string]string, len(nodes))
+				for i := range nodes {
+					states[nodes[i].Name] = spec.UpgradeStatus(&nodes[i])
+				}
+				out["upgrades"] = states
+			}
+		}
 		out["errors"] = failures
 		out["history"] = metrics != ""
 		respond(w, out, nil)

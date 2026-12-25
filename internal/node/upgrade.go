@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
 )
 
 // upgradeIdle runs only on the watch goroutine, between syncs. Returning
@@ -19,15 +21,23 @@ func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
 	}
 	hb := a.heartbeat()
 	target := hb.Status.Version
-	if target == "" || target == "supervisor-only" || target == a.cfg.Version || target != hb.Status.InstalledVersion || !a.cfg.UpgradeIdle() {
+	if target == "" || target == "supervisor-only" || target == a.cfg.Version || target != hb.Status.InstalledVersion {
+		a.upgradeWait.Store(spec.UpgradeEnabled)
+		return false
+	}
+	if !a.cfg.UpgradeIdle() {
+		a.upgradeWait.Store(spec.UpgradeControl)
 		return false
 	}
 	// A failed attempt to clear the offline plan must not permit a stale
 	// assignment to start if the cluster goes away during the restart.
 	data, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "offline.json"))
 	if !errors.Is(err, os.ErrNotExist) && (err != nil || string(data) != "null") {
+		a.upgradeWait.Store(spec.UpgradePlan)
 		return false
 	}
+	a.upgradeWait.Store(spec.UpgradeCheck)
+	hb.Status.IdleUpgrade = spec.UpgradeCheck
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var reply struct {
@@ -52,16 +62,43 @@ func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
 	return true
 }
 
+func (a *Agent) upgradeState() spec.IdleUpgrade {
+	if a.cfg.ControlVersion == "" {
+		return ""
+	}
+	if a.cfg.UpgradeIdle == nil {
+		return spec.UpgradeManual
+	}
+	if reason, ok := a.upgradeWait.Load().(spec.IdleUpgrade); ok {
+		return reason
+	}
+	return spec.UpgradeWatch
+}
+
 func (a *Agent) idle() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.mine == nil || len(a.mine) != len(a.finished) || len(a.dirty) != 0 || a.sending != 0 || len(a.partitions) != 0 {
+	if a.mine == nil {
+		a.upgradeWait.Store(spec.UpgradeWatch)
+		return false
+	}
+	if len(a.mine) != len(a.finished) {
+		a.upgradeWait.Store(spec.UpgradeAssignments)
+		return false
+	}
+	if len(a.dirty) != 0 || a.sending != 0 {
+		a.upgradeWait.Store(spec.UpgradeReports)
+		return false
+	}
+	if len(a.partitions) != 0 {
+		a.upgradeWait.Store(spec.UpgradeRunners)
 		return false
 	}
 	for _, r := range a.runners {
 		select {
 		case <-r.done:
 		default:
+			a.upgradeWait.Store(spec.UpgradeRunners)
 			return false
 		}
 	}
