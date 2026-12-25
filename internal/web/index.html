@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>nothing</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="#"><i></i>nothing</a
+      ><span id="pulse" role="status">Connecting</span
+      ><input
+        id="find"
+        type="search"
+        placeholder="Search cluster   /"
+        aria-label="Search cluster"
+      /><button id="new">+ Create</button>
+    </header>
+    <div id="layout">
+      <nav aria-label="Cluster"></nav>
+      <main>
+        <div id="errors" role="alert"></div>
+        <div id="view"></div>
+        <section id="terminal" hidden>
+          <div class="row">
+            <h2>Live logs</h2>
+            <select aria-label="Instance" id="source"></select
+            ><select aria-label="Task" id="task"></select
+            ><input
+              id="filter"
+              placeholder="Filter lines"
+              aria-label="Filter lines"
+            /><button id="pause">Pause</button
+            ><button id="closeLogs">Close</button>
+          </div>
+          <small id="stream"></small>
+          <pre tabindex="0" id="lines"></pre>
+        </section>
+      </main>
+    </div>
+    <dialog>
+      <form method="dialog">
+        <button class="close" aria-label="Close">Close</button>
+      </form>
+      <h2 id="title"></h2>
+      <div id="fields"></div>
+      <pre id="result" role="status"></pre>
+      <div id="buttons" class="row"></div>
+    </dialog>
+  </body>
+</html>

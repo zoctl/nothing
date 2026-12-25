@@ -27,6 +27,7 @@ the checks on Linux and macOS, `make release` with zgap, and publishes
 | Path | |
 | --- | --- |
 | `cmd/nothing` | the CLI and `nothing agent` |
+| `internal/web` | operator UI, embedded assets and fixed metrics queries |
 | `internal/spec` | the kinds, YAML parsing, validation, `${...}` |
 | `internal/store` | the objects as Raft's state machine: versions, generations, history, watches |
 | `internal/raft` | Raft: elections, replication, snapshots, the HTTP transport |

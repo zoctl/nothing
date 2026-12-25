@@ -19,6 +19,7 @@ nothing logs -f                  # follow every live instance
 nothing logs -f -n 20 '^web-'    # the last 20 lines of each match, then follow
 nothing top                     # htop for the cluster
 nothing ui                      # move around the cluster, as k9s
+nothing web -socket /run/operator/ui.sock -origin https://ops.example.com  # docs/web.md
 nothing rollback service web
 nothing node drain node2
 nothing node gc -dry node2       # unused images and finished instances' files it would remove

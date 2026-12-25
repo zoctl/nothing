@@ -1,0 +1,173 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+const origin = "https://ops.example.com"
+
+type fake func(*http.Request) *http.Response
+
+func (f fake) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+func answer(code int, body string) *http.Response {
+	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+}
+func testHandler(f fake) http.Handler {
+	return handler(&api.Client{Token: "dummy", Addrs: []string{"https://one.example.com", "https://two.example.com"}, HTTP: &http.Client{Transport: f}}, origin, "")
+}
+func get(h http.Handler, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	return w
+}
+func TestWebBoundary(t *testing.T) {
+	h := testHandler(func(r *http.Request) *http.Response {
+		t.Errorf("unexpected upstream %s", r.URL)
+		return answer(500, "")
+	})
+	for _, p := range []string{"/", "/style.css", "/app.js"} {
+		w := get(h, p)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || w.Body.Len() == 0 {
+			t.Fatal(p, w.Code)
+		}
+	}
+	for _, p := range []string{"/v1/watch", "/v1/objects/Secret/demo?reveal=1", "/detail/Node/x%2fy", "/logs/..%2fsecret", "/change"} {
+		if get(h, p).Code < 400 {
+			t.Fatal(p)
+		}
+	}
+	for _, o := range []string{"", "https://wrong.example.com", origin} {
+		r := httptest.NewRequest("POST", "/change", strings.NewReader(`{"action":"start","kind":"Schedule","name":"test"}`))
+		r.Header.Set("Origin", o)
+		if o != origin {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatal(w.Code)
+		}
+	}
+	for _, p := range []string{"127.0.0.1:8080", "@abstract", "relative"} {
+		if Serve(context.Background(), &api.Client{Token: "dummy", Addrs: []string{"test"}}, p, origin, "") == nil {
+			t.Fatal(p)
+		}
+	}
+}
+func TestStateAndFollow(t *testing.T) {
+	h := testHandler(func(r *http.Request) *http.Response {
+		if r.Header.Get("Authorization") != "Bearer dummy" || r.URL.Query().Has("reveal") {
+			t.Error("credentials or query")
+		}
+		switch r.URL.Path {
+		case "/v1/top":
+			return answer(500, `{"error":"offline"}`)
+		case "/v1/objects/Secret/sample":
+			return answer(200, `{"kind":"Secret","name":"sample"}`)
+		case "/v1/instances/demo/logs":
+			if q := r.URL.Query(); q.Get("follow") != "1" || q.Get("lines") != "100" || q.Get("run") != "side" {
+				t.Error(q)
+			}
+			return answer(200, "line\n")
+		}
+		return answer(200, `[]`)
+	})
+	w := get(h, "/state")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "offline") || !strings.Contains(w.Body.String(), `"Node":[]`) {
+		t.Fatal(w.Body)
+	}
+	if get(h, "/detail/Secret/sample?reveal=1").Code != 200 {
+		t.Fatal("secret metadata")
+	}
+	w = get(h, "/logs/demo?run=side&reveal=1")
+	if !w.Flushed || w.Body.String() != "line\n" {
+		t.Fatal(w.Body)
+	}
+}
+
+func TestHistory(t *testing.T) {
+	client := &http.Client{Transport: fake(func(r *http.Request) *http.Response {
+		q := r.URL.Query()
+		if r.URL.Path != "/metrics/api/v1/query_range" || r.Header.Get("Authorization") != "" || q.Get("step") != "180" || q.Get("query") == "arbitrary" {
+			t.Error(r.URL)
+		}
+		if q.Get("query") == expressions["CPU"] {
+			return answer(200, `{"status":"success","data":{"result":[{"metric":{"instance":"worker"},"values":[[1,"33"]]}]}}`)
+		}
+		return answer(503, "offline")
+	})}
+	h := metricsHandler("https://example.com/metrics/", client)
+	if get(h, "/history?hours=72").Code != 404 {
+		t.Fatal("unbounded range")
+	}
+	w := get(h, "/history?hours=6&query=arbitrary")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"CPU"`) || strings.Contains(w.Body.String(), `"Disk"`) {
+		t.Fatal(w.Body)
+	}
+}
+
+func TestIdleStream(t *testing.T) {
+	w := httptest.NewRecorder()
+	f := &stream{ResponseWriter: w}
+	f.open()
+	if !w.Flushed || w.Body.Len() != 0 {
+		t.Fatal("expected headers only")
+	}
+	if _, err := f.Write([]byte("later")); err != nil || w.Body.String() != "later" {
+		t.Fatal(err, w.Body)
+	}
+}
+func TestEditorRoundTrip(t *testing.T) {
+	const doc = `{"kind":"Service","name":"demo","labels":{"group":"blue"},"spec":{"replicas":0,"run":{"exec":"/bin/example"}}}`
+	_, _, body, err := (change{Action: "preview", Document: doc}).request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := spec.ParseJSON(data)
+	if err != nil || o.Ref() != "Service/demo" || o.Labels["group"] != "blue" || !strings.Contains(string(o.Spec), `"replicas":0`) {
+		t.Fatal(o, err)
+	}
+}
+func TestEditsAndNoReplay(t *testing.T) {
+	const doc = "kind: Service\nname: demo\nspec:\n  run: {exec: /bin/example}\n"
+	for _, a := range []change{{Action: "apply", Document: doc + "---\n" + doc}, {Action: "apply", Document: doc, Kind: "Service", Name: "other", Generation: 1}, {Action: "apply", Document: "kind: Secret\nname: demo\nspec: {}"}, {Action: "delete", Kind: "Secret", Name: "demo"}, {Action: "start", Kind: "Workflow", Name: "x/.."}, {Action: "save", Kind: "Instance", Name: "x"}} {
+		if _, _, _, err := a.request(); err == nil {
+			t.Fatal(a.Action)
+		}
+	}
+	for _, tt := range []struct {
+		a    change
+		path string
+	}{{change{Action: "preview", Kind: "Service", Name: "demo", Generation: 3, Document: doc}, "/v1/apply?generation=3&dry=1"}, {change{Action: "apply", Document: doc}, "/v1/apply?generation=0"}, {change{Action: "save", Kind: "Node", Name: "demo"}, "/v1/nodes/demo/spec"}, {change{Action: "start", Kind: "Schedule", Name: "demo"}, "/v1/schedules/demo/run"}} {
+		calls := 0
+		h := testHandler(func(r *http.Request) *http.Response {
+			calls++
+			if r.URL.RequestURI() != tt.path {
+				t.Error(r.URL)
+			}
+			return answer(503, `{"error":"unavailable"}`)
+		})
+		data, _ := json.Marshal(tt.a)
+		r := httptest.NewRequest("POST", "/change", strings.NewReader(string(data)))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if calls != 1 || w.Code != 503 {
+			t.Fatal(calls, w.Code, w.Body)
+		}
+	}
+}

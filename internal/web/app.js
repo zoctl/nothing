@@ -1,0 +1,840 @@
+"use strict";
+const $ = (s) => document.querySelector(s),
+  esc = (s) =>
+    String(s ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";"),
+  json = (v) => JSON.stringify(v, null, 2),
+  ref = (o) => o.kind + "/" + o.name;
+const kinds = [
+    "Node",
+    "Service",
+    "Instance",
+    "Job",
+    "Schedule",
+    "Workflow",
+    "Run",
+    "Route",
+    "Pool",
+    "Config",
+    "Secret",
+  ],
+  editable = [
+    "Service",
+    "Job",
+    "Workflow",
+    "Schedule",
+    "Route",
+    "Pool",
+    "Config",
+  ];
+const date = (s) => (s ? new Date(s).toLocaleString() : "not set"),
+  bytes = (n) =>
+    n == null
+      ? "n/a"
+      : n >= 2 ** 30
+        ? (n / 2 ** 30).toFixed(1) + " GiB"
+        : n >= 2 ** 20
+          ? (n / 2 ** 20).toFixed(1) + " MiB"
+          : (n / 1024).toFixed(1) + " KiB";
+let state = {},
+  objects = new Map(),
+  usage = new Map(),
+  series = {},
+  hours = 1,
+  historyError = "",
+  busy = false,
+  historyID = 0,
+  logAbort,
+  paused = false,
+  buffer = "",
+  selected = "";
+const route = () => location.hash.slice(1),
+  list = (k) => state[k] || [],
+  obj = () => objects.get(route()),
+  children = (o) => [...objects.values()].filter((x) => x.owner === ref(o)),
+  nodes = () => list("Node"),
+  leader = (n) =>
+    !!state.raft?.leader && n.status?.address === state.raft.leader;
+async function fetchOK(path, options) {
+  const r = await fetch(path, options);
+  if (r.status === 401)
+    throw Error("Session expired. Sign in again through the operator page.");
+  if (!r.ok) throw Error((await r.text()).slice(0, 1500) || r.statusText);
+  return r;
+}
+async function api(path, body) {
+  return (
+    await fetchOK(
+      path,
+      body
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : {},
+    )
+  ).json();
+}
+function sample(top) {
+  const next = new Map();
+  for (const { node, usage: u, error } of top || []) {
+    if (!u) {
+      next.set(node, { error });
+      continue;
+    }
+    const old = usage.get(node),
+      dt = (Date.parse(u.time) - Date.parse(old?.time)) / 1000;
+    const cpu = u.cpuTotal
+      ? u.cpuTotal > old?.cpuTotal
+        ? (100 * ((u.cpuBusy || 0) - (old.cpuBusy || 0))) /
+          (u.cpuTotal - old.cpuTotal)
+        : null
+      : (u.cpuPercent ?? null);
+    const mem =
+      u.memTotal && valid(u.memUsed) ? (100 * u.memUsed) / u.memTotal : null;
+    const recent = {};
+    for (const [k, v] of Object.entries({
+      CPU: cpu,
+      Memory: mem,
+      Load: u.load?.[0],
+    })) {
+      recent[k] = [
+        ...(old?.recent?.[k] || []),
+        [Date.parse(u.time) / 1000, v],
+      ].slice(-120);
+    }
+    for (const i of u.instances || []) {
+      const prev = old?.instances?.find(
+        (x) => x.uid === i.uid && x.name === i.name,
+      );
+      if (prev && dt > 0 && i.cpu >= prev.cpu)
+        i.rate = ((i.cpu - prev.cpu) / dt) * 100;
+    }
+    next.set(node, { ...u, cpu, mem, recent });
+  }
+  usage = next;
+}
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const s = await api("state");
+    state = s;
+    sample(state.top);
+    objects = new Map(kinds.flatMap(list).map((o) => [ref(o), o]));
+    sampleServices();
+    draw();
+    $("#pulse").textContent = "Live  " + new Date().toLocaleTimeString();
+    $("#pulse").className = "";
+    if (s.history && !historyID) loadHistory();
+  } catch (e) {
+    $("#pulse").textContent = "Stale";
+    $("#errors").textContent = e.message;
+  } finally {
+    busy = false;
+  }
+}
+async function loadHistory() {
+  if (!state.history) return;
+  const id = ++historyID;
+  try {
+    const data = await api("history?hours=" + hours);
+    if (id !== historyID) return;
+    series = data;
+    historyError =
+      Object.keys(data).length < 9 ? "Some metric queries failed." : "";
+  } catch (e) {
+    if (id !== historyID) return;
+    historyError = e.message;
+    series = {};
+  }
+  draw();
+}
+const traces = (name, key) =>
+  (series[key] || []).filter(
+    (s) =>
+      s.metric.instance === name || s.metric.instance?.split(":")[0] === name,
+  );
+const last = (values) => values?.at(-1)?.[1],
+  valid = (n) => n != null && Number.isFinite(Number(n));
+function value(name, k) {
+  const u = usage.get(name);
+  if (k === "CPU" && valid(u?.cpu)) return u.cpu;
+  if (k === "Memory" && valid(u?.mem)) return u.mem;
+  const nums = traces(name, k)
+    .map((s) => last(s.values))
+    .filter(valid)
+    .map(Number);
+  return nums.length ? Math.max(...nums) : null;
+}
+function units(k, n) {
+  if (!valid(n)) return "n/a";
+  if (["CPU", "Memory", "Disk"].includes(k)) return Math.round(n) + "%";
+  if (k === "Temperature") return Math.round(n) + " °C";
+  return k === "Load" ? Number(n).toFixed(2) : bytes(+n) + "/s";
+}
+function plot(values = [], pct = true) {
+  const points = values.filter((v) => valid(v[1]));
+  if (!points.length) return "<small>No samples</small>";
+  const high = Math.max(pct ? 100 : 0.01, ...points.map((v) => Number(v[1]))),
+    start = points[0][0],
+    width = points.at(-1)[0] - start || 1;
+  const xy = points
+    .map(
+      ([t, n]) =>
+        `${(((t - start) / width) * 300).toFixed(1)},${(98 - (n / high) * 96).toFixed(1)}`,
+    )
+    .join(" ");
+  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true"><polygon points="0,100 ${xy} 300,100" fill="currentColor" opacity=".09"/><polyline points="${xy}" fill="none" stroke="currentColor" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg>`;
+}
+const range = () =>
+  state.history
+    ? `<div class="row">${[1, 6, 24].map((h) => `<button data-hours="${h}" class="${h === hours ? "primary" : ""}">${h}h</button>`).join("")}</div>`
+    : "<small>Last 120 live samples</small>";
+function graphs(n) {
+  return (
+    `<section><div class="between"><h2>Vitals</h2>${range()}</div><div class="grid">` +
+    [
+      "CPU",
+      "Memory",
+      "Disk",
+      "Load",
+      "Temperature",
+      "Receive",
+      "Send",
+      "Read",
+      "Write",
+    ]
+      .map((k) => {
+        let a = traces(n, k);
+        if (!a.length && usage.get(n)?.recent?.[k])
+          a = [{ metric: {}, values: usage.get(n).recent[k], live: true }];
+        return a
+          .map(
+            ({ metric, values, live }) =>
+              `<div class="tile graph ${k.toLowerCase()}"><div class="between"><span>${k} ${esc(metric.mountpoint)}</span><strong>${units(k, last(values))}</strong></div>${plot(values, ["CPU", "Memory", "Disk"].includes(k))}<div class="between"><small>${live ? "Live" : esc(date(values[0]?.[0] * 1000))}</small><small>Peak ${units(k, Math.max(...values.map((v) => v[1]).filter(valid)))}</small></div></div>`,
+          )
+          .join("");
+      })
+      .join("") +
+    "</div></section>"
+  );
+}
+function issue(o) {
+  const s = o.status || {},
+    p = o.spec || {};
+  switch (o.kind) {
+    case "Node":
+      if (!s.ready) return "No heartbeat";
+      if (p.drain || p.unschedulable) return p.drain ? "Draining" : "Cordoned";
+      if (usage.get(o.name)?.error) return usage.get(o.name).error;
+      for (const k of ["Disk", "Memory", "CPU"])
+        if (value(o.name, k) >= 90)
+          return k + " at " + units(k, value(o.name, k));
+      break;
+    case "Service":
+      if (s.message) return s.message;
+      if (
+        s.ready !== (p.every ? s.replicas : (p.replicas ?? 1)) ||
+        s.updated !== s.replicas
+      )
+        return "Check placement, probes and rollout";
+      break;
+    case "Instance":
+      if (
+        p.desired === "run" &&
+        (s.phase === "lost" ||
+          s.phase === "failed" ||
+          s.phase === "pending" ||
+          (s.phase === "running" &&
+            !s.ready &&
+            o.owner?.startsWith("Service/")))
+      )
+        return s.message || s.phase + " · inspect tasks and logs";
+      break;
+    case "Run":
+    case "Job":
+      if (s.phase === "failed") return s.message || "Failed · inspect attempts";
+      break;
+    case "Route":
+      if (!objects.has("Service/" + p.service)) return "Service not found";
+      break;
+    default:
+      return s.message || "";
+  }
+  return "";
+}
+function describe(o) {
+  const s = o.status || {},
+    p = o.spec || {},
+    u = usage
+      .get(p.node)
+      ?.instances?.find((i) => i.uid === o.uid && i.name === o.name);
+  switch (o.kind) {
+    case "Node":
+      return [s.ready ? "Ready" : "Offline", `${s.os} / ${s.arch} · ${s.ip}`];
+    case "Service":
+      return [
+        `${s.ready ?? 0}/${p.every ? (s.replicas ?? 0) : (p.replicas ?? 1)} ready`,
+        `${s.updated ?? 0} updated · g${o.generation}`,
+      ];
+    case "Instance":
+      return [
+        s.phase || "pending",
+        `${p.node || "unplaced"} · ${s.restarts || 0} restarts` +
+          (u?.procs
+            ? ` · ${units("CPU", u.rate)} CPU · ${bytes(u.memory)}`
+            : ""),
+      ];
+    case "Route":
+      return [p.service, p.host + (p.path || "/")];
+    case "Pool":
+      return [`${s.desired ?? 0} desired`, `${p.min ?? 0} to ${p.max} nodes`];
+    case "Schedule":
+      return [p.suspend ? "Paused" : p.cron, "Next " + date(s.next)];
+    case "Config":
+    case "Secret":
+      return [
+        `${Object.keys(p.data || {}).length} keys`,
+        o.kind === "Secret" ? "Values hidden" : "g" + o.generation,
+      ];
+    case "Workflow":
+      return [`${Object.keys(p.jobs || {}).length} jobs`, "g" + o.generation];
+    default:
+      return [s.phase || "pending", date(s.finished || s.started || o.created)];
+  }
+}
+const lamp = (bad) => `<i class="lamp ${bad ? "warn" : "ok"}"></i>`;
+function rows(all) {
+  if (!all.length) return '<p class="empty">No matches</p>';
+  return all
+    .map((o) => {
+      const [phase, more] = describe(o),
+        bad = issue(o);
+      return `<a class="item" href="#${esc(ref(o))}"><strong>${lamp(bad)}${esc(o.name)}</strong><small>${esc(o.kind)}${o.owner ? " · " + esc(o.owner) : ""}</small><span>${esc(phase)}</span><small>${esc(more)}</small>${bad ? `<div class="sub warn">${esc(bad)}</div>` : ""}</a>`;
+    })
+    .join("");
+}
+function tile(o) {
+  const n = o.name,
+    u = usage.get(n),
+    bad = issue(o);
+  return (
+    `<a class="tile" href="#Node/${esc(n)}"><div class="between"><strong>${lamp(bad)}${esc(n)}</strong><small>${leader(o) ? "LEADER" : state.raft?.peers?.includes(o.status?.address) ? "VOTER" : "WORKER"}</small></div><p class="sub">${esc(o.status?.ip)} · ${esc(o.status?.os)} · ${u?.cpus ?? "?"} cores</p>` +
+    ["CPU", "Memory", "Disk"]
+      .map((k) => {
+        const line = traces(n, k).sort(
+            (a, b) => last(b.values) - last(a.values),
+          )[0],
+          v = value(n, k);
+        return `<div class="meter ${k.toLowerCase()}" title="${esc(line?.metric.mountpoint || (!line ? "Live samples" : hours + "h"))}"><span>${k}</span>${plot(line?.values || u?.recent?.[k])}<span>${units(k, v)}</span></div>`;
+      })
+      .join("") +
+    `<div class="sub ${bad ? "warn" : ""}">${esc(bad || `${bytes(u?.memUsed)} / ${bytes(u?.memTotal)} · load ${u?.load?.[0] ?? "n/a"}`)}</div></a>`
+  );
+}
+const fold = (label, v, open = false) =>
+  `<details ${open ? "open" : ""}><summary>${esc(label)}</summary><pre>${esc(json(v))}</pre></details>`;
+function overview() {
+  const raft = state.raft || {},
+    bad = [...objects.values()].filter(issue),
+    ready = nodes().filter((n) => n.status?.ready).length,
+    svc = list("Service"),
+    lead = nodes().find(leader)?.name || raft.leader;
+  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span></div>
+${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
+}
+const btn = (action, label, cls = "") =>
+  `<button class="${cls}" data-action="${action}">${label}</button>`;
+// A single apply can create multiple objects with the same store index.
+const serviceKey = (o) => o.name + ":" + o.uid,
+  health = new Map();
+function sampleServices() {
+  const live = new Set();
+  for (const o of list("Service")) {
+    live.add(serviceKey(o));
+    const replicas = children(o).filter(
+      (i) => i.kind === "Instance" && i.status?.phase === "running",
+    );
+    const samples = replicas.map((i) =>
+      usage
+        .get(i.spec.node)
+        ?.instances?.find((x) => x.uid === i.uid && x.name === i.name),
+    );
+    function total(key) {
+      return samples.length && samples.every((x) => x?.procs && valid(x[key]))
+        ? samples.reduce((n, x) => n + x[key], 0)
+        : null;
+    }
+    const values = health.get(serviceKey(o)) || {};
+    for (const [k, v] of Object.entries({
+      Ready: o.status?.ready,
+      CPU: total("rate"),
+      RSS: total("memory"),
+    }))
+      values[k] = [...(values[k] || []), [Date.now() / 1000, v]].slice(-120);
+    health.set(serviceKey(o), values);
+  }
+  for (const id of health.keys()) if (!live.has(id)) health.delete(id);
+}
+function serviceGraphs(o) {
+  return (
+    '<div class="grid">' +
+    Object.entries(health.get(serviceKey(o)) || {})
+      .map(([k, v]) => {
+        const n = last(v),
+          label = !valid(n)
+            ? "n/a"
+            : k === "RSS"
+              ? bytes(n)
+              : k === "CPU"
+                ? units(k, n)
+                : n;
+        return `<div class="tile graph ${k === "RSS" ? "memory" : ""}"><div class="between">${k}<strong>${esc(label)}</strong></div>${plot(v, false)}<small>Since ${esc(date(v[0][0] * 1000))} · ${k === "CPU" ? "100% per core" : k === "Ready" ? "replicas" : "resident memory"}</small></div>`;
+      })
+      .join("") +
+    "</div>"
+  );
+}
+function detail(o) {
+  const k = o.kind,
+    n = o.name,
+    s = o.status || {},
+    p = o.spec || {},
+    u = usage.get(n),
+    bad = issue(o);
+  let related = children(o),
+    actions = "",
+    extra = "";
+  if (k === "Node") {
+    related = list("Instance").filter((i) => i.spec.node === n);
+    actions =
+      btn("node", "Edit scheduling") + btn("inspect", "Preview cleanup");
+    extra =
+      `<section class="row">${[
+        s.ip,
+        s.os,
+        s.arch,
+        s.version,
+        u?.uptime ? Math.floor(u.uptime / 3600) + "h uptime" : null,
+        u?.procs ? u.procs + " processes" : null,
+        bytes(u?.memUsed) + " / " + bytes(u?.memTotal),
+      ]
+        .filter(Boolean)
+        .map((x) => `<span class="pill">${esc(x)}</span>`)
+        .join("")}</section>` + graphs(n);
+  }
+  if (k === "Service") {
+    related.push(...list("Route").filter((x) => x.spec.service === n));
+    extra = `<section><h2>${esc(describe(o).join(" · "))}</h2>${serviceGraphs(o)}</section>`;
+  }
+  if (k === "Route")
+    extra = `<a href="#Service/${esc(p.service)}">Open ${esc(p.service)}</a>`;
+  if (k === "Instance")
+    extra = `<section><a href="#Node/${esc(p.node)}">Node · ${esc(p.node)}</a></section>`;
+  if (["Service", "Job", "Instance"].includes(k))
+    actions += btn("logs", "Live logs", "primary");
+  if (["Schedule", "Workflow"].includes(k)) actions += btn("start", "Run now");
+  if (
+    ["Job", "Run"].includes(k) &&
+    !["failed", "succeeded", "cancelled"].includes(s.phase)
+  )
+    actions += btn("cancel", "Cancel");
+  if (k === "Run")
+    actions +=
+      btn("approve", "Approve job") +
+      btn("retry", "Retry failed") +
+      btn("rerun", "Rerun");
+  if (editable.includes(k) && !o.owner)
+    actions +=
+      btn("edit", "Edit") +
+      btn("history", "Revisions") +
+      btn("delete", "Delete", "bad");
+  return `<div class="eyebrow"><a href="#${k}">${k}s</a> / g${o.generation || 0}</div><h1>${esc(n)}</h1>${o.owner ? `<a class="pill" href="#${esc(o.owner)}">${esc(o.owner)}</a>` : ""}<section class="row">${actions}</section>${bad ? `<section class="warn">${esc(bad)}</section>` : ""}${extra}${related.length ? `<section><h2>Related · ${related.length}</h2>${rows(related)}</section>` : ""}${fold("Status", s, true)}${fold("Spec", p)}${fold("Metadata", { ...o, spec: undefined, status: undefined })}`;
+}
+function draw() {
+  const q = $("#find").value.trim().toLowerCase(),
+    r = route(),
+    kind = r.split("/")[0];
+  $("#errors").textContent = [
+    ...Object.entries(state.errors || {}).map(([k, v]) => k + ": " + v),
+    historyError,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  $("nav").innerHTML = ["", ...kinds]
+    .map(
+      (k) =>
+        `<a href="#${k}" class="${kind === k ? "current" : ""}">${k ? k + "s" : "Overview"} <b>${k ? list(k).length : ""}</b></a>`,
+    )
+    .join("");
+  const opened = [...document.querySelectorAll("#view details[open]")].map(
+      (x) => x.firstChild.textContent,
+    ),
+    same = $("#view").dataset.route === r;
+  let html;
+  if (q)
+    html =
+      "<h1>Search</h1>" +
+      rows(
+        [...objects.values()].filter((o) =>
+          [ref(o), o.owner, JSON.stringify(o.labels), ...describe(o), issue(o)]
+            .join(" ")
+            .toLowerCase()
+            .includes(q),
+        ),
+      );
+  else if (!r) html = overview();
+  else if (r === "Issues")
+    html = "<h1>Investigate</h1>" + rows([...objects.values()].filter(issue));
+  else if (obj()) html = detail(obj());
+  else if (kinds.includes(r))
+    html =
+      `<div class="eyebrow">Inventory / ${list(r).length}</div><h1>${r}s</h1>` +
+      rows(
+        list(r)
+          .slice()
+          .sort(
+            (a, b) =>
+              Number(!!issue(b)) - Number(!!issue(a)) ||
+              (["Run", "Job"].includes(r)
+                ? b.version - a.version
+                : a.name.localeCompare(b.name)),
+          ),
+      );
+  else html = '<p>Object not found. <a href="#">Back to overview</a></p>';
+  $("#view").innerHTML = html;
+  $("#view").dataset.route = r;
+  if (same)
+    document
+      .querySelectorAll("#view details")
+      .forEach((x) => (x.open = opened.includes(x.firstChild.textContent)));
+  if (logAbort) syncLogs();
+}
+// A log stays attached across health refreshes. Switch only if the instance disappears.
+function closeLogs() {
+  logAbort?.abort();
+  logAbort = null;
+  selected = "";
+  $("#terminal").hidden = true;
+  $("#lines").textContent = buffer = "";
+}
+function display() {
+  if (paused) return;
+  const filter = $("#filter").value.toLowerCase(),
+    el = $("#lines");
+  el.textContent = filter
+    ? buffer
+        .split("\n")
+        .filter((x) => x.toLowerCase().includes(filter))
+        .join("\n")
+    : buffer;
+  el.scrollTop = el.scrollHeight;
+}
+async function stream(name) {
+  logAbort?.abort();
+  logAbort = new AbortController();
+  const signal = logAbort.signal;
+  selected = name;
+  buffer = "";
+  paused = false;
+  $("#pause").textContent = "Pause";
+  display();
+  $("#stream").textContent = name ? "Connecting · " + name : "No instances";
+  if (!name) return;
+  try {
+    const r = await fetchOK(
+      "logs/" +
+        encodeURIComponent(name) +
+        "?run=" +
+        encodeURIComponent($("#task").value),
+      { signal },
+    );
+    if (signal.aborted) return;
+    $("#stream").textContent = "Following · " + name;
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done || signal.aborted) break;
+      buffer = (buffer + value).slice(-256000);
+      display();
+    }
+  } catch (e) {
+    if (signal.aborted) return;
+    $("#stream").textContent = e.message;
+    if (e.message.startsWith("Session expired")) return;
+    setTimeout(() => {
+      if (!signal.aborted) stream(name);
+    }, 10000);
+    return;
+  }
+  if (!signal.aborted) {
+    $("#stream").textContent = "Reconnecting · last 100 lines";
+    setTimeout(() => {
+      if (!signal.aborted) stream(name);
+    }, 2000);
+  }
+}
+function syncLogs() {
+  const o = obj();
+  if (!o) return closeLogs();
+  const ins =
+    o.kind === "Instance"
+      ? [o]
+      : children(o)
+          .filter((i) => i.kind === "Instance")
+          .sort((a, b) => b.uid - a.uid);
+  const source = $("#source");
+  source.innerHTML = ins
+    .map(
+      (i) =>
+        `<option value="${esc(i.name)}">${esc(i.name + " · " + i.spec.node)}</option>`,
+    )
+    .join("");
+  if (ins.some((i) => i.name === selected)) source.value = selected;
+  if (!logAbort || source.value !== selected) switchLogs();
+}
+function switchLogs() {
+  const name = $("#source").value,
+    i = objects.get("Instance/" + name);
+  $("#task").innerHTML = [
+    "main",
+    ...(i?.spec?.template?.sidecars || []).map((s) => s.name),
+  ]
+    .map((t) => `<option>${esc(t)}</option>`)
+    .join("");
+  stream(name);
+}
+$("#source").onchange = switchLogs;
+$("#task").onchange = () => stream(selected);
+$("#closeLogs").onclick = () => {
+  closeLogs();
+  $("[data-action=logs]")?.scrollIntoView({ block: "center" });
+};
+$("#filter").oninput = display;
+$("#pause").onclick = (e) => {
+  paused = !paused;
+  e.target.textContent = paused ? "Resume" : "Pause";
+  display();
+};
+const dialog = $("dialog");
+let revision = 0;
+function modal(title, fields) {
+  ++revision;
+  $("#title").textContent = title;
+  $("#fields").innerHTML = fields;
+  $("#buttons").replaceChildren();
+  $("#result").textContent = "";
+  if (!dialog.open) dialog.showModal();
+}
+dialog.onclose = () => {
+  if (dialog.open) return;
+  ++revision;
+  $("#fields").replaceChildren();
+};
+function button(title, fn) {
+  const id = revision,
+    b = document.createElement("button");
+  b.textContent = title;
+  b.className = "primary";
+  b.onclick = async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      await fn(id);
+    } catch (e) {
+      if (id === revision) $("#result").textContent = e.message;
+    } finally {
+      b.disabled = false;
+    }
+  };
+  $("#buttons").append(b);
+  return b;
+}
+function ready(title, request) {
+  button(title, async (id) => {
+    const result = await api("change", request());
+    if (id === revision) {
+      modal("Result", `<pre>${esc(json(result))}</pre>`);
+      if (result?.run)
+        $("#fields").insertAdjacentHTML(
+          "beforeend",
+          `<a href="#Run/${esc(result.run)}">Open run</a>`,
+        );
+    }
+    refresh();
+  });
+}
+function editor(o) {
+  const original = o
+    ? { kind: o.kind, name: o.name, labels: o.labels, spec: o.spec }
+    : {
+        kind: "Service",
+        name: "example",
+        spec: { replicas: 0, run: { exec: "/bin/example" } },
+      };
+  modal(
+    o ? "Edit " + ref(o) : "Create an object",
+    '<p>One YAML or JSON document. Preview before applying. Use Secret references for credentials.</p><textarea aria-label="Object" spellcheck="false"></textarea>',
+  );
+  const area = $("textarea");
+  area.value = json(original);
+  let confirm;
+  area.oninput = () => {
+    confirm?.remove();
+    $("#result").textContent = "";
+  };
+  button("Preview", async (id) => {
+    confirm?.remove();
+    const document = area.value,
+      req = {
+        action: "preview",
+        document,
+        kind: o?.kind,
+        name: o?.name,
+        generation: o?.generation || 0,
+      };
+    const result = await api("change", req);
+    if (id !== revision || area.value !== document) return;
+    $("#result").textContent = json(result);
+    if (result[0]?.action !== "unchanged")
+      confirm = button("Apply " + result[0].ref, async (id) => {
+        const response = await api("change", { ...req, action: "apply" });
+        if (id === revision) {
+          dialog.close();
+          location.hash = response[0].ref;
+        }
+        refresh();
+      });
+  });
+}
+async function action(a) {
+  const o = obj();
+  if (!o) return;
+  const target = { kind: o.kind, name: o.name },
+    name = ref(o);
+  if (a === "logs") {
+    $("#terminal").hidden = false;
+    syncLogs();
+    $("#terminal").scrollIntoView();
+    return;
+  }
+  if (a === "edit") return editor(o);
+  if (a === "history") {
+    modal("Revisions · " + name, "Loading");
+    const id = revision;
+    const current = await api("detail/" + name);
+    if (id !== revision) return;
+    $("#fields").innerHTML =
+      (current.history || [])
+        .map((h) => fold("g" + h.generation + " · " + date(h.time), h.spec))
+        .join("") || "No earlier specs";
+    for (const h of current.history || [])
+      button("Review g" + h.generation, () => {
+        modal(
+          "Roll back " + name + " to g" + h.generation + "?",
+          fold("Spec", h.spec, true),
+        );
+        ready("Roll back", () => ({
+          ...target,
+          action: "rollback",
+          generation: h.generation,
+        }));
+      });
+    return;
+  }
+  if (a === "node") {
+    modal(
+      "Scheduling · " + o.name,
+      `<p>Drain moves workloads away. Agent labels and capacity are reported by the host.</p><select aria-label="Scheduling"><option value="open">Accept placements</option><option value="cordon">Cordon · no new placements</option><option value="drain">Drain · move workloads</option></select>`,
+    );
+    const s = $("#fields select");
+    s.value = o.spec?.drain
+      ? "drain"
+      : o.spec?.unschedulable
+        ? "cordon"
+        : "open";
+    button("Review", () => {
+      const mode = s.value;
+      modal("Update " + name + "?", esc(s.selectedOptions[0].textContent));
+      ready("Save scheduling", () => ({
+        ...target,
+        action: "save",
+        node: { unschedulable: mode !== "open", drain: mode === "drain" },
+      }));
+    });
+    return;
+  }
+  if (a === "inspect") {
+    modal("Preview cleanup · " + name, "Loading");
+    const id = revision,
+      result = await api("change", { ...target, action: a });
+    if (id !== revision) return;
+    $("#fields").innerHTML = fold("Eligible now", result, true);
+    ready("Collect eligible files now", () => ({
+      ...target,
+      action: "collect",
+    }));
+    return;
+  }
+  let fields = "This changes the live cluster.";
+  if (a === "delete")
+    fields = `Type ${esc(o.name)} to delete it and its dependents. <input aria-label="Confirm name" id="verify">`;
+  if (a === "approve") fields = '<label>Job <input id="job" required></label>';
+  if (a === "start" && o.kind === "Workflow")
+    fields =
+      '<label>Inputs (JSON) <input id="inputs" value="{}"></label><label>Deduplication key <input id="key"></label><label>Priority <input id="priority" type="number" value="0"></label>';
+  modal(a + " · " + name + "?", fields);
+  ready("Confirm " + a, () => {
+    if (a === "delete" && $("#verify").value !== o.name)
+      throw Error("Name does not match");
+    return {
+      ...target,
+      action: a,
+      job: $("#job")?.value,
+      inputs: JSON.parse($("#inputs")?.value || "{}"),
+      key: $("#key")?.value,
+      priority: Number($("#priority")?.value || 0),
+    };
+  });
+}
+$("#view").onclick = (e) => {
+  const d = e.target.dataset;
+  if (d.action)
+    action(d.action).catch((e) => ($("#result").textContent = e.message));
+  if (d.hours) {
+    hours = Number(d.hours);
+    series = {};
+    loadHistory();
+    draw();
+  }
+};
+$("#find").oninput = () => {
+  closeLogs();
+  draw();
+};
+$("#new").onclick = () => editor();
+function navigate() {
+  closeLogs();
+  dialog.close();
+  $("#find").value = "";
+  draw();
+  scrollTo(0, 0);
+}
+window.onhashchange = navigate;
+document.addEventListener("click", (e) => {
+  if (e.target.closest("a")?.getAttribute("href") === "#" + route()) navigate();
+});
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key === "/" &&
+    !dialog.open &&
+    !e.target.matches("input,textarea,select")
+  ) {
+    e.preventDefault();
+    $("#find").focus();
+  }
+});
+refresh();
+setInterval(refresh, 6000);
+setInterval(loadHistory, 60000);

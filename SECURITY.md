@@ -8,6 +8,9 @@ one before anything is made public. Only the latest release is fixed.
 
 ## What isn't a hole
 
+- The [operator UI](docs/web.md) grants the same control as the cluster
+  token. Its Unix socket has no login of its own. Protect the socket,
+  require authentication on every request and keep it off the public web.
 - The cluster token is root. Whoever has it runs anything on every node,
   reads every Secret (`?reveal=1`) and adds and removes servers. The
   scrape token made from it reads the metrics and the targets only, and

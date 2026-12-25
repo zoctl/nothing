@@ -31,6 +31,7 @@ import (
 	"github.com/zoctl/nothing/internal/node"
 	"github.com/zoctl/nothing/internal/server"
 	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/web"
 )
 
 var version = "dev"
@@ -53,6 +54,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          every node's CPU, memory and load, and its
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
+  nothing web -socket PATH -origin URL [-metrics URL]  private browser UI
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys
@@ -172,6 +174,15 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return nil
 	case "get":
 		return get(ctx, out, cli(), args)
+	case "web":
+		fs := flag.NewFlagSet("web", flag.ExitOnError)
+		socket := fs.String("socket", "", "Unix socket in a private directory")
+		origin := fs.String("origin", "", "HTTPS origin of the authenticating proxy")
+		metrics := fs.String("metrics", "", "Prometheus base URL for node history")
+		if len(parse(fs, args)) != 0 {
+			return errors.New("web takes flags only")
+		}
+		return web.Serve(ctx, cli(), *socket, *origin, *metrics)
 	case "ui":
 		return runUI(ctx, out, cli(), args)
 	case "top":
