@@ -109,6 +109,8 @@ func (s *sim) cacheIsTrue() {
 		var fresh any
 		var err error
 		switch e.from.Kind {
+		case spec.KindRoute:
+			fresh, err = spec.Decode[spec.RouteSpec, spec.RouteStatus](e.from)
 		case spec.KindService:
 			fresh, err = spec.Decode[spec.ServiceSpec, spec.ServiceStatus](e.from)
 		case spec.KindJob:

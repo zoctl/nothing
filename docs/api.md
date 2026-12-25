@@ -109,7 +109,8 @@ older entries drop off even if a reader hasn't seen them.
 `created`, `deleted` and `spec` mark object and generation changes. Other
 entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
 `notReady`, `restarted`, rollout guard changes (`rolloutStarted`,
-`rolloutReady`, `rolloutIncomplete`, `rolledBack`) and controller progress
+`rolloutReady`, `rolloutIncomplete`, `rolledBack`), staged Route changes
+(`canaryStep`, `canaryPromoted`, `canaryRolledBack`) and controller progress
 (`status`). A guarded rollback records both `spec` and `rolledBack` at the
 new generation. Events use the batch timestamp and contain no specs,
 labels, Secret values, outputs or status messages.

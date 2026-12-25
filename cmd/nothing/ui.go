@@ -673,13 +673,18 @@ func (u *ui) enter(v *uiView, o *spec.Object) {
 				return s.Node == name
 			}})
 	case spec.KindRoute:
-		var r spec.RouteSpec
-		json.Unmarshal(o.Spec, &r)
+		route, err := spec.Decode[spec.RouteSpec, spec.RouteStatus](o)
+		if err != nil {
+			u.describe(o, false)
+			return
+		}
+		r := route.Spec
 		svc := spec.KindService + "/" + r.Service
 		scope, canary := svc, ""
 		if r.CanaryService != "" {
 			canary = spec.KindService + "/" + r.CanaryService
-			scope += fmt.Sprintf(" + %d%% %s", r.CanaryPercent, canary)
+			weight, _ := spec.CanaryTraffic(route)
+			scope += fmt.Sprintf(" + %d%% %s", weight, canary)
 		}
 		u.push(&uiView{mode: modeList, kind: spec.KindInstance, scope: scope, sortBy: "name",
 			match: func(x *spec.Object) bool {

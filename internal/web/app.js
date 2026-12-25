@@ -272,6 +272,13 @@ function issue(o) {
   }
   return "";
 }
+function canaryLabel(o) {
+  const p = o.spec, s = o.status || {};
+  if (!p.canarySteps) return `${p.canaryPercent}% ${p.canaryService}`;
+  const phase = s.generation === o.generation && s.phase ? s.phase : "inactive";
+  const weight = ["observing", "promoted"].includes(phase) ? s.weight : 0;
+  return `${weight}% ${p.canaryService} (${phase})`;
+}
 function describe(o) {
   const s = o.status || {},
     p = o.spec || {},
@@ -302,7 +309,7 @@ function describe(o) {
     case "Route":
       return [
         p.canaryService
-          ? `${p.service} + ${p.canaryPercent}% ${p.canaryService}`
+          ? `${p.service} + ${canaryLabel(o)}`
           : p.service,
         p.host + (p.path || "/"),
       ];
@@ -458,7 +465,9 @@ function detail(o) {
   if (k === "Route") {
     extra = `<a href="#Service/${esc(p.service)}">Open ${esc(p.service)}</a>`;
     if (p.canaryService)
-      extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(p.canaryPercent)}% ${esc(p.canaryService)}</a>`;
+      extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(canaryLabel(o))}</a>`;
+    if (p.canarySteps && s.generation === o.generation && s.reason)
+      extra += `: ${esc(s.reason)}`;
   }
   if (k === "Instance")
     extra = `<section><a href="#Node/${esc(p.node)}">Node · ${esc(p.node)}</a></section>`;

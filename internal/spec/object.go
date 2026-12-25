@@ -124,7 +124,7 @@ type (
 	Service  = Typed[ServiceSpec, ServiceStatus]
 	Job      = Typed[JobSpec, JobStatus]
 	Schedule = Typed[ScheduleSpec, ScheduleStatus]
-	Route    = Typed[RouteSpec, struct{}]
+	Route    = Typed[RouteSpec, RouteStatus]
 	Secret   = Typed[SecretSpec, struct{}]
 	Config   = Typed[ConfigSpec, struct{}]
 	Node     = Typed[NodeSpec, NodeStatus]

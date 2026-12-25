@@ -84,6 +84,11 @@ func parseDoc(raw any) (*Object, error) {
 	o := &Object{Meta: Meta{Kind: kind, Name: d.Name, Labels: map[string]string(d.Labels)}}
 	if kind == KindRoute {
 		fields, _ := d.Spec.(map[string]any)
+		if _, steps := fields["canarySteps"]; steps {
+			if _, percent := fields["canaryPercent"]; percent || fields["canarySteps"] == nil {
+				return nil, errors.New("use nonempty canarySteps instead of canaryPercent")
+			}
+		}
 		if _, present := fields["canaryPercent"]; present && fields["canaryService"] == nil {
 			return nil, errors.New("canaryPercent requires canaryService")
 		}
@@ -614,7 +619,7 @@ func (r *RouteSpec) validate() error {
 	if err := ValidName(r.Service, maxName(KindService)); err != nil {
 		return fmt.Errorf("service: %w", err)
 	}
-	if r.CanaryService != "" || r.CanaryPercent != 0 {
+	if r.CanaryService != "" || r.CanaryPercent != 0 || r.CanarySteps != nil {
 		if r.Port == "" {
 			return errors.New("canaryService requires a named port")
 		}
@@ -624,7 +629,24 @@ func (r *RouteSpec) validate() error {
 		if r.CanaryService == r.Service {
 			return errors.New("canaryService must differ from service")
 		}
-		if r.CanaryPercent < 1 || r.CanaryPercent > 99 {
+		if r.CanarySteps != nil {
+			if r.CanaryPercent != 0 || len(r.CanarySteps) == 0 {
+				return errors.New("use nonempty canarySteps instead of canaryPercent")
+			}
+			last := 0
+			for _, step := range r.CanarySteps {
+				if step.Weight <= last || step.Weight > 100 {
+					return errors.New("canarySteps weights must increase from 1 through 100")
+				}
+				if step.Weight < 100 && step.Observe.D() < time.Second || step.Weight == 100 && step.Observe != 0 {
+					return errors.New("canarySteps need observe of at least 1s except at 100, which takes no observe")
+				}
+				last = step.Weight
+			}
+			if last != 100 {
+				return errors.New("canarySteps must end at 100")
+			}
+		} else if r.CanaryPercent < 1 || r.CanaryPercent > 99 {
 			return errors.New("canaryPercent must be between 1 and 99")
 		}
 	}

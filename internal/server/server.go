@@ -74,7 +74,7 @@ type Server struct {
 	beats       map[string]time.Time
 	leases      map[int64]time.Time  // KV leases' last keepalive, on the leader
 	gone        map[string]time.Time // nodes whose machines a pool ended, on the leader
-	leading     bool
+	leaderTerm  uint64               // controller loop only
 	leaderSince time.Time
 	watched     map[string]*watched // each kind's objects as the agents' watch sends them
 
@@ -362,15 +362,13 @@ func (s *Server) loop() {
 			return
 		case <-time.After(20 * time.Millisecond): // let a burst of writes land
 		}
-		if !s.raft.Ready() {
-			s.mu.Lock()
-			s.leading = false
-			s.mu.Unlock()
+		term := s.raft.ReadyTerm()
+		if term == 0 {
 			continue
 		}
 		s.mu.Lock()
-		fresh := !s.leading
-		if !s.leading {
+		fresh := s.leaderTerm != term
+		if fresh {
 			// A new leader has no heartbeats yet: give every node a full TTL.
 			now := time.Now()
 			objs, _ := s.store.List(spec.KindNode, nil)
@@ -378,7 +376,7 @@ func (s *Server) loop() {
 				s.beats[o.Name] = now
 			}
 			s.leaderSince = now
-			s.leading = true
+			s.leaderTerm = term
 		}
 		s.mu.Unlock()
 		if err := s.tick(ctx); err != nil && ctx.Err() == nil {
@@ -406,6 +404,11 @@ func (s *Server) tick(ctx context.Context) error {
 		}
 		v, errs = s.views.Load(s.store)
 		s.controllerClock(v)
+	}
+	if len(errs) == 0 {
+		if err := s.observeCanaries(ctx, v); err != nil {
+			return err
+		}
 	}
 	for _, err := range errs {
 		s.cfg.Logf("controllers: %v", err)

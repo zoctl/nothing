@@ -33,6 +33,7 @@ func (r *eventRing) add(e ClusterEvent) {
 	// not necessarily from one of our own constants.
 	switch e.Type {
 	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted",
+		"canaryStep", "canaryPromoted", "canaryRolledBack",
 		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack",
 		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
 		spec.PhaseStopped, spec.PhaseLost, spec.JobCancelled:
@@ -122,6 +123,18 @@ func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Objec
 		}
 		if o.Kind == spec.KindJob && a.Attempts != b.Attempts && a.Phase == b.Phase {
 			emit("status")
+		}
+	case spec.KindRoute:
+		a, b := eventStates[spec.RouteStatus](before, after)
+		if a.Phase != b.Phase || a.Weight != b.Weight {
+			switch b.Phase {
+			case "observing":
+				emit("canaryStep")
+			case "promoted":
+				emit("canaryPromoted")
+			case "rolledBack":
+				emit("canaryRolledBack")
+			}
 		}
 	case spec.KindService:
 		type rollout struct {

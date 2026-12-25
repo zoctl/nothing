@@ -83,3 +83,52 @@ never retries writes on a split Route or retries across Services.
 
 Remove both canary fields to roll back. To promote, also change `service`
 to `web-next`.
+
+### Stage a canary
+
+Upgrade every server and ingress supervisor first. Deploy both Services
+before applying the Route. Each needs a positive fixed replica count (not
+`every`), a `ready` probe and the named port. Use `canarySteps` instead
+of `canaryPercent`:
+
+```yaml
+kind: Route
+name: web
+spec:
+  host: web.example.com
+  service: web
+  canaryService: web-next
+  port: http
+  canarySteps:
+    - {weight: 5, observe: 2m}
+    - {weight: 25, observe: 5m}
+    - {weight: 100}
+```
+
+Weights increase from 1 through 100 and must end at 100. Each earlier
+step needs at least `1s` of observation. A single `{weight: 100}` switches
+all at once when ready. No CLI session needs to stay connected.
+
+- A new Route spec pins both Service UIDs and generations. The leader
+  waits at 0% until all wanted replicas on both sides are current, running
+  and ready through `minReady`, on ready nodes with fresh heartbeats, IPs
+  and no drain. It commits each step to Raft before starting its timer.
+  A new leader keeps the weight and restarts the observation window after
+  fresh heartbeats. A missing or unhealthy primary holds the weight and
+  resets the timer. A different primary revision can't resume that plan.
+- After traffic starts, losing canary readiness, replacing a canary backend
+  or changing the canary Service spec sends traffic back to the primary,
+  even after 100%. A change of canary revision also cancels a waiting plan.
+  Each ingress checks the ready canary set against the leader's before
+  using it. Watches can lag. A disconnected ingress may serve its last
+  view. Without quorum the controller can't commit a change.
+- `nothing get routes` shows the committed weight and phase, not actual
+  request counts. Inspect `status` for the pins, reason and observation
+  start. These are readiness checks, not HTTP error, latency or traffic
+  checks. A step can pass without a request. Test the real path separately.
+- To finish, change `service` to `web-next` and remove `canaryService` and
+  `canarySteps` before retiring `web`. To abort, remove those fields but
+  keep `service: web`. Traffic rollback never undoes a Service or migration.
+  Reapplying the same spec or editing labels doesn't restart a failed plan.
+  Restoring a staged spec from Route history or `snapshot recover` leaves it
+  inactive at 0%. To retry, apply a primary-only Route, then the staged one.

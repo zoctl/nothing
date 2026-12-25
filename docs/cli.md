@@ -426,8 +426,9 @@ nothing snapshot recover -isolated -in backup.enc -key-file recovery.key \
   under the fresh token, advancing its generation. Without Secrets there's
   no way to authenticate the old token. This doesn't rotate credentials
   inside Secrets, Configs, KV data or workload specs.
-- Recovery clears Node statuses, marks unfinished and lost Instances
-  stopped in the copy, and cancels unfinished maintenance Jobs. Stable
+- Recovery clears Node statuses, disables [staged canaries](network.md#stage-a-canary),
+  marks unfinished and lost Instances stopped in the copy, and cancels
+  unfinished maintenance Jobs. Fixed splits and stable
   node bindings remain. If the backup has Pools, recovery refuses unless
   you add `-omit-pools`. This leaves all Pools out of the seed so a new
   leader can't replay cloud operations. Review and reapply them separately.

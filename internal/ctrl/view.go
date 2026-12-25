@@ -36,6 +36,7 @@ type View struct {
 	Atomic bool
 
 	Services  map[string]*spec.Service
+	Routes    map[string]*spec.Route
 	Jobs      map[string]*spec.Job
 	Schedules map[string]*spec.Schedule
 	Nodes     map[string]*spec.Node
@@ -104,6 +105,8 @@ func (c *Cache) Load(st *store.Store) (*View, []error) {
 			}
 		}
 	}
+	v.Routes = make(map[string]*spec.Route)
+	load(spec.KindRoute, func(o *spec.Object) error { return into(c, next, v.Routes, o) })
 	load(spec.KindService, func(o *spec.Object) error { return into(c, next, v.Services, o) })
 	load(spec.KindJob, func(o *spec.Object) error { return into(c, next, v.Jobs, o) })
 	load(spec.KindSchedule, func(o *spec.Object) error { return into(c, next, v.Schedules, o) })

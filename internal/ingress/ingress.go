@@ -144,6 +144,7 @@ func (s *splitWrite) close() {
 // backend is what a route needs of an instance: every watch brings every
 // instance of the cluster, and most of one is its template.
 type backend struct {
+	identity spec.CanaryBackend
 	Node     string         `json:"node"`
 	Desired  string         `json:"desired"`
 	Ports    map[string]int `json:"ports"`
@@ -170,8 +171,9 @@ func (b *backend) at(ip string, port int) string {
 // requests: its status is read first, and its spec only when it does.
 func backendOf(o *spec.Object) *backend {
 	var st struct {
-		Phase string `json:"phase"`
-		Ready bool   `json:"ready"`
+		ReadySince time.Time `json:"readySince"`
+		Phase      string    `json:"phase"`
+		Ready      bool      `json:"ready"`
 	}
 	if len(o.Status) == 0 || json.Unmarshal(o.Status, &st) != nil || st.Phase != spec.PhaseRunning || !st.Ready {
 		return nil
@@ -180,6 +182,7 @@ func backendOf(o *spec.Object) *backend {
 	if json.Unmarshal(o.Spec, &in) != nil || in.Desired != spec.DesiredRun {
 		return nil
 	}
+	in.identity = spec.CanaryBackend{Name: o.Name, UID: o.UID, ReadySince: st.ReadySince}
 	return &in
 }
 
@@ -217,7 +220,7 @@ func (r *Router) Update(objs []*spec.Object) {
 			rt, ok := r.read[o].(*spec.Route)
 			if !ok {
 				var err error
-				if rt, err = spec.Decode[spec.RouteSpec, struct{}](o); err != nil {
+				if rt, err = spec.Decode[spec.RouteSpec, spec.RouteStatus](o); err != nil {
 					continue
 				}
 			}
@@ -257,6 +260,8 @@ func (r *Router) Update(objs []*spec.Object) {
 		if len(ins) > 0 {
 			x.backends = make([]string, 0, len(ins))
 		}
+		staged := len(rt.Spec.CanarySteps) > 0 && service == rt.Spec.CanaryService
+		var set []spec.CanaryBackend
 		for _, in := range ins {
 			port := rt.Spec.Port
 			if port == "" && len(in.Template.Ports) > 0 {
@@ -267,7 +272,15 @@ func (r *Router) Update(objs []*spec.Object) {
 			if !ok || ip == "" {
 				continue
 			}
+			if staged {
+				member := in.identity
+				member.IP, member.Port = ip, p
+				set = append(set, member)
+			}
 			x.backends = append(x.backends, in.at(ip, p))
+		}
+		if staged && spec.CanarySet(set) != rt.Status.Backends {
+			x.backends = nil
 		}
 		sort.Strings(x.backends)
 		return x
@@ -277,7 +290,8 @@ func (r *Router) Update(objs []*spec.Object) {
 		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service)}
 		if rt.Spec.CanaryService != "" {
 			canary := poolFor(rt, rt.Spec.CanaryService)
-			x.canary, x.percent = &canary, uint64(rt.Spec.CanaryPercent)
+			weight, _ := spec.CanaryTraffic(rt)
+			x.canary, x.percent = &canary, uint64(weight)
 			x.turns = r.splits[rt.Name]
 			if x.turns == nil {
 				x.turns = &splitTurns{}

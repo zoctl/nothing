@@ -233,6 +233,7 @@ type Node struct {
 type seen struct {
 	role   Role
 	leader string
+	term   uint64
 	ready  bool
 	caught bool
 }
@@ -255,7 +256,7 @@ func (n *Node) publish() {
 			n.caught = n.applied >= n.catchUp && n.termAt(n.applied) == n.term
 		}
 	}
-	s := seen{role: n.role, leader: n.leader, ready: n.role == Leader && n.applied >= n.noopIndex, caught: n.caught}
+	s := seen{role: n.role, leader: n.leader, term: n.term, ready: n.role == Leader && n.applied >= n.noopIndex, caught: n.caught}
 	if old := n.seen.Load(); old == nil || *old != s {
 		n.seen.Store(&s)
 	}
@@ -521,6 +522,15 @@ func (n *Node) IsLeader() bool { return n.seen.Load().role == Leader }
 // Ready is true on a leader whose FSM has caught up with everything
 // committed before its term, so its state can be trusted for decisions.
 func (n *Node) Ready() bool { return n.seen.Load().ready }
+
+// ReadyTerm distinguishes two periods of leadership even when a controller
+// missed the intervening election. Like Ready it takes no lock.
+func (n *Node) ReadyTerm() uint64 {
+	if s := n.seen.Load(); s.ready {
+		return s.term
+	}
+	return 0
+}
 
 // CaughtUp is false from the start of a node until its FSM holds
 // everything that was committed before it started: until then it's as old

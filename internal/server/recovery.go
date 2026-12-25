@@ -55,11 +55,16 @@ func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (
 // Keep the specs (including stable node bindings) and completed job output.
 func resetRecoveryStatus(st *store.Store, b *store.Batch) error {
 	const reason = "cluster recovered from snapshot"
-	for _, kind := range []string{spec.KindNode, spec.KindInstance, spec.KindJob} {
+	for _, kind := range []string{spec.KindNode, spec.KindInstance, spec.KindJob, spec.KindRoute} {
 		objects, _ := st.List(kind, nil)
 		for _, o := range objects {
 			var status any
 			switch kind {
+			case spec.KindRoute:
+				if len(o.Status) == 0 {
+					continue
+				}
+				status = spec.RouteStatus{}
 			case spec.KindNode:
 				status = spec.NodeStatus{Since: b.Time, Message: reason}
 			case spec.KindInstance:

@@ -372,6 +372,10 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			op.IfRollout = read
 			ops = append(ops, op)
 		}
+		if err := s.armCanaries(ops); err != nil {
+			bad = true
+			return nil, err
+		}
 		if dry || len(ops) == 0 && check == nil {
 			return nil, nil
 		}
@@ -648,6 +652,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		}
 		o := cur.Clone()
 		o.Spec, o.Status, o.History = rev.Spec, nil, nil
+		if kind == spec.KindRoute {
+			o.Status = json.RawMessage(`{}`) // restoring a plan never authorizes traffic
+		}
 		out = ApplyResult{Ref: o.Ref(), Action: "changed", Generation: cur.Generation + 1}
 		op := store.Put(o).IfVersion(cur.Version)
 		op.UID, op.IfRollout = cur.UID, read

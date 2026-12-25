@@ -781,13 +781,17 @@ func rowsWithServices(kind, title string, objs []*spec.Object, services map[stri
 	case spec.KindRoute:
 		row(title, "HOST", "PATH", "SERVICE", "PORT")
 		for _, o := range objs {
-			r, err := spec.Decode[spec.RouteSpec, struct{}](o)
+			r, err := spec.Decode[spec.RouteSpec, spec.RouteStatus](o)
 			if err != nil {
 				return nil, err
 			}
 			target := r.Spec.Service
 			if canary := r.Spec.CanaryService; canary != "" {
-				target += fmt.Sprintf(" + %d%% %s", r.Spec.CanaryPercent, canary)
+				weight, phase := spec.CanaryTraffic(r)
+				target += fmt.Sprintf(" + %d%% %s", weight, canary)
+				if phase != "" {
+					target += " (" + phase + ")"
+				}
 				if services != nil && !services[canary] {
 					target += " (missing)"
 				}

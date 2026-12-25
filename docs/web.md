@@ -50,6 +50,8 @@ membership. Press `/` to search across kinds, owners, labels and status.
   sample is needed for CPU counters. A process hidden from the agent
   doesn't contribute a guessed value. Open an instance for task status,
   probes, restart counts and placement.
+- A [staged Route](network.md#stage-a-canary) shows the leader's committed
+  weight and phase. Open it for both Services and any hold or rollback reason.
 - Live logs starts with the last 100 lines of an instance. Choose another
   replica or sidecar, pause the display or filter locally. A tail keeps
   the latest 256,000 characters. Close it or navigate away to disconnect.

@@ -362,14 +362,15 @@ type ScheduleStatus struct {
 // cert and key: the ingress then dials the service in TLS, checking its
 // certificate for ServerName (the service's DNS name when empty).
 type RouteSpec struct {
-	Host          string `json:"host"`
-	Path          string `json:"path,omitempty"`
-	Service       string `json:"service"`
-	CanaryService string `json:"canaryService,omitempty"`
-	CanaryPercent int    `json:"canaryPercent,omitempty"`
-	Port          string `json:"port,omitempty"`
-	BackendTLS    string `json:"backendTLS,omitempty"`
-	ServerName    string `json:"serverName,omitempty"`
+	Host          string       `json:"host"`
+	Path          string       `json:"path,omitempty"`
+	Service       string       `json:"service"`
+	CanaryService string       `json:"canaryService,omitempty"`
+	CanaryPercent int          `json:"canaryPercent,omitempty"`
+	CanarySteps   []CanaryStep `json:"canarySteps,omitempty"`
+	Port          string       `json:"port,omitempty"`
+	BackendTLS    string       `json:"backendTLS,omitempty"`
+	ServerName    string       `json:"serverName,omitempty"`
 }
 
 // Secret values are sealed in the store and shown only to readers that
