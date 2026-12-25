@@ -66,7 +66,7 @@ dist:
 # package is staged in build/pkg as version $(PKGVERSION).
 package:
 	@rm -rf build/pkg && mkdir -p build/pkg/bin dist
-	cp deploy/agent.yaml deploy/token deploy/nothing.service build/pkg/
+	cp deploy/agent.yaml deploy/token deploy/nothing.service deploy/nothing-supervisor.service build/pkg/
 	sed 's/^version: .*/version: $(PKGVERSION)/' deploy/zgap.yaml > build/pkg/zgap.yaml
 	GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o build/pkg/bin/nothing ./cmd/nothing
 	$(ZGAP) create build/pkg --arch $(ARCH) -o dist

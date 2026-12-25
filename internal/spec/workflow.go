@@ -349,8 +349,8 @@ func (j *WorkflowJob) validate(all map[string]WorkflowJob) error {
 	if j.Parallel < 0 {
 		return errors.New("parallel can't be negative")
 	}
-	if j.Parallel > 0 && len(j.Matrix) == 0 {
-		return errors.New("parallel: only with a matrix")
+	if j.Parallel > 0 && len(j.Matrix) == 0 && !j.Every {
+		return errors.New("parallel: only with a matrix or every")
 	}
 	return nil
 }

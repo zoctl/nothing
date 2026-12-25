@@ -29,17 +29,18 @@ import (
 )
 
 type Config struct {
-	Name    string
-	IP      string
-	Address string // this agent's API, for logs
-	Labels  map[string]string
-	Volumes map[string]string // name: path on this node
-	CPU     int               // millicores to offer; 0 for no limit
-	Memory  int               // MiB to offer; 0 for no limit
-	Version string
-	DataDir string // instances live in <DataDir>/instances
-	API     *api.Client
-	Token   string // what callers of this agent's API must send
+	Name           string
+	IP             string
+	Address        string // this agent's API, for logs
+	Labels         map[string]string
+	Volumes        map[string]string // name: path on this node
+	CPU            int               // millicores to offer; 0 for no limit
+	Memory         int               // MiB to offer; 0 for no limit
+	Version        string
+	DataDir        string // instances live in <DataDir>/instances
+	ControlVersion string // live control process's version file in split mode
+	API            *api.Client
+	Token          string // what callers of this agent's API must send
 
 	// Cgroup is where instances' cgroups go on Linux, like /nothing: a
 	// cgroup for the node in it, one for each instance in that. Empty
@@ -102,6 +103,7 @@ type Agent struct {
 	seen                 map[seenKey]seenObj // the last watch's nodes and instances, decoded; sync's alone
 	seenSpare            map[seenKey]seenObj // the one before, to fill for the next
 	seenNodes, seenInsts int                 // how many of each the last watch had
+	offlinePlan          []byte              // last durable assignments, watch goroutine only
 }
 
 // StatusUpdate is what an agent reports for one instance.
@@ -337,10 +339,18 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) heartbeat() Heartbeat {
+	version := a.cfg.Version
+	if a.cfg.ControlVersion != "" {
+		if b, err := os.ReadFile(a.cfg.ControlVersion); err == nil && len(b) > 0 {
+			version = string(b)
+		} else {
+			version = "supervisor-only"
+		}
+	}
 	return Heartbeat{Labels: a.cfg.Labels, Status: spec.NodeStatus{
 		Address: a.cfg.Address, IP: a.cfg.IP, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
-		Limits: a.cg.controllers(), Version: a.cfg.Version, Ready: true,
+		Limits: a.cg.controllers(), Version: version, Ready: true,
 	}}
 }
 
@@ -410,11 +420,19 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	var index, high uint64 // asked from; the last sync's
 	var stale time.Time    // since when the answers are older than high
 	var last []*spec.Object
+	cached := a.loadOffline()
 	for ctx.Err() == nil {
 		var w Watch
 		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d&wait=30s&unchanged=1&delta=1", index)
+		if high == 0 {
+			path += "&bootstrap=1"
+		}
 		asked := time.Now()
 		wctx, cancel := context.WithCancel(ctx)
+		var timer *time.Timer
+		if len(cached) > 0 {
+			timer = time.AfterFunc(4*time.Second, cancel)
+		}
 		woke := make(chan bool, 1)
 		go func() {
 			select {
@@ -426,6 +444,9 @@ func (a *Agent) watch(ctx, runs context.Context) {
 			}
 		}()
 		err := a.cfg.API.DoWithin(wctx, watchWithin, http.MethodGet, path, nil, &w)
+		if timer != nil {
+			timer.Stop()
+		}
 		cancel()
 		if <-woke && ctx.Err() == nil {
 			if high > 0 {
@@ -438,6 +459,10 @@ func (a *Agent) watch(ctx, runs context.Context) {
 				return
 			}
 			a.cfg.Logf("watch: %v", err)
+			if len(cached) > 0 {
+				a.restoreOffline(runs, cached)
+				cached = nil
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -490,6 +515,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 			index = w.Index
 		}
 		high = index
+		cached = nil
 		last = w.Objects
 		if ctx.Err() != nil {
 			return // stopping: nothing new is started
@@ -593,6 +619,7 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 			versions[o.Ref()] = o.Version
 		}
 	}
+	a.saveOffline(instances)
 	if a.cfg.Zone != nil {
 		a.cfg.Zone.Update(nodes, instances)
 	}
@@ -660,25 +687,7 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 		default:
 			continue
 		}
-		r = newRunner(a, in)
-		a.runners[in.Name] = r
-		a.wg.Add(1)
-		go func() {
-			defer a.wg.Done()
-			r.run(ctx)
-			if r.renewing() {
-				select {
-				case a.resync <- struct{}{}:
-				default:
-				}
-			}
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			if r.deleted && a.runners[r.name] == r {
-				delete(a.runners, r.name)
-				os.RemoveAll(r.dir)
-			}
-		}()
+		a.startRunner(ctx, in)
 	}
 	// Directories are looked through when one may have been left: at
 	// the start, when an instance that was here no longer is, when a
@@ -732,6 +741,29 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 			}
 		}
 	}
+}
+
+// startRunner requires a.mu.
+func (a *Agent) startRunner(ctx context.Context, in *spec.Instance) {
+	r := newRunner(a, in)
+	a.runners[in.Name] = r
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		r.run(ctx)
+		if r.renewing() {
+			select {
+			case a.resync <- struct{}{}:
+			default:
+			}
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if r.deleted && a.runners[r.name] == r {
+			delete(a.runners, r.name)
+			os.RemoveAll(r.dir)
+		}
+	}()
 }
 
 // report queues an instance's status for the servers.

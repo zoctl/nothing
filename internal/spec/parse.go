@@ -207,6 +207,16 @@ func validKeys(m StringMap) error {
 var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (t *Template) validate(job bool) error {
+	if t.Offline {
+		if job || t.Run.RuntimeOf() != RuntimeExec || len(t.Run.Fetch) > 0 || len(t.Sidecars) > 0 || len(t.Volumes) > 0 || len(t.Roles) > 0 {
+			return errors.New("offline requires a local exec Service without fetch, volumes, roles or sidecars")
+		}
+		for _, ref := range t.Refs() {
+			if _, _, _, ok := SourceOf(ref); ok {
+				return errors.New("offline can't depend on Secrets or Configs")
+			}
+		}
+	}
 	if t.Workspace != "" {
 		return errors.New("workspace: a workflow's, set with workspace: true")
 	}
@@ -430,6 +440,13 @@ func (s *ServiceSpec) validate() error {
 	if err := s.Template.validate(false); err != nil {
 		return err
 	}
+	if s.Offline {
+		name := s.Placement.Nodes["name"]
+		surge, _, _ := s.RolloutPolicy()
+		if s.Stable || !s.Every && (name == "" || name == "*" || s.ReplicaCount() > 1 || surge != 0) {
+			return errors.New("offline requires every or a single name-pinned replica with surge: 0, never stable")
+		}
+	}
 	if s.Every && (s.Replicas != nil || s.Stable) {
 		return errors.New("every runs one per node: drop replicas and stable")
 	}
@@ -455,6 +472,9 @@ func (s *ServiceSpec) validate() error {
 func (j *JobSpec) validate() error {
 	if err := j.Template.validate(true); err != nil {
 		return err
+	}
+	if j.Parallel < 0 || (j.Parallel > 0 && !j.Every) {
+		return errors.New("parallel must be nonnegative and requires every")
 	}
 	if j.RetryCount() < 0 {
 		return errors.New("retries can't be negative")

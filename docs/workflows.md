@@ -44,6 +44,7 @@ A job is a Job's spec (`run`, `retries`, `backoff`, `deadline`,
 | `when` | `success` runs it when every need succeeded, `failure` when one failed, `always` once they've all ended |
 | `if` | a selector over the run's values: `inputs.ref=main`, `jobs.lint.outputs.skip` (it's set), `!jobs.lint.outputs.skip` (it isn't); false skips the job, and a job that needs it then runs only with `when: always` |
 | `matrix` | one Job per combination, `parallel` of them at once; the job succeeds when all do |
+| `every` | run on each matching node; without a matrix `parallel` bounds concurrent nodes ([Jobs](objects.md)) |
 | `wait` | runs nothing: `approval` waits for `nothing approve`, a duration waits that long |
 
 A job's `${...}` takes `inputs.NAME`, `run.name`, `run.number`,

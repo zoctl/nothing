@@ -677,6 +677,47 @@ func TestJobEvery(t *testing.T) {
 	}
 }
 
+func TestJobEveryTwoAtOnce(t *testing.T) {
+	s := newSim(t, "a", "b", "c", "d", "e")
+	s.hold["patch"] = true
+	s.apply("kind: Job\nname: patch\nspec: {every: true, parallel: 2, run: {exec: patch}}")
+	for range 3 {
+		s.tick(time.Second)
+	}
+	if n := len(s.instances("Job/patch")); n != 2 {
+		t.Fatalf("started %d", n)
+	}
+	s.hold["patch"] = false
+	for range 12 {
+		s.tick(time.Second)
+		if n := len(s.instances("Job/patch")); n > 2 {
+			t.Fatalf("running %d", n)
+		}
+	}
+	if st := s.job("patch").Status; st.Phase != spec.JobSucceeded || st.Attempts != 5 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestJobEveryParallel(t *testing.T) {
+	s := newSim(t, "b", "c", "d")
+	s.hold["patch"] = true
+	s.apply("kind: Job\nname: patch\nspec: {every: true, parallel: 1, retries: 0, run: {exec: patch}}")
+	s.tick(time.Second)
+	s.node("a", nil)
+	s.tick(time.Second)
+	if ins := s.instances("Job/patch"); len(ins) != 1 || ins[0].Spec.Node != "b" {
+		t.Fatalf("not serialized: %+v", s.job("patch").Status)
+	}
+	s.hold["patch"] = false
+	s.fail["patch"] = true
+	for range 6 {
+		s.tick(time.Second)
+	}
+	if st := s.job("patch").Status; st.Phase != spec.JobFailed || st.Attempts != 2 {
+		t.Fatalf("did not stop on failure: %+v", st)
+	}
+}
 func TestSchedule(t *testing.T) {
 	s := newSim(t, "a")
 	s.apply(`

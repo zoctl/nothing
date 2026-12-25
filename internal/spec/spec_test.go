@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+func TestHostWorkValidation(t *testing.T) {
+	for _, bad := range []string{"Job, parallel: 1", "Job, every: true, parallel: -1", "Job, every: true, offline: true", "Service, offline: true", "Service, offline: true, every: true, env: {X: '${secret.x.y}'}", "Service, offline: true, stable: true"} {
+		kind, fields, _ := strings.Cut(bad, ", ")
+		if _, err := ParseYAML([]byte("kind: " + kind + "\nname: test\nspec: {run: {exec: local}, " + fields + "}")); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 const web = `
 kind: Service
 name: web

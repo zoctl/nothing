@@ -45,7 +45,10 @@ components:
       - from: nothing.service
         to: /etc/systemd/system/nothing.service
         template: true
+      - from: nothing-supervisor.service
+        to: /etc/systemd/system/nothing-supervisor.service
+        template: true
     after:
-      - systemctl daemon-reload && systemctl enable nothing && systemctl restart nothing
-      - run: sleep 2 && systemctl is-active nothing
+      - systemctl daemon-reload && systemctl enable nothing nothing-supervisor && systemctl restart nothing && systemctl start nothing-supervisor
+      - run: sleep 2 && systemctl is-active nothing && systemctl is-active nothing-supervisor
         description: check the agent is up

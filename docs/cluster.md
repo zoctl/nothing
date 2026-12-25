@@ -47,12 +47,30 @@ zgap deploy nothing-0.2.0-linux-arm64.zgap --sudo --target admin@10.0.0.11 \
   --set TOKEN="$(cat token)"
 ```
 
-Restarting an agent (an upgrade) stops its runs and starts the same
-instances again when it's back. It tells the servers first that they
-aren't ready and hold no roles, so the names and the ingress stop sending
-callers before the runs get their signals; with no server answering it
-stops them after 5s all the same. A node silent for 30s is down: its
-instances are lost and placed elsewhere.
+The Linux package runs two parts of `nothing agent`. `nothing.service`
+(`-part control`) owns Raft, the API and etcd. It authenticates and forwards
+logs, top and GC to `nothing-supervisor.service` (`-part supervisor`) over a
+private Unix socket. The supervisor owns the runs, heartbeats, DNS and
+ingress. Deploy restarts control and starts the supervisor only if stopped.
+After the first conversion, a control restart or crash leaves runs and probes
+in place. API and etcd connections still have to reconnect. `get nodes`
+shows the control version (`supervisor-only` while down); check the
+supervisor's startup log separately.
+
+Changing supervisor code or settings (including credentials, labels and
+runtimes) needs `systemctl restart nothing-supervisor` or a reboot. Drain
+first when needed and do this one host at a time. To take a host out, stop
+both units. Don't run another agent against the same data. Standalone
+`nothing agent` still runs both parts in one process. A supervisor stop
+withdraws readiness, then stops its runs; a supervisor crash can require
+cleanup and relaunch, not adoption of arbitrary orphan processes.
+
+On boot the first watch asks the leader. If it fails or takes over four
+seconds, only [offline services](objects.md#offline-services) can start
+from local state. The first full view reconciles by UID and generation.
+During a partition the supervisor continues existing runs. After 30s without
+heartbeats the cluster can replace movable instances. This isn't fencing:
+use a lease or external exclusion for a single writer.
 
 ## GC
 

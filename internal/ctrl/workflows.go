@@ -536,6 +536,10 @@ func (v *View) runJob(r *spec.WorkflowRun, st *spec.WorkflowRunStatus, jn string
 		return val, ok
 	}
 	js := wj.JobSpec.Fill(known)
+	// With a matrix the workflow itself limits combinations, not nodes.
+	if len(wj.Matrix) == 0 {
+		js.Parallel = wj.Parallel
+	}
 	js.Priority += r.Spec.Priority
 	if r.Spec.Workspace {
 		js.Workspace = r.Name

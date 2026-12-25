@@ -12,6 +12,7 @@ import (
 // next to it, and what they share (ports, env, files, volumes, probes,
 // placement). Services and jobs both have one.
 type Template struct {
+	Offline  bool      `json:"offline,omitempty"` // opt-in local recovery for host services
 	Run      Run       `json:"run"`
 	Sidecars []Sidecar `json:"sidecars,omitempty"`
 	Ports    []Port    `json:"ports,omitempty"`
@@ -249,6 +250,7 @@ type JobSpec struct {
 	Backoff  Duration `json:"backoff,omitempty"`
 	Deadline Duration `json:"deadline,omitempty"`
 	Every    bool     `json:"every,omitempty"`
+	Parallel int      `json:"parallel,omitempty"`
 	// Priority places the job before pending ones with less.
 	Priority int `json:"priority,omitempty"`
 	// Cancel stops the job's tries and starts no more; it ends

@@ -416,6 +416,16 @@ func (c *Config) handler(srv *server.Server, local, api http.Handler) http.Handl
 
 // Run starts the agent and runs until ctx ends.
 func Run(ctx context.Context, c *Config, version string) error {
+	return RunPart(ctx, c, version, "")
+}
+
+// RunPart lets systemd keep the workload supervisor running across changes
+// to the API, Raft and controllers. Standalone agents still run both.
+func RunPart(ctx context.Context, c *Config, version, part string) error {
+	if part != "" && part != "control" && part != "supervisor" {
+		return fmt.Errorf("unknown agent part %q", part)
+	}
+	control, supervise := part != "supervisor", part != "control"
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	logf := logger.Printf
 	if err := os.MkdirAll(c.DataDir, 0o711); err != nil {
@@ -427,7 +437,7 @@ func Run(ctx context.Context, c *Config, version string) error {
 	}
 	var tc *tls.Config
 	plain := false
-	if c.TLS != nil {
+	if control && c.TLS != nil {
 		if tc, err = c.TLS.server(); err != nil {
 			return err
 		}
@@ -437,7 +447,7 @@ func Run(ctx context.Context, c *Config, version string) error {
 	}
 	mux := http.NewServeMux()
 	var srv *server.Server
-	if c.Server {
+	if control && c.Server {
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
 			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers,
@@ -471,49 +481,72 @@ func Run(ctx context.Context, c *Config, version string) error {
 		})
 	}
 
-	var addrs []string
-	if c.Server {
-		addrs = append(addrs, c.scheme()+"://"+c.Advertise) // ask ourselves first
-	}
-	for _, s := range c.Servers {
-		if s != c.Advertise {
-			addrs = append(addrs, c.scheme()+"://"+s)
-		}
-	}
-	apiClient := &api.Client{Addrs: addrs, HTTP: hc, Token: c.Token}
-
+	var ag *node.Agent
+	var later []node.Runtime
 	var router *ingress.Router
-	if c.Ingress != nil {
-		router = ingress.New(ingress.Config{Logf: logf})
+	var zone *dns.Zone
+	if supervise {
+		var addrs []string
+		if c.Server {
+			addrs = append(addrs, c.scheme()+"://"+c.Advertise) // ask ourselves first
+		}
+		for _, s := range c.Servers {
+			if s != c.Advertise {
+				addrs = append(addrs, c.scheme()+"://"+s)
+			}
+		}
+		apiClient := &api.Client{Addrs: addrs, HTTP: hc, Token: c.Token}
+
+		if c.Ingress != nil {
+			router = ingress.New(ingress.Config{Logf: logf})
+		}
+		zone = dns.New(c.DNS.Domain, 0)
+		var rts []node.Runtime
+		rts, later = c.runtimes(ctx, logf)
+		ncfg := node.Config{
+			Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
+			CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
+			Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
+		}
+		if c.Cgroup == "off" {
+			ncfg.Cgroup = ""
+		}
+		if g := c.GC; g != nil {
+			ncfg.GCEvery, _ = gcAge(g.Every)
+			ncfg.GCImages, _ = gcAge(g.Images)
+			ncfg.GCFiles, _ = gcAge(g.Files)
+		}
+		if router != nil {
+			ncfg.OnSync = router.Update
+		}
+		if part == "supervisor" {
+			ncfg.ControlVersion = controlVersion
+		}
+		ag = node.New(ncfg)
 	}
-	zone := dns.New(c.DNS.Domain, 0)
-	rts, later := c.runtimes(ctx, logf)
-	ncfg := node.Config{
-		Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
-		CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
-		Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
+	var handler http.Handler
+	var ln net.Listener
+	if !control {
+		handler = ag.Handler()
+		ln, err = listenSupervisor(supervisorSocket)
+	} else {
+		var local http.Handler
+		if supervise {
+			local = ag.Handler()
+		} else {
+			local = supervisorProxy(supervisorSocket)
+		}
+		handler = c.handler(srv, local, mux)
+		ln, err = net.Listen("tcp", c.Bind)
 	}
-	if c.Cgroup == "off" {
-		ncfg.Cgroup = ""
-	}
-	if g := c.GC; g != nil {
-		ncfg.GCEvery, _ = gcAge(g.Every)
-		ncfg.GCImages, _ = gcAge(g.Images)
-		ncfg.GCFiles, _ = gcAge(g.Files)
-	}
-	if router != nil {
-		ncfg.OnSync = router.Update
-	}
-	ag := node.New(ncfg)
-	handler := c.handler(srv, ag.Handler(), mux)
-	hs := &http.Server{Addr: c.Bind, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	ln, err := net.Listen("tcp", c.Bind)
+	hs := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	if err != nil {
 		return err
 	}
+	defer ln.Close()
 	errc := make(chan error, 4)
 	go func() { errc <- serve(hs, ln, tc, plain) }()
-	logf("nothing %s agent %s on %s (server %v, runtimes %s)", version, c.Name, c.Bind, c.Server, strings.Join(ag.RuntimeNames(), ","))
+	logf("nothing %s agent %s %s on %s", version, c.Name, part, ln.Addr())
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -521,7 +554,7 @@ func Run(ctx context.Context, c *Config, version string) error {
 		go await(ctx, ag, rt, logf)
 	}
 
-	if c.DNS.Listen != "" && c.DNS.Listen != "off" {
+	if supervise && c.DNS.Listen != "" && c.DNS.Listen != "off" {
 		pc, err := net.ListenPacket("udp", c.DNS.Listen)
 		if err != nil {
 			return fmt.Errorf("dns: %w", err)
@@ -567,18 +600,29 @@ func Run(ctx context.Context, c *Config, version string) error {
 		logf("ingress on %s", listen)
 	}
 
-	agentDone := make(chan struct{})
-	go func() {
-		ag.Run(ctx)
-		close(agentDone)
-	}()
-
+	if part == "control" {
+		if err := os.WriteFile(controlVersion, []byte(version), 0600); err != nil {
+			return err
+		}
+		defer os.Remove(controlVersion)
+	}
+	agentDone := make(chan error, 1)
+	if supervise {
+		go func() { agentDone <- ag.Run(ctx) }()
+	}
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
 		cancel()
+	case err = <-agentDone:
+		supervise = false
+		cancel()
 	}
-	<-agentDone // runs stop before the API goes
+	if supervise {
+		if e := <-agentDone; err == nil {
+			err = e
+		}
+	}
 	// Raft goes before the listeners: once they stop taking the leader's
 	// heartbeats, a server still in Raft would time out and campaign for
 	// as long as Shutdown waits, moving the cluster to a new term.

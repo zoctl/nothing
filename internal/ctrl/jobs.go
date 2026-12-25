@@ -28,14 +28,18 @@ func jobs(v *View) {
 			st = spec.JobStatus{Generation: j.Generation, Phase: spec.JobPending}
 		}
 		var tries []*spec.Instance
+		stopping := false
 		for _, in := range v.owned(j.Ref()) {
 			if in.Spec.Generation == j.Generation {
 				tries = append(tries, in)
-			} else if live(in) {
-				v.stop(in, "job changed")
+			} else if running(in) {
+				stopping = true
+				if live(in) {
+					v.stop(in, "job changed")
+				}
 			}
 		}
-		if !st.Done() {
+		if !st.Done() && !(stopping && j.Spec.Parallel > 0) {
 			if j.Spec.Every {
 				v.jobEvery(j, tries, &st)
 			} else {
@@ -136,17 +140,41 @@ func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus)
 	}
 	all, done, failed, active := 0, 0, 0, 0
 	st.Attempts = 0
-	for _, name := range sorted(v.Nodes) {
-		n := v.Nodes[name]
-		if len(j.Spec.Placement.Nodes) > 0 && !j.Spec.Placement.Nodes.Matches(NodeLabels(n)) {
-			continue
+	// Count existing work (including backoff) before admitting another
+	// node. A newly eligible node may sort before the ones in flight.
+	names := sorted(v.Nodes)
+	if j.Spec.Parallel > 0 {
+		for _, name := range sorted(byNode) {
+			if v.Nodes[name] == nil {
+				names = append(names, name)
+			}
 		}
-		if len(byNode[name]) == 0 && !schedulable(n) {
-			continue
+		sort.SliceStable(names, func(a, b int) bool { return len(byNode[names[a]]) > 0 && len(byNode[names[b]]) == 0 })
+	}
+	for _, name := range names {
+		n := v.Nodes[name]
+		if len(byNode[name]) == 0 || j.Spec.Parallel == 0 {
+			if !j.Spec.Placement.Nodes.Matches(NodeLabels(n)) || len(byNode[name]) == 0 && !schedulable(n) {
+				continue
+			}
+		}
+		if j.Spec.Parallel > 0 && len(byNode[name]) == 0 && (active >= j.Spec.Parallel || failed > 0) {
+			break
 		}
 		all++
 		one := spec.JobStatus{Generation: j.Generation, Started: st.Started}
-		v.jobOnce(j, byNode[name], n, &one)
+		if n == nil {
+			one.Attempts = len(byNode[name])
+			one.Phase = spec.JobFailed
+			one.Message = "node disappeared"
+			for _, in := range byNode[name] {
+				if in.Status.Phase == spec.PhaseSucceeded {
+					one.Phase = spec.JobSucceeded
+				}
+			}
+		} else {
+			v.jobOnce(j, byNode[name], n, &one)
+		}
 		switch one.Phase {
 		case spec.JobSucceeded:
 			done++

@@ -70,6 +70,16 @@ try, `every` (once on each node that fits) and `priority`: pending jobs
 are placed the highest priority first, so when room is short the
 important ones get it. Priority never stops a running instance.
 
+For rolling work use `every: true, parallel: 1` on a Job or a Schedule's
+`job`. A positive `parallel` admits that many nodes at once in name order.
+Retries and backoff hold their slot. When a node exhausts its retries no
+new node starts; the rest in flight finish. Zero (default) runs on all
+eligible nodes together. In a workflow matrix `parallel` limits combinations
+instead. Schedule `concurrency` controls overlapping runs, not nodes.
+Only schedulable nodes participate at admission. This isn't an offline
+queue or an exactly-once guarantee. Use idempotent commands, `retries: 0`
+for disruptive changes, and check recovery before returning success.
+
 Each change of a spec is a new generation; `rollback` applies an earlier
 one's spec as the next generation. A rollout with nowhere to surge to (a
 fixed port or `spread: node` with the old instances on every node that
@@ -96,6 +106,21 @@ the cluster, only while nothing else is changing. Services with
 can't run an extra one, never move this way. Like placement, it counts
 instances, not cpu or memory, and it leaves `every` and `stable`
 services alone.
+
+## Offline services
+
+`offline: true` opts a host-local Service into startup without a server.
+Use `every: true` or pin one replica with `placement: {nodes: {name: node1}}`
+and `rollout: {surge: 0, unavailable: 1}`. Use a locally installed exec
+command, no fetch, sidecars, volumes, roles, stable ordinals or Secret or
+Config references. Jobs never replay from this cache.
+
+The supervisor keeps only the last wanted local assignments in mode 0600
+`offline.json` in the data directory, without status or secret objects.
+Keep credentials out of literal specs. A disconnected node cannot know about
+later deletions or moves. Use only for services safe to run until reconnect,
+not databases or other single writers. Stop supervision and remove the file
+before repurposing a disconnected host.
 
 ## Resources
 

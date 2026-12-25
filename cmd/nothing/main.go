@@ -139,12 +139,13 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	case "agent":
 		fs := flag.NewFlagSet("agent", flag.ExitOnError)
 		path := fs.String("config", "/etc/nothing/agent.yaml", "agent config file")
+		part := fs.String("part", "", "control or supervisor (default: both)")
 		parse(fs, args)
 		cfg, err := agent.Load(*path)
 		if err != nil {
 			return err
 		}
-		return agent.Run(ctx, cfg, version)
+		return agent.RunPart(ctx, cfg, version, *part)
 	case "apply":
 		fs := flag.NewFlagSet("apply", flag.ExitOnError)
 		var fl files

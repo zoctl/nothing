@@ -65,7 +65,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{name}/gc", s.read(s.handleNodeGC))
 	mux.HandleFunc("POST /v1/nodes/{name}/heartbeat", write(s.handleHeartbeat))
 	mux.HandleFunc("POST /v1/nodes/{name}/status", write(s.handleStatus))
-	mux.HandleFunc("GET /v1/watch", s.read(s.handleWatch))
+	// A rebooted node must not launch jobs or movable services from a
+	// partitioned follower's last view. Scoped workers already use the leader.
+	watch := s.read(s.handleWatch)
+	bootstrap := s.onLeader(func(w http.ResponseWriter, r *http.Request) {
+		if !s.raft.Ready() {
+			writeErr(w, http.StatusServiceUnavailable, errStarting)
+			return
+		}
+		watch(w, r)
+	})
+	mux.HandleFunc("GET /v1/watch", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("bootstrap") == "1" {
+			bootstrap(w, r)
+			return
+		}
+		watch(w, r)
+	})
 	mux.HandleFunc("POST /v1/schedules/{name}/run", write(s.handleRunSchedule))
 	mux.HandleFunc("POST /v1/workflows/{name}/run", write(s.handleRunWorkflow))
 	mux.HandleFunc("POST /v1/runs/{name}/{action}", write(s.handleRunAction))
