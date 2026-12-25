@@ -13,8 +13,15 @@ nothing cert ca -cert ca.pem | vault kv put secret/nothing ca-key=-
 # on each node, with every name and address it's reached by:
 nothing cert request -key /etc/nothing/tls/key.pem node1 10.0.0.11 localhost 127.0.0.1 > node1.csr
 # where the CA's key can be read:
-NOTHING_CA_KEY="$(vault kv get -field=ca-key secret/nothing)" nothing cert sign -ca ca.pem < node1.csr > cert.pem
+NOTHING_CA_KEY="$(vault kv get -field=ca-key secret/nothing)" nothing cert sign -ca ca.pem node1 10.0.0.11 localhost 127.0.0.1 < node1.csr > cert.pem
 ```
+
+For a [scoped worker](cluster.md#scoped-workers), supply the expected names
+and addresses to `cert sign` from the operator's inventory, not from the
+worker. Use the same order as `cert request`. The signer checks the common
+name, the DNS list and the IP list, so a request can't add the address of a
+server. Without arguments after the flags, `sign` trusts the request to
+choose its own names. Use that only for trusted requests.
 
 ```yaml
 tls: {ca: /etc/nothing/tls/ca.pem, cert: /etc/nothing/tls/cert.pem, key: /etc/nothing/tls/key.pem}
@@ -33,19 +40,18 @@ agents). Off a node the commands take `NOTHING_ADDR=https://...` and
 `NOTHING_CACERT=ca.pem`; on one they read the config. The ingress stays
 HTTP: put what terminates TLS for the outside in front of it.
 
-A machine a pool makes has nobody to sign for it. Give the cluster its
-CA as the Secret `cluster-ca` (`cert` and `key`) and such a machine asks
-for its certificate before its agent starts, with the CA's certificate
-and the token it was given:
+`cert issue` is for machines trusted with the full cluster token, not
+scoped workers. Only if that trust is appropriate, put the CA in the
+Secret `cluster-ca` (`cert` and `key`). The machine can then ask for its
+certificate with the CA's certificate and the cluster token:
 
 ```sh
 NOTHING_CONFIG=/etc/nothing/agent.yaml nothing cert issue \
   -key /etc/nothing/tls/key.pem -cert /etc/nothing/tls/cert.pem "$(hostname)" "$address"
 ```
 
-Any server signs, for 825 days at most. That gives away nothing the
-token doesn't: whoever has it reads every Secret. Without the Secret the
-cluster signs nothing.
+Any server signs, for 825 days at most. Whoever has the cluster token can
+also read every Secret. Without `cluster-ca` the cluster signs nothing.
 
 A running cluster switches without stopping: give every node its
 certificate and `tls` with `plain: true`, one at a time. Such a node

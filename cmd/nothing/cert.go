@@ -22,9 +22,9 @@ const certUsage = `usage:
   nothing cert request -key FILE NAME|ADDRESS...
         on a node: its key in FILE (made when it isn't there) and, on
         stdout, a request for a certificate with those names
-  nothing cert sign -ca FILE [-days 825] < REQUEST
-        the request signed by the CA, whose key is in NOTHING_CA_KEY; the
-        certificate on stdout
+  nothing cert sign -ca FILE [-days 825] [NAME|ADDRESS...] < REQUEST
+        sign with NOTHING_CA_KEY, writing the certificate to stdout; pass
+        the expected names in request order to reject a different identity
   nothing cert issue -key FILE -cert FILE [-days 825] NAME|ADDRESS...
         on a node nobody signs for (a pool's machine): its key in FILE
         (made when it isn't there) and in -cert the certificate the
@@ -73,7 +73,8 @@ func cert(in io.Reader, out io.Writer, args []string) error {
 	case "sign":
 		ca := fs.String("ca", "", "the CA's certificate")
 		days := fs.Int("days", 825, "how long the certificate is good for")
-		if rest := parse(fs, args[1:]); *ca == "" || len(rest) > 0 || *days < 1 {
+		names := parse(fs, args[1:])
+		if *ca == "" || *days < 1 {
 			return errors.New(certUsage)
 		}
 		key := os.Getenv("NOTHING_CA_KEY")
@@ -88,7 +89,7 @@ func cert(in io.Reader, out io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		c, err := pki.Sign(caCert, []byte(key), req, *days)
+		c, err := pki.Sign(caCert, []byte(key), req, *days, names...)
 		if err != nil {
 			return fmt.Errorf("cert sign: %w", err)
 		}

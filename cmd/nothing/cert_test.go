@@ -51,6 +51,21 @@ func TestCert(t *testing.T) {
 		t.Fatal("sign without NOTHING_CA_KEY")
 	}
 	t.Setenv("NOTHING_CA_KEY", caKey.String())
+	// Don't sign a worker's claim to another node, even alongside its own name.
+	for _, expected := range [][]string{
+		{"node1", "10.0.0.11"},
+		{"node1", "10.0.0.12", "127.0.0.1"},
+		{"10.0.0.11", "node1", "127.0.0.1"},
+		{"node1", "10.0.0.11", "127.0.0.1", "node2"},
+	} {
+		args := append([]string{"sign", "-ca", ca}, expected...)
+		if err := cert(bytes.NewReader(req.Bytes()), &signed, args); err == nil || signed.Len() != 0 {
+			t.Fatalf("sign with mismatched names %v: %v, wrote %d bytes", expected, err, signed.Len())
+		}
+	}
+	if err := cert(bytes.NewReader(req.Bytes()), &bytes.Buffer{}, append([]string{"sign", "-ca", ca}, names...)); err != nil {
+		t.Fatal(err)
+	}
 	if err := cert(bytes.NewReader(req.Bytes()), &signed, []string{"sign", "-ca", ca, "-days", "90"}); err != nil {
 		t.Fatal(err)
 	}

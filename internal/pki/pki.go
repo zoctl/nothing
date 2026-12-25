@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -118,6 +119,18 @@ func NewRequest(key []byte, names []string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("key: %w", err)
 	}
+	t, err := requestTemplate(names)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, t, k)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
+}
+
+func requestTemplate(names []string) (*x509.CertificateRequest, error) {
 	if len(names) == 0 {
 		return nil, errors.New("no names")
 	}
@@ -131,16 +144,13 @@ func NewRequest(key []byte, names []string) ([]byte, error) {
 			t.DNSNames = append(t.DNSNames, n)
 		}
 	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, t, k)
-	if err != nil {
-		return nil, err
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
+	return t, nil
 }
 
 // Sign answers a request with a server certificate for its names, good
-// for days and never past the CA's own end.
-func Sign(caCert, caKey, request []byte, days int) ([]byte, error) {
+// for days and never past the CA's own end. When the signer supplies names,
+// require the same common name and DNS and IP lists as NewRequest.
+func Sign(caCert, caKey, request []byte, days int, names ...string) ([]byte, error) {
 	ca, err := parseCert(caCert)
 	if err != nil {
 		return nil, fmt.Errorf("ca: %w", err)
@@ -165,6 +175,15 @@ func Sign(caCert, caKey, request []byte, days int) ([]byte, error) {
 	}
 	if len(req.DNSNames)+len(req.IPAddresses) == 0 {
 		return nil, errors.New("request: no names")
+	}
+	if len(names) > 0 {
+		want, err := requestTemplate(names)
+		if err != nil {
+			return nil, err
+		}
+		if req.Subject.CommonName != want.Subject.CommonName || !slices.Equal(req.DNSNames, want.DNSNames) || !slices.EqualFunc(req.IPAddresses, want.IPAddresses, net.IP.Equal) {
+			return nil, errors.New("request: names do not match the signer's list")
+		}
 	}
 	sn, err := serial()
 	if err != nil {
