@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func TestUntarCantLeaveThroughLinks(t *testing.T) {
 		tar.Header{Name: "d/a/b", Typeflag: tar.TypeSymlink, Linkname: ".."},
 		tar.Header{Name: "d/a/b/evil", Typeflag: tar.TypeReg},
 	)
-	err := untar(bytes.NewReader(data), dir, false)
+	err := untar(bytes.NewReader(data), dir, nil)
 	if _, serr := os.Stat(filepath.Join(root, "evil")); serr == nil {
 		t.Fatal("the archive wrote outside its directory")
 	}
@@ -62,7 +63,7 @@ func TestUntarCantLeaveThroughLinks(t *testing.T) {
 		tar.Header{Name: "l", Typeflag: tar.TypeSymlink, Linkname: "target"},
 		tar.Header{Name: "l", Typeflag: tar.TypeReg},
 	)
-	if err := untar(bytes.NewReader(data), dir, false); err != nil {
+	if err := untar(bytes.NewReader(data), dir, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "target")); string(b) != "keep" {
@@ -128,6 +129,13 @@ func TestFetchSyncsBeforeItsMarker(t *testing.T) {
 		{spec.Fetch{URL: "http://example.com/app", To: "b", SHA256: sum(bodies["/app"])}, "b/.app.sha256", ".app.tmp"},
 	} {
 		marker = filepath.Join(dir, c.marker)
+		// A previous start left a marker, but the files didn't survive.
+		if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(marker, []byte(c.f.SHA256), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		synced, fail = nil, errors.New("no disk")
 		if err := fetch(ctx, hc, dir, c.f); !errors.Is(err, fail) {
 			t.Fatalf("%s with a sync that fails: %v", c.f.URL, err)
@@ -224,5 +232,112 @@ func TestFetchFilesAndArchives(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "out", "app")); string(b) != "plain" {
 		t.Errorf("out/app: %q", b)
+	}
+}
+
+func TestFetchRepairsCache(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	entry, err := zw.Create("bin/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("zip")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		body       []byte
+		path, want string
+	}{
+		{"app", []byte("plain"), "app", "plain"},
+		{"app.tar", tarOf(t, tar.Header{Name: "bin/app", Typeflag: tar.TypeReg}), "bin/app", "x"},
+		{"app.zip", zipped.Bytes(), "bin/app", "zip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, tc.path)
+			marker := filepath.Join(dir, "."+tc.name+".sha256")
+			f := spec.Fetch{URL: "https://example.com/" + tc.name, SHA256: fmt.Sprintf("%x", sha256.Sum256(tc.body)), Unpack: tc.name != "app"}
+			gets := 0
+			body := tc.body
+			hc := &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				gets++
+				w.Write(body)
+			})}}
+			check := func(wantGets int) {
+				t.Helper()
+				if err := fetch(t.Context(), hc, dir, f); err != nil {
+					t.Fatal(err)
+				}
+				if b, err := os.ReadFile(p); err != nil || string(b) != tc.want || gets != wantGets {
+					t.Fatalf("%q, %v, %d downloads; want %q, %d downloads", b, err, gets, tc.want, wantGets)
+				}
+			}
+			check(1)
+			check(1)
+			if err := os.Truncate(p, 0); err != nil {
+				t.Fatal(err)
+			}
+			body = []byte("wrong download")
+			if err := fetch(t.Context(), hc, dir, f); err == nil || !strings.Contains(err.Error(), "sha256") {
+				t.Fatalf("bad source after truncation: %v", err)
+			}
+			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+				t.Fatalf("marker after failed repair: %v", err)
+			}
+			body = tc.body
+			check(3)
+			if err := os.WriteFile(p, make([]byte, len(tc.want)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			check(4)
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			check(5)
+			check(5)
+		})
+	}
+}
+
+// Start a second agent with the same instance UID and data directory.
+// The marker survived but the executable didn't.
+func TestFetchRepairsOnAgentRestart(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "app")
+	body := []byte("#!/bin/sh\necho restored\nexec sleep 30\n")
+	if err := os.WriteFile(src, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	api := newFakeAPI()
+	api.put(instance("app-1", fmt.Sprintf(`
+  run:
+    exec: ./local/app
+    fetch: [{url: "file://%s", to: local, sha256: "%x"}]
+  # service
+`, src, sha256.Sum256(body))))
+	app := filepath.Join(dir, "instances", "app-1", "local", "app")
+	for i, name := range []string{"start", "restart"} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := startAgentWith(t, api, func(c *Config) { c.DataDir = dir })
+			waitFor(t, name, func() bool {
+				return strings.Count(readLog(t, a, "app-1", "main"), "restored") == i+1
+			})
+		})
+		if name == "start" {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(app), ".app.sha256")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(app, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if b, err := os.ReadFile(app); err != nil || !bytes.Equal(b, body) {
+		t.Fatalf("after restart: %q, %v", b, err)
 	}
 }

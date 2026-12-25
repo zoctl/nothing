@@ -11,6 +11,9 @@ import (
 )
 
 const supervisorSocket = "/run/nothing-supervisor/api.sock"
+
+// This is only a version label. The supervisor watches the servers itself;
+// neither the control process nor the callback socket confirms assignments.
 const controlVersion = "/run/nothing-control/version"
 
 // The public handler authenticates callbacks before forwarding them here.

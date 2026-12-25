@@ -84,7 +84,38 @@ Each change of a spec is a new generation; `rollback` applies an earlier
 one's spec as the next generation. A rollout with nowhere to surge to (a
 fixed port or `spread: node` with the old instances on every node that
 fits) replaces them in place instead, one at a time, whatever
-`unavailable` says.
+`unavailable` says, unless that would break `minAvailable`.
+
+Set `spec.minAvailable` to an integer to protect a Service against voluntary
+stops. Zero or omitted leaves the default behaviour unchanged. The maximum
+is `replicas` (default 1), including for `stable`. A positive floor isn't
+supported with `every`, which has no fixed replica count. For example:
+
+```yaml
+kind: Service
+name: api
+spec:
+  replicas: 3
+  minAvailable: 2
+  rollout: {surge: 1, unavailable: 1, minReady: 10s}
+  run: {exec: api}
+```
+
+Drains, rollouts (including in-place fallback) and moves share the same
+floor. Only wanted instances on answering nodes that have been ready for
+`minReady` count. Stopping an unavailable instance costs nothing. A real
+maintenance update or reboot must leave enough ready off the target node;
+a dry run doesn't spend the budget.
+
+A blocked Service or maintenance Job reports `minAvailable` in
+`status.message` and retries. A drain can start replacements within the
+surge limit. Add capacity, restore readiness, cancel the drain or lower
+the floor to unblock it. Stable ordinals can't surge: a floor equal to
+`replicas` prevents even a one-at-a-time stable rollout.
+
+This doesn't prevent failures, lost nodes, deletion or explicit removal
+of stable ordinals on scale-down. To scale below the floor, lower it in
+the same spec. Upgrade all servers before relying on the budget.
 
 Placement never moves a running instance. Two things do, both the same
 way: an extra instance starts on the new node and the old one stops once
@@ -107,6 +138,28 @@ can't run an extra one, never move this way. Like placement, it counts
 instances, not cpu or memory, and it leaves `every` and `stable`
 services alone.
 
+## Service partitions
+
+By default, a supervisor that loses contact with the cluster keeps its
+Services running. To stop one locally instead, set `spec.partition.stopAfter`:
+
+```yaml
+kind: Service
+name: consumer
+spec:
+  partition: {stopAfter: 20s}
+  run: {exec: consumer}
+```
+
+Use a duration of at least `1s`. Omit `partition` to keep running. Jobs
+and `offline: true` Services can't use it. Allow time for elections and
+slow requests: the clock starts when the supervisor asks the leader to
+confirm the assignment, not when the reply arrives.
+
+At expiry the supervisor withdraws readiness and roles locally and starts
+the usual stop sequence, including sidecars. It won't restart the instance
+until the leader confirms it's still wanted here. This is a [local stop,
+not hard fencing](cluster.md#partitions).
 ## Rolling maintenance
 
 For a command that can reboot its host, use a standalone Job or a
@@ -138,7 +191,18 @@ nothing prefers non-primaries and, within each group, Raft followers.
 `primary` role and be in the inventory. Before each step all listed nodes
 must fit, all Services must be settled, all `voters` must have answered
 recently and copied the committed log, and no other Job may be running
-on those nodes. This doesn't block unrelated Jobs from starting later.
+on those nodes.
+
+Once the first assignment for a target commits, no new Job attempt can
+start on that target until the controller releases it, including while
+it waits for a reboot or recovery. A check on a separate primary also
+reserves that host for the check. Services and existing attempts continue.
+Jobs (including workflow steps) can start elsewhere. An `every` Job waits
+for the reserved node rather than counting it as done.
+
+A failed or cancelled update or a requested reboot can keep the target
+reserved until the window closes. A command still stopping also holds its
+host until it finishes. Schedule history cleanup waits for release.
 
 The command gets `NOTHING_TARGET`, `NOTHING_MAINTENANCE` (the step),
 `NOTHING_BOOT_ID` (from update), `NOTHING_DRY_RUN` (`true` or `false`)

@@ -92,3 +92,88 @@ Instances and nodes have CPU and memory columns from `/v1/top`;
 `N` `A` `C` `M` sort by name, age, CPU and memory. `?` lists the keys.
 It needs no module past the standard library: the terminal is set raw
 and drawn with escape codes.
+
+## Guard a rollout
+
+After applying a fixed-replica Service, run `nothing guard -generation 4 web`
+with the new generation. The CLI samples every two seconds. All desired copies
+must be current and ready for `-observe` (default 30s) after `minReady`.
+At `-timeout` (default 5m) a still unhealthy rollout triggers rollback to the
+preceding spec and a nonzero exit. The leader checks the UID, generation and
+status again at write time. Older servers reject the guarded write.
+
+Use this only for reversible changes. It doesn't undo migrations, Config or
+Secret edits. Watch the rollback separately. The CLI must stay running. A
+failed read, changed generation, missing current status or a short healthy
+observation at the deadline isn't a reason to roll back. If the write loses
+its reply, check the generation before doing anything else.
+
+## Resilience
+
+`nothing resilience` tests losing each node in turn.
+`nothing resilience --lose node1,node2` tests losing both together.
+It only reads Raft status, nodes, services and instances, once each.
+Those reads can span changes.
+
+`voters` counts Raft peers whose address still matches a ready node, out
+of all voters. Learners don't vote. `quorum` is the majority needed for
+writes. This estimates availability from node readiness, not a Raft probe.
+Without quorum even replacements that fit can't be scheduled.
+
+`singletons` lists services configured for one replica. Each scenario
+shows lost local volumes by name and the services that lose live instances.
+`ready` counts ready copies left before replacements. `volumes` names the
+lost mounts as `node/volume`: a volume of the same name elsewhere doesn't
+move the data. `fits` lists a node per replacement. `unplaced` gives the
+shortfall and why. Stable ordinals wait for their node. An `every` service
+doesn't need another copy elsewhere.
+
+The test places only the lost copies still needed, in service name order,
+using the scheduler's rules and reservations, not measured load. It assumes
+no new nodes, rollouts or job starts and doesn't predict startup or health.
+
+Add `--fail` for a preflight. After printing all scenarios it exits 1 if
+any would lose quorum, leave an affected service without a ready copy,
+fall below `minAvailable`, lose a mounted volume or leave a replica unplaced.
+`--require-quorum` gates only on voter count, for control upgrades where
+workloads stay up. Without either flag the findings are informational.
+
+## Offline snapshots
+
+`nothing snapshot` works on local files only. Copy `raft/snapshot.json`
+from a stopped server's `dataDir` to a private offline workspace. Use the
+same version of `nothing` as the server. The file must exist (Raft normally
+compacts after 4096 applied entries) and be at most 128 MiB.
+
+The reported Raft index is the recovery point. It can be older than the
+last committed write. The log doesn't say which later entries committed,
+so `save` never replays it or forces compaction. This backs up replicated
+state, not volumes, agent files or workload data on disk.
+
+Generate a separate key once, in a private directory. Use 32 random binary
+bytes, mode `0600`, not a password, hex string or cluster token. The CLI
+can't tell how the key was generated. Keep it apart from the backup.
+Keep the original cluster token separately too: values sealed by the
+server still need it.
+
+```sh
+(umask 077; set -C; openssl rand 32 > recovery.key)
+nothing snapshot save -key-file recovery.key -in snapshot.json -out backup.enc
+nothing snapshot verify -key-file recovery.key -in backup.enc
+nothing snapshot restore -key-file recovery.key -in backup.enc -isolated -dir drill
+```
+
+`save` validates the checkpoint and encrypts it with AES-256-GCM and a
+fresh random nonce. `verify` authenticates it and checks that the store
+can load and reproduce the snapshot in memory. It can't establish the
+source file's provenance or freshness. Use regular input files, not
+symlinks, and trusted output directories on a filesystem with hard links.
+Neither the archive nor the restore directory may already exist.
+
+`restore` requires `-isolated`. It verifies first, then writes only
+`drill/store-export.json` (mode `0600` in a new `0700` directory). Treat
+this plaintext export as sensitive: it includes objects, KV data and
+leases. Keep it outside all agent directories. It is for offline recovery
+and inspection only, not a bootable Raft directory or an `apply` manifest.
+The command never starts a server, changes membership or restores into a
+running cluster.

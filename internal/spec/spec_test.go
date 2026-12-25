@@ -16,12 +16,38 @@ func TestHostWorkValidation(t *testing.T) {
 	}
 }
 
+func TestServicePartition(t *testing.T) {
+	for _, tc := range []struct {
+		kind, fields string
+		valid        bool
+	}{
+		{"Service", "partition: {stopAfter: 20s}", true},
+		{"Service", "partition: {}", false},
+		{"Service", "partition: {stopAfter: 0s}", false},
+		{"Service", "partition: {stopAfter: -5s}", false},
+		{"Service", "partition: {stopAfter: 999ms}", false},
+		{"Service", "every: true, offline: true, partition: {stopAfter: 20s}", false},
+		{"Job", "partition: {stopAfter: 20s}", false},
+	} {
+		objs, err := ParseYAML([]byte("kind: " + tc.kind + "\nname: test\nspec: {run: {exec: local}, " + tc.fields + "}"))
+		if (err == nil) != tc.valid {
+			t.Errorf("%s %s: %v", tc.kind, tc.fields, err)
+		} else if tc.valid {
+			s, err := Decode[ServiceSpec, ServiceStatus](objs[0])
+			if err != nil || s.Spec.Partition == nil || s.Spec.Partition.StopAfter.D() != 20*time.Second {
+				t.Fatalf("partition not preserved: %s", objs[0].Spec)
+			}
+		}
+	}
+}
+
 const web = `
 kind: Service
 name: web
 labels: {app: web}
 spec:
   replicas: 2
+  minAvailable: 2
   run:
     exec: local/web -listen :${port.http} -name "a b"
     fetch: [{url: "https://example.com/web", sha256: abc}]
@@ -60,7 +86,7 @@ func TestParseYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := svc.Spec
-	if s.ReplicaCount() != 2 || s.Env["PORT"] != "8080" || s.Env["DEBUG"] != "true" || svc.Labels["app"] != "web" {
+	if s.ReplicaCount() != 2 || s.MinAvailable != 2 || s.Env["PORT"] != "8080" || s.Env["DEBUG"] != "true" || svc.Labels["app"] != "web" {
 		t.Errorf("spec %+v", s)
 	}
 	if len(s.Ports) != 3 || s.Ports[1].Port != 9100 || s.Ports[2].To != 70 {
@@ -98,6 +124,10 @@ func TestParseErrors(t *testing.T) {
 		"kind: Service\nname: web\nspec: {run: {}}":                                                 "set exec",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, ready: {http: /}}":                        "no ports",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, every: true, replicas: 2}":                "every runs one",
+		"kind: Service\nname: web\nspec: {run: {exec: x}, minAvailable: -1}":                        "minAvailable",
+		"kind: Service\nname: web\nspec: {run: {exec: x}, minAvailable: 2}":                         "minAvailable",
+		"kind: Service\nname: web\nspec: {run: {exec: x}, replicas: 0, minAvailable: 1}":            "minAvailable",
+		"kind: Service\nname: web\nspec: {run: {exec: x}, every: true, minAvailable: 1}":            "minAvailable",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, rollout: {surge: 0}}":                     "both be 0",
 		"kind: Schedule\nname: b\nspec: {cron: '* *', job: {run: {exec: x}}}":                       "cron",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, files: [{path: /etc/x}]}":                 "relative",

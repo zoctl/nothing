@@ -61,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))
 	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback", write(s.handleRollback))
+	// A distinct path makes older servers reject a conditional rollback.
+	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback/{uid}/{over}", write(s.handleRollback))
 	mux.HandleFunc("POST /v1/nodes/{name}/spec", write(s.handleNodeSpec))
 	mux.HandleFunc("POST /v1/nodes/{name}/gc", s.read(s.handleNodeGC))
 	mux.HandleFunc("POST /v1/nodes/{name}/heartbeat", write(s.handleHeartbeat))
@@ -466,7 +468,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	want, _ := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
+	requested, _ := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
 	var out ApplyResult
 	missing := false
 	err := s.applyFresh(r.Context(), func() (*store.Batch, error) {
@@ -474,6 +476,17 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		if cur == nil {
 			missing = true
 			return nil, fmt.Errorf("no %s %q", kind, r.PathValue("name"))
+		}
+		want := requested // applyFresh can retry after a concurrent status update
+		if over := r.PathValue("over"); over != "" {
+			if kind != spec.KindService || r.PathValue("uid") != strconv.FormatUint(cur.UID, 10) || over != strconv.FormatUint(cur.Generation, 10) || want != 0 || cur.Generation < 2 {
+				return nil, fmt.Errorf("%w: rollout changed", store.ErrConflict)
+			}
+			svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](cur)
+			if err != nil || svc.Spec.Every || svc.Status.Generation != cur.Generation || svc.Spec.ReplicaCount() < 1 || spec.RolloutReady(svc) {
+				return nil, fmt.Errorf("%w: no failing rollout", store.ErrConflict)
+			}
+			want = cur.Generation - 1
 		}
 		var rev *spec.Revision
 		for i := range cur.History { // newest first

@@ -207,6 +207,14 @@ func validKeys(m StringMap) error {
 var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (t *Template) validate(job bool) error {
+	if p := t.Partition; p != nil {
+		if job || t.Offline {
+			return errors.New("partition requires a Service without offline recovery")
+		}
+		if p.StopAfter.D() < time.Second {
+			return errors.New("partition.stopAfter must be at least 1s")
+		}
+	}
 	if t.Offline {
 		if job || t.Run.RuntimeOf() != RuntimeExec || len(t.Run.Fetch) > 0 || len(t.Sidecars) > 0 || len(t.Volumes) > 0 || len(t.Roles) > 0 {
 			return errors.New("offline requires a local exec Service without fetch, volumes, roles or sidecars")
@@ -452,6 +460,12 @@ func (s *ServiceSpec) validate() error {
 	}
 	if s.ReplicaCount() < 0 {
 		return errors.New("replicas can't be negative")
+	}
+	if s.Every && s.MinAvailable != 0 {
+		return errors.New("minAvailable requires a fixed replica count, not every")
+	}
+	if s.MinAvailable < 0 || s.MinAvailable > s.ReplicaCount() {
+		return errors.New("minAvailable must be between 0 and replicas")
 	}
 	surge, unavail, _ := s.RolloutPolicy()
 	if surge < 0 || unavail < 0 {

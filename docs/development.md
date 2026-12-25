@@ -8,6 +8,10 @@ make package      # dist/nothing-<version>-linux-arm64.zgap (ARCH=amd64 for x86)
 make release      # what a release carries, in dist/
 ```
 
+Nightly CI repeats the Raft, supervisor, scheduler and end-to-end suites
+five times with `-race -shuffle=on`. Use the seed printed by `go test` in
+`-shuffle=SEED` to repeat a test order. No live cluster is involved.
+
 go.mod's `toolchain` line is the Go that CI and a release build with,
 and `everything.hcl` pins the one everything's actions fetch. A new Go
 release moves both, and `make check` fails while they differ:

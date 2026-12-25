@@ -53,6 +53,31 @@ func TestRollbackGoesOneBack(t *testing.T) {
 	}
 }
 
+func TestGuardedRollback(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	for _, secs := range []string{"61", "62"} {
+		results(t, call(t, s, "POST", "/v1/apply", tok, svcRun(secs)))
+	}
+	uid := s.Store().Get(spec.KindService, "s").UID
+	post := func(id, g uint64) int {
+		return call(t, s, "POST", fmt.Sprintf("/v1/objects/Service/s/rollback/%d/%d", id, g), tok, nil).Code
+	}
+	if post(uid+1, 2) != 409 || post(uid, 1) != 409 {
+		t.Fatal("accepted stale guard")
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for post(uid, 2) != 200 {
+		if time.Now().After(deadline) {
+			t.Fatal("no guarded rollback")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if post(uid, 2) != 409 || runOf(t, s) != "sleep 61" {
+		t.Fatal("rollback repeated or wrong spec")
+	}
+}
+
 func TestDeleteMissingIsNotFound(t *testing.T) {
 	ss, _ := cluster(t, 1)
 	s, _ := leader(t, ss)

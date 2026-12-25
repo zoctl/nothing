@@ -22,6 +22,7 @@ func jobs(v *View) {
 		return v.Jobs[names[a]].Spec.Maintenance == nil && v.Jobs[names[b]].Spec.Maintenance != nil
 	})
 	busy := maintenanceOwner(v, names)
+	reserved := v.maintenanceReservations()
 	for _, name := range names {
 		j := v.Jobs[name]
 		if j.Spec.Cancel {
@@ -30,6 +31,10 @@ func jobs(v *View) {
 		}
 		if j.Spec.Maintenance != nil {
 			v.maintain(j, busy)
+			continue
+		}
+		// Replacing a maintenance spec must not discard a live reservation.
+		if v.maintenanceHeld(j) {
 			continue
 		}
 		st := j.Status
@@ -50,9 +55,9 @@ func jobs(v *View) {
 		}
 		if !st.Done() && !(stopping && j.Spec.Parallel > 0) {
 			if j.Spec.Every {
-				v.jobEvery(j, tries, &st)
+				v.jobEvery(j, tries, &st, reserved)
 			} else {
-				v.jobOnce(j, tries, nil, &st)
+				v.jobOnce(j, tries, nil, &st, reserved)
 			}
 		}
 		if st != j.Status {
@@ -89,7 +94,7 @@ func (v *View) cancelJob(j *spec.Job) {
 
 // jobOnce moves one run of j (on node, when not nil) along and reports
 // its phase into st.
-func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st *spec.JobStatus) {
+func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st *spec.JobStatus, reserved map[string]bool) {
 	var last *spec.Instance
 	st.Attempts = len(tries)
 	for _, in := range tries {
@@ -124,6 +129,10 @@ func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st 
 	var name string
 	var ports map[string]int
 	if node != nil {
+		if reserved[node.Name] {
+			st.Message = node.Name + ": reserved for maintenance"
+			return
+		}
 		if why := v.fits(node, &j.Spec.Template); why != "" {
 			st.Message = node.Name + ": " + why
 			return
@@ -131,7 +140,7 @@ func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st 
 		name, ports = node.Name, v.ports(node.Name, &j.Spec.Template)
 	} else {
 		var why string
-		name, ports, why = v.place(j.Ref(), &j.Spec.Template)
+		name, ports, why = v.placeExcept(j.Ref(), &j.Spec.Template, reserved)
 		if name == "" {
 			st.Message = why
 			return
@@ -149,13 +158,13 @@ func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st 
 
 // jobEvery runs j on each node that fits; it's done when every one of
 // them is, and failed when any ran out of tries.
-func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus) {
+func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus, reserved map[string]bool) {
 	byNode := map[string][]*spec.Instance{}
 	for _, in := range tries {
 		byNode[in.Spec.Node] = append(byNode[in.Spec.Node], in)
 	}
 	all, done, failed, active := 0, 0, 0, 0
-	st.Attempts = 0
+	st.Attempts, st.Message = 0, ""
 	// Count existing work (including backoff) before admitting another
 	// node. A newly eligible node may sort before the ones in flight.
 	names := sorted(v.Nodes)
@@ -170,7 +179,7 @@ func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus)
 	for _, name := range names {
 		n := v.Nodes[name]
 		if len(byNode[name]) == 0 || j.Spec.Parallel == 0 {
-			if !j.Spec.Placement.Nodes.Matches(NodeLabels(n)) || len(byNode[name]) == 0 && !schedulable(n) {
+			if !j.Spec.Placement.Nodes.Matches(NodeLabels(n)) || len(byNode[name]) == 0 && !reserved[name] && !schedulable(n) {
 				continue
 			}
 		}
@@ -189,7 +198,7 @@ func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus)
 				}
 			}
 		} else {
-			v.jobOnce(j, byNode[name], n, &one)
+			v.jobOnce(j, byNode[name], n, &one, reserved)
 		}
 		switch one.Phase {
 		case spec.JobSucceeded:
@@ -198,7 +207,14 @@ func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus)
 			failed++
 			st.Message = name + ": " + one.Message
 		default:
-			active++
+			if reserved[name] && failed == 0 && one.Message != "" {
+				st.Message = one.Message
+			}
+			// A reserved node still counts towards completion during a
+			// reboot, but only a retry needs to keep its parallel slot.
+			if !reserved[name] || one.Attempts > 0 {
+				active++
+			}
 		}
 		if st.Started.IsZero() {
 			st.Started = one.Started
@@ -212,6 +228,8 @@ func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus)
 		st.Phase, st.Finished = spec.JobFailed, v.Now
 	case done == all:
 		st.Phase, st.Finished, st.Message = spec.JobSucceeded, v.Now, ""
+	case st.Attempts == 0 && active == 0:
+		st.Phase = spec.JobPending
 	default:
 		st.Phase = spec.JobRunning
 	}
@@ -282,7 +300,7 @@ func schedules(v *View) {
 		}
 		sort.Slice(finished, func(a, b int) bool { return finished[a].Created.After(finished[b].Created) })
 		for i, j := range finished {
-			if i >= s.Spec.KeepCount() {
+			if i >= s.Spec.KeepCount() && !v.maintenanceHeld(j) {
 				remove(v, j, v.Jobs)
 			}
 		}

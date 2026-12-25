@@ -16,6 +16,7 @@ func nodes(v *View) {
 			save(v, n)
 		}
 	}
+	v.initBudgets()
 	for _, name := range v.instanceNames() {
 		in := v.Instances[name]
 		if !running(in) {
@@ -37,7 +38,7 @@ func nodes(v *View) {
 			continue
 		}
 		if n.Spec.Drain && in.Spec.Desired == spec.DesiredRun && strings.HasPrefix(in.Owner, spec.KindService+"/") {
-			v.stop(in, "node draining")
+			v.disrupt(in, "node draining")
 		}
 	}
 }

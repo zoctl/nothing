@@ -29,6 +29,7 @@ type Template struct {
 	Resources *Resources        `json:"resources,omitempty"`
 	Labels    StringMap         `json:"labels,omitempty"` // copied onto the instances
 	Stop      *StopPolicy       `json:"stop,omitempty"`
+	Partition *PartitionPolicy  `json:"partition,omitempty"`
 	// Workspace names the directory a workflow run's jobs share, set by
 	// the run when its workflow asks for one.
 	Workspace string `json:"workspace,omitempty"`
@@ -184,6 +185,12 @@ func (r *Resources) Caps() (cpu, memory int) {
 	return cpu, memory
 }
 
+// PartitionPolicy bounds how long the supervisor runs a Service without
+// confirming its assignment with the leader. Nil keeps running.
+type PartitionPolicy struct {
+	StopAfter Duration `json:"stopAfter"`
+}
+
 type StopPolicy struct {
 	Signal  string   `json:"signal,omitempty"`  // SIGTERM
 	Timeout Duration `json:"timeout,omitempty"` // 30s
@@ -194,10 +201,11 @@ type StopPolicy struct {
 // first node with Stable.
 type ServiceSpec struct {
 	Template
-	Replicas *int     `json:"replicas,omitempty"`
-	Every    bool     `json:"every,omitempty"`
-	Stable   bool     `json:"stable,omitempty"`
-	Rollout  *Rollout `json:"rollout,omitempty"`
+	Replicas     *int     `json:"replicas,omitempty"`
+	MinAvailable int      `json:"minAvailable,omitempty"`
+	Every        bool     `json:"every,omitempty"`
+	Stable       bool     `json:"stable,omitempty"`
+	Rollout      *Rollout `json:"rollout,omitempty"`
 }
 
 // Rollout replaces instances of an older generation: up to Surge extra
@@ -226,6 +234,13 @@ func (s *ServiceSpec) RolloutPolicy() (surge, unavailable int, minReady time.Dur
 		minReady = s.Rollout.MinReady.D()
 	}
 	return
+}
+
+// RolloutReady requires the entire fixed replica set, not a mix of
+// healthy old copies and unhealthy new ones during a surge.
+func RolloutReady(s *Service) bool {
+	n := s.Spec.ReplicaCount()
+	return !s.Spec.Every && n > 0 && s.Status.Generation == s.Generation && s.Status.Replicas == n && s.Status.Updated == n && s.Status.Ready == n
 }
 
 type ServiceStatus struct {

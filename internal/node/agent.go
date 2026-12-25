@@ -81,16 +81,17 @@ type Agent struct {
 	rts     map[string]Runtime
 	cg      *cgroups // nil without them
 
-	rtMu     sync.RWMutex // rts and cfg.Runtimes, which AddRuntime grows
-	mu       sync.Mutex
-	runners  map[string]*runner
-	dirty    map[string]StatusUpdate
-	values   map[string]map[string]string // Kind/name: data
-	seenVer  map[string]uint64            // Kind/name: version, for secrets and configs
-	mine     map[string]bool              // the instances the last sync found placed here; nil before the first
-	sweep    bool                         // a directory of one that's gone couldn't be removed: look again
-	finished map[string]finished          // the instances here that won't run again, from the last sync
-	wsBusy   map[string]bool              // workspaces an instance here that may still run names
+	rtMu       sync.RWMutex // rts and cfg.Runtimes, which AddRuntime grows
+	mu         sync.Mutex
+	runners    map[string]*runner
+	partitions map[*runner]*partition // protected by mu, like runners
+	dirty      map[string]StatusUpdate
+	values     map[string]map[string]string // Kind/name: data
+	seenVer    map[string]uint64            // Kind/name: version, for secrets and configs
+	mine       map[string]bool              // the instances the last sync found placed here; nil before the first
+	sweep      bool                         // a directory of one that's gone couldn't be removed: look again
+	finished   map[string]finished          // the instances here that won't run again, from the last sync
+	wsBusy     map[string]bool              // workspaces an instance here that may still run names
 
 	imgMu   sync.Mutex
 	imgUse  map[string]int       // imageKey: runs that hold it
@@ -202,7 +203,8 @@ func New(cfg Config) *Agent {
 	}
 	a := &Agent{cfg: cfg, fetchHC: &http.Client{Timeout: 30 * time.Minute}, rts: map[string]Runtime{},
 		runners: map[string]*runner{}, dirty: map[string]StatusUpdate{}, values: map[string]map[string]string{},
-		seenVer: map[string]uint64{}, kick: make(chan struct{}, 1), resync: make(chan struct{}, 1),
+		partitions: make(map[*runner]*partition),
+		seenVer:    map[string]uint64{}, kick: make(chan struct{}, 1), resync: make(chan struct{}, 1),
 		imgUse: map[string]int{}}
 	a.loadImages()
 	for _, rt := range cfg.Runtimes {
@@ -278,6 +280,14 @@ func (a *Agent) RuntimeNames() []string {
 
 // runtimeFor picks the runtime for a run; nil when the node has none.
 func (a *Agent) runtimeFor(r *spec.Run) Runtime {
+	rt := a.pickRuntime(r)
+	if rt == nil {
+		return nil
+	}
+	return checkedRuntime{Runtime: rt, agent: a}
+}
+
+func (a *Agent) pickRuntime(r *spec.Run) Runtime {
 	want := r.RuntimeOf()
 	if want != spec.RuntimeImage {
 		a.rtMu.RLock()
@@ -415,17 +425,24 @@ func (a *Agent) reclaim() {
 // left aside and the next server asked: taken, it would stop the
 // instances made since and start the ones stopped since. Only after
 // StaleFor of nothing newer is it believed, as a cluster that was set up
-// again.
+// again. A local partition policy requires full leader reads instead:
+// don't fall back to an older history, even after StaleFor.
 func (a *Agent) watch(ctx, runs context.Context) {
 	var index, high uint64 // asked from; the last sync's
 	var stale time.Time    // since when the answers are older than high
 	var last []*spec.Object
+	var floor uint64 // unlike high this never falls on stale fallback
+	var refresh time.Duration
 	cached := a.loadOffline()
 	for ctx.Err() == nil {
 		var w Watch
-		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d&wait=30s&unchanged=1&delta=1", index)
-		if high == 0 {
+		leader := high == 0 || refresh != 0
+		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d", index)
+		if leader {
 			path += "&bootstrap=1"
+		}
+		if index != 0 {
+			path += "&unchanged=1&delta=1&wait=" + cmp.Or(refresh, 30*time.Second).String()
 		}
 		asked := time.Now()
 		wctx, cancel := context.WithCancel(ctx)
@@ -449,10 +466,26 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		}
 		cancel()
 		if <-woke && ctx.Err() == nil {
-			if high > 0 {
+			if refresh != 0 {
+				index = 0 // a cached resync can't restart a protected runner
+			} else if high > 0 {
 				a.sync(runs, last)
 			}
 			continue
+		}
+		if refresh != 0 && index != 0 {
+			// Readiness is checked BEFORE a long poll. Its server might
+			// no longer lead when it answers. Use it only as a wakeup,
+			// then ask for a nonblocking full view, even on a quiet cluster.
+			index = 0
+			if err == nil {
+				floor = max(floor, w.Index)
+				continue
+			}
+		}
+		if err == nil && leader && (w.Unchanged || w.Delta || w.Index < floor) {
+			err = fmt.Errorf("want full leader watch at or above %d, got index %d", floor, w.Index)
+			a.cfg.API.Skip()
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -520,7 +553,20 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		if ctx.Err() != nil {
 			return // stopping: nothing new is started
 		}
-		a.sync(runs, w.Objects)
+		floor = max(floor, index)
+		// The server reads the index before it encodes the objects. A
+		// concurrent write can put an assignment ahead of that index.
+		for _, o := range w.Objects {
+			floor = max(floor, o.Version)
+		}
+		var confirmed time.Time
+		if leader && index != 0 {
+			confirmed = asked // charge retries and decoding to the timeout
+		}
+		refresh = a.syncFrom(runs, w.Objects, confirmed)
+		if refresh != 0 && confirmed.IsZero() {
+			index = 0 // first sight on a follower: ask the leader now
+		}
 	}
 }
 
@@ -578,6 +624,13 @@ func seenBefore[T any](a *Agent, seen map[seenKey]seenObj, o *spec.Object) *T {
 }
 
 func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
+	a.syncFrom(ctx, objs, time.Time{})
+}
+
+// syncFrom returns the maximum wait for the next leader watch, or zero
+// when ordinary follower watches suffice. Cached views have no confirmation.
+func (a *Agent) syncFrom(ctx context.Context, objs []*spec.Object, confirmed time.Time) time.Duration {
+	var refresh time.Duration
 	// The table of what was decoded and the two lists are as large as the
 	// cluster and made on every watch: the table before last is emptied
 	// and used again, and the lists start at the size they had.
@@ -654,6 +707,21 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 			}
 		}
 		r := a.runners[in.Name]
+		var until time.Time
+		if p := in.Spec.Template.Partition; p != nil && in.Spec.Desired == spec.DesiredRun {
+			if in.Status.Terminal() && in.Status.Phase != spec.PhaseLost {
+				if r != nil {
+					r.stop("assignment finished")
+				}
+				continue
+			}
+			wait := min(5*time.Second, max(time.Second, p.StopAfter.D())/4)
+			refresh = min(cmp.Or(refresh, wait), wait)
+			until = confirmed.Add(p.StopAfter.D())
+			if confirmed.IsZero() || !time.Now().Before(until) {
+				continue
+			}
+		}
 		if r != nil && r.uid == in.UID && r.gen != in.Spec.Generation && in.Spec.Desired == spec.DesiredRun {
 			// The same instance from another template than the one it
 			// runs: a runner keeps the template it started with.
@@ -673,6 +741,9 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 			}
 		}
 		if r != nil {
+			if guard := a.partitions[r]; guard != nil && !until.IsZero() {
+				guard.confirm(until)
+			}
 			r.update(in)
 			if changed {
 				r.refresh()
@@ -680,6 +751,14 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 			continue
 		}
 		if in.Spec.Desired != spec.DesiredRun {
+			// Expiry deliberately reports no terminal phase. If the controller
+			// requested a stop meanwhile, acknowledge it once the runner is gone.
+			if in.Spec.Template.Partition != nil && in.Spec.Desired == spec.DesiredStop && !in.Status.Terminal() {
+				st := in.Status
+				st.Phase, st.Finished, st.Message = spec.PhaseStopped, time.Now(), in.Spec.Reason
+				st.Ready, st.Roles, st.ReadySince = false, nil, time.Time{}
+				a.reportLocked(in.Name, in.UID, st)
+			}
 			continue
 		}
 		switch in.Status.Phase {
@@ -687,7 +766,7 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 		default:
 			continue
 		}
-		a.startRunner(ctx, in)
+		a.startRunner(ctx, in, until)
 	}
 	// Directories are looked through when one may have been left: at
 	// the start, when an instance that was here no longer is, when a
@@ -716,7 +795,7 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 		}
 	}
 	if !gone {
-		return
+		return refresh
 	}
 	// Directories of instances that are gone, and workspaces no
 	// instance here names any more: their runs are gone.
@@ -741,24 +820,36 @@ func (a *Agent) sync(ctx context.Context, objs []*spec.Object) {
 			}
 		}
 	}
+	return refresh
 }
 
 // startRunner requires a.mu.
-func (a *Agent) startRunner(ctx context.Context, in *spec.Instance) {
+func (a *Agent) startRunner(ctx context.Context, in *spec.Instance, until time.Time) {
 	r := newRunner(a, in)
+	if in.Spec.Template.Partition != nil {
+		if !time.Now().Before(until) {
+			return
+		}
+		ctx = a.guard(ctx, r, until)
+	}
 	a.runners[in.Name] = r
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
 		r.run(ctx)
+		a.mu.Lock()
+		if guard := a.partitions[r]; guard != nil {
+			guard.timer.Stop()
+			guard.cancel()
+			delete(a.partitions, r)
+		}
+		defer a.mu.Unlock()
 		if r.renewing() {
 			select {
 			case a.resync <- struct{}{}:
 			default:
 			}
 		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
 		if r.deleted && a.runners[r.name] == r {
 			delete(a.runners, r.name)
 			os.RemoveAll(r.dir)
@@ -769,12 +860,19 @@ func (a *Agent) startRunner(ctx context.Context, in *spec.Instance) {
 // report queues an instance's status for the servers.
 func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	// A probe may have copied readiness before the expiry callback took mu.
+	if r := a.runners[name]; r != nil && r.uid == uid && r.isStopped() && (st.Ready || len(st.Roles) > 0) {
+		return
+	}
+	a.reportLocked(name, uid, st)
+}
+
+func (a *Agent) reportLocked(name string, uid uint64, st spec.InstanceStatus) {
 	if a.closing {
-		a.mu.Unlock()
 		return
 	}
 	a.dirty[name] = StatusUpdate{Name: name, UID: uid, Status: st}
-	a.mu.Unlock()
 	select {
 	case a.kick <- struct{}{}:
 	default:

@@ -150,6 +150,10 @@ func (v *View) usage(node string) *held {
 // place picks a node for one more instance of owner and its ports. why
 // says what stopped every node when none fits.
 func (v *View) place(owner string, t *spec.Template) (node string, ports map[string]int, why string) {
+	return v.placeExcept(owner, t, nil)
+}
+
+func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]bool) (node string, ports map[string]int, why string) {
 	type cand struct {
 		name  string
 		score int
@@ -182,6 +186,10 @@ func (v *View) place(owner string, t *spec.Template) (node string, ports map[str
 		})
 		if r != "" {
 			reasons[r]++
+			continue
+		}
+		if reserved[name] {
+			reasons["reserved for maintenance"]++
 			continue
 		}
 		if h.siblings > 0 && t.Placement.Spread == "node" {

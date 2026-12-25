@@ -68,9 +68,26 @@ cleanup and relaunch, not adoption of arbitrary orphan processes.
 On boot the first watch asks the leader. If it fails or takes over four
 seconds, only [offline services](objects.md#offline-services) can start
 from local state. The first full view reconciles by UID and generation.
-During a partition the supervisor continues existing runs. After 30s without
-heartbeats the cluster can replace movable instances. This isn't fencing:
-use a lease or external exclusion for a single writer.
+
+## Partitions
+
+By default the supervisor keeps existing runs going during a partition.
+After 30s without heartbeats (the default TTL), the cluster can replace
+movable instances. [Service partitions](objects.md#service-partitions)
+let you set a separate local stop timer with `partition.stopAfter`.
+
+The supervisor watches the servers itself. Only a fresh full watch from
+the leader confirming the assignment starts or renews the timer. Cached
+state, follower reads, heartbeats and callbacks don't count. A local
+control restart doesn't stop the Service if the supervisor can still
+reach the leader. Upgrade the supervisors as well as the servers before
+relying on this policy.
+
+This is a local stop, not hard fencing. The cluster doesn't wait for the
+old process to exit before starting a replacement. Shutdown takes time,
+a stalled supervisor may not act, and a disconnected node can't report
+its loss of readiness. For a single writer, enforce exclusion at the
+resource, for example with fencing tokens.
 
 ## GC
 
@@ -90,6 +107,11 @@ Every `gc.every` each agent removes what runs here left behind:
 A run that wants a removed image pulls it again. `nothing node gc NODE`
 runs a pass now (`-dry` lists what would go, `-older 0s` takes
 everything unused).
+
+Before starting an instance, the agent checks downloads pinned by `sha256`,
+including each file unpacked from an archive. It fetches missing or damaged
+files from the original URL and retries until the checksum matches. Older
+archives without a list of unpacked files need one fresh download.
 
 ## Servers
 

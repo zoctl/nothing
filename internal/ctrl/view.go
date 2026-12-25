@@ -52,8 +52,9 @@ type View struct {
 	cache   *Cache
 	// wrote counts the instances written this pass, and bal is what
 	// rebalance reads, made the first time it asks.
-	wrote int
-	bal   *balance
+	wrote   int
+	bal     *balance
+	budgets map[string]*budget // by Service ref, rebuilt after heartbeat checks
 }
 
 // Load decodes the store's objects into a view. Objects that don't decode

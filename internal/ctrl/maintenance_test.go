@@ -98,6 +98,148 @@ func TestMaintenanceReboot(t *testing.T) {
 	}
 }
 
+func TestMaintenanceCheckHost(t *testing.T) {
+	s := newSim(t, "a", "b")
+	s.apply(fmt.Sprintf(svc, 1, "db"))
+	s.apply("kind: Job\nname: sweep\nspec: {every: true, run: {exec: sweep}}")
+	s.fail["sweep"] = true
+	s.tick(time.Second)
+	s.tick(time.Second) // both nodes in retry backoff
+	primary := s.instances("Service/web")[0]
+	primary.Status.Roles = []string{"primary"}
+	s.write(store.Status(spec.KindInstance, primary.Name, primary.Object().Status))
+	doc := strings.Replace(maintenanceJob, "voters:", "primaryService: web, voters:", 1)
+	s.apply(doc)
+	tick := func(d time.Duration) *spec.Job { return maintenanceTick(t, s, d, 3) }
+	if j := tick(time.Second); j.Status.Maintenance.Target != "b" || nodesOf(s.instances(j.Ref())) != "a" {
+		t.Fatal(j.Status)
+	}
+	s.apply("kind: Service\nname: agent\nspec: {every: true, run: {exec: agent}}")
+	s.hold["patch"] = true
+	s.fail["sweep"] = false
+	tick(10 * time.Second)
+	if len(s.instances("Service/agent")) != 2 || s.job("sweep").Status.Attempts != 2 {
+		t.Fatal("expected services but no retries on primary or target")
+	}
+	s.apply(doc + "  cancel: true\n")
+	s.stuck["a"] = true
+	tick(time.Second)
+	if j := tick(time.Second); j.Status.Phase != spec.JobCancelled || s.job("sweep").Status.Attempts != 2 {
+		t.Fatal("released before stop report", j.Status, s.job("sweep").Status)
+	}
+	s.stuck["a"] = false
+	tick(time.Second)
+	if len(s.instances("Job/sweep")) != 2 {
+		t.Fatal("retries still blocked", s.job("sweep").Status)
+	}
+}
+
+func TestMaintenanceReservesTarget(t *testing.T) {
+	s := newSim(t, "b", "c")
+	s.apply(strings.Replace(maintenanceJob, "[b, a]", "[b]", 1))
+	s.outputs["patch"] = spec.StringMap{"bootID": oldBoot, "reboot": "true"}
+	tick := func(d time.Duration) *spec.Job { return maintenanceTick(t, s, d, 3) }
+	tick(time.Second) // preflight
+	s.apply(`kind: Job
+name: flexible
+spec: {run: {exec: work}, placement: {prefer: {name: b}}}
+---
+kind: Job
+name: sweep
+spec: {every: true, parallel: 1, run: {exec: sweep}}
+---
+kind: Workflow
+name: build
+spec:
+  jobs:
+    test: {run: {exec: test}, placement: {nodes: {name: b}}}
+`)
+	run, err := s.startRun("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := spec.RunJobName(run, "test", 0)
+	if j := tick(time.Second); j.Status.Maintenance.Stage != "update" {
+		t.Fatal(j.Status)
+	}
+	for _, owner := range []string{"Job/flexible", "Job/sweep"} {
+		if got := nodesOf(s.instances(owner)); got != "c" {
+			t.Fatalf("%s on %q, want c", owner, got)
+		}
+	}
+	blocked := func(d time.Duration, stage string) {
+		t.Helper()
+		j := tick(d)
+		if p := j.Status.Maintenance; p.Stage != stage || j.Status.Phase == spec.JobFailed {
+			t.Fatalf("want %s, got %+v %+v", stage, j.Status, p)
+		}
+		if st := s.job("sweep").Status; st.Done() || st.Attempts != 1 {
+			t.Fatalf("every during %s: %+v", stage, st)
+		}
+		if st := s.job(child).Status; st.Phase != spec.JobPending || st.Attempts != 0 {
+			t.Fatalf("workflow during %s: %+v", stage, st)
+		}
+	}
+	blocked(time.Second, "pre-reboot")
+	blocked(time.Second, "reboot")
+	s.stuck["b"] = true
+	blocked(time.Minute, "verify")
+	s.stuck["b"] = false
+	s.node("b", nil)
+	// Even after the node returns, wait for recovery and boot ID proof.
+	blocked(time.Second, "verify")
+	if p := s.job("patch").Status.Maintenance; p.Instance != "" {
+		t.Fatal("expected a gap before verify", p)
+	}
+	blocked(time.Minute, "verify")
+	s.outputs["patch"] = spec.StringMap{"bootID": newBoot}
+	blocked(time.Second, "postflight")
+	blocked(time.Second, "") // release must commit first
+	tick(time.Second)
+	for _, owner := range []string{"Job/" + child, "Job/sweep"} {
+		if got := nodesOf(s.instances(owner)); got != "b" {
+			t.Fatalf("%s on %q after release, want b", owner, got)
+		}
+	}
+	tick(time.Second)
+	if s.run(run).Status.Phase != spec.RunSucceeded || s.job("sweep").Status.Phase != spec.JobSucceeded {
+		t.Fatal(phases(s.run(run)), s.job("sweep").Status)
+	}
+}
+
+func TestMaintenanceReservationAfterFailure(t *testing.T) {
+	s := newSim(t, "a", "b")
+	s.apply("kind: Schedule\nname: weekly\nspec:\n  keep: 0\n  cron: '30 12 * * 0'\n  job:\n    " + strings.ReplaceAll(strings.TrimSpace(strings.Split(maintenanceJob, "spec:\n")[1]), "\n", "\n  "))
+	tick := func(d time.Duration) { maintenanceTick(t, s, d, 3) }
+	tick(time.Second)
+	tick(30 * time.Minute)
+	jobs, _ := s.st.List(spec.KindJob, nil)
+	if len(jobs) != 1 {
+		t.Fatal(len(jobs))
+	}
+	name := jobs[0].Name
+	tick(time.Second)
+	tick(time.Second)
+	p := s.job(name).Status.Maintenance
+	if p.Stage != "update" {
+		t.Fatal(p)
+	}
+	s.write(store.Delete(spec.KindInstance, p.Instance))
+	s.apply("kind: Job\nname: other\nspec: {run: {exec: work}, placement: {nodes: {name: b}}}")
+	tick(time.Second)
+	tick(p.Until.Sub(s.now) - time.Second)
+	if j := s.job(name); j == nil || j.Status.Phase != spec.JobFailed {
+		t.Fatalf("lost reservation with keep: 0: %+v", j)
+	}
+	if st := s.job("other").Status; st.Attempts != 0 || !strings.Contains(st.Message, "maintenance") {
+		t.Fatal(st)
+	}
+	tick(time.Second)
+	if s.job(name) != nil || nodesOf(s.instances("Job/other")) != "b" {
+		t.Fatal("reservation outlived the window")
+	}
+}
+
 func TestMaintenanceGuards(t *testing.T) {
 	for _, tc := range []string{"dry", "boot unchanged", "no output", "no voter", "lost assignment", "update failed", "overlap", "window", "missing node", "busy", "service"} {
 		t.Run(tc, func(t *testing.T) {

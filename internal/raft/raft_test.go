@@ -397,6 +397,27 @@ func TestLeaderWhileMuHeld(t *testing.T) {
 	}
 }
 
+func TestTwoVoterPartition(t *testing.T) {
+	c := newCluster(t, 5, 0)
+	old := c.leader()
+	c.apply(old, "before")
+	var majority []string
+	for _, id := range c.ids {
+		if id != old {
+			majority = append(majority, id)
+		}
+	}
+	// Split the current leader and another voter off from the majority.
+	c.cut(old, true)
+	c.cut(majority[3], true)
+	c.apply(c.leader(majority[:3]...), "during")
+	c.cut(old, false)
+	c.cut(majority[3], false)
+	for _, id := range c.ids {
+		c.waitItems(id, []string{"before", "during"})
+	}
+}
+
 func TestFailover(t *testing.T) {
 	c := newCluster(t, 3, 0)
 	old := c.leader()

@@ -12,6 +12,80 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+// Read the committed cursors before ordinary jobs run. A step can already
+// be terminal while the controller still has to advance or fail its target.
+func (v *View) maintenanceReservations() map[string]bool {
+	var reserved map[string]bool
+	for _, j := range v.Jobs {
+		p := j.Status.Maintenance
+		if p == nil || p.Target == "" || j.Status.Done() && !v.maintenanceHeld(j) {
+			continue
+		}
+		if reserved == nil {
+			reserved = make(map[string]bool)
+		}
+		reserved[p.Target] = true
+		// A dependency check can be assigned to a different host.
+		if in := v.Instances[p.Instance]; in != nil && in.Owner == j.Ref() && (!j.Status.Done() || running(in)) {
+			reserved[in.Spec.Node] = true
+		}
+	}
+	return reserved
+}
+
+// A stop request isn't a stop report. A timed-out update or accepted
+// reboot can also outlive the job, even after the command has exited.
+func (v *View) maintenanceHeld(j *spec.Job) bool {
+	p := j.Status.Maintenance
+	if p == nil {
+		return false
+	}
+	if in := v.Instances[p.Instance]; in != nil && in.Owner == j.Ref() && running(in) {
+		return true
+	}
+	m := j.Spec.Maintenance
+	return (m == nil || !m.DryRun) && (p.Stage == "update" || p.Reboot) && v.Now.Before(p.Until)
+}
+
+// An issued update or reboot can still take its host down. Don't spend
+// the same availability again on a drain or rollout. A check on another
+// host only reserves it against other jobs, not against service stops.
+func (v *View) maintenanceRisks() map[string]bool {
+	var held map[string]bool
+	for _, j := range v.Jobs {
+		p := j.Status.Maintenance
+		if p == nil || j.Spec.Maintenance != nil && j.Spec.Maintenance.DryRun || j.Status.Done() && !v.maintenanceHeld(j) {
+			continue
+		}
+		if p.Stage == "update" && p.Instance != "" || p.Reboot {
+			if held == nil {
+				held = make(map[string]bool)
+			}
+			held[p.Target] = true
+		}
+	}
+	return held
+}
+
+// The whole host can go away, including several replicas of one service.
+func (v *View) maintenanceBudget(target string) string {
+	for _, ref := range sorted(v.budgets) {
+		b := v.budgets[ref]
+		left := b.available
+		if !b.held[target] {
+			for _, in := range v.owned(ref) {
+				if in.Spec.Node == target && b.protects(v, in) {
+					left--
+				}
+			}
+		}
+		if left < b.service.Spec.MinAvailable {
+			return fmt.Sprintf("%s minAvailable %d blocks maintenance on %s (%d would remain)", ref, b.service.Spec.MinAvailable, target, left)
+		}
+	}
+	return ""
+}
+
 // Even manual starts and unrelated schedules share one maintenance slot.
 // Pick once per tick, before processing any cancellations or completions.
 func maintenanceOwner(v *View, names []string) string {
@@ -22,8 +96,7 @@ func maintenanceOwner(v *View, names []string) string {
 			continue
 		}
 		if j.Status.Done() {
-			// A timed-out update or an accepted reboot can outlive cancellation.
-			if p := j.Status.Maintenance; p != nil && !j.Spec.Maintenance.DryRun && (p.Stage == "update" || p.Reboot) && v.Now.Before(p.Until) {
+			if v.maintenanceHeld(j) {
 				return name
 			}
 			continue
@@ -111,19 +184,33 @@ func (v *View) advanceMaintenance(j *spec.Job, st *spec.JobStatus) error {
 	if p.Reboot && p.Stage == "verify" && v.Now.Sub(p.Since) < v.TTL {
 		why = "waiting for reboot"
 	}
+	if why == "" && p.Stage == "complete" {
+		*p = spec.MaintenanceStatus{Until: p.Until, Since: v.Now, Completed: append(slices.Clone(p.Completed), p.Target)}
+		if len(p.Completed) == len(m.Nodes) {
+			st.Phase, st.Finished, st.Message = spec.JobSucceeded, v.Now, ""
+			return nil
+		}
+	}
+	if why == "" && !m.DryRun && len(v.budgets) > 0 {
+		switch p.Stage {
+		case "":
+			why = v.maintenanceBudget(v.nextTarget(m, p, primary))
+		case "preflight", "pre-reboot", "update", "reboot":
+			why = v.maintenanceBudget(p.Target)
+			// Run a fresh check after the allowance recovers.
+			if why != "" && p.Stage == "update" {
+				p.Stage = "preflight"
+			} else if why != "" && p.Stage == "reboot" {
+				p.Stage = "pre-reboot"
+			}
+		}
+	}
 	if why != "" {
 		if v.Now.Sub(p.Since) >= m.Recovery.D() {
 			return fmt.Errorf("recovery timed out: %s", why)
 		}
 		st.Message = strings.TrimSpace(p.Target + " " + p.Stage + " waiting: " + why)
 		return nil
-	}
-	if p.Stage == "complete" {
-		*p = spec.MaintenanceStatus{Until: p.Until, Since: v.Now, Completed: append(slices.Clone(p.Completed), p.Target)}
-		if len(p.Completed) == len(m.Nodes) {
-			st.Phase, st.Finished, st.Message = spec.JobSucceeded, v.Now, ""
-			return nil
-		}
 	}
 	// Don't act on checks from a former primary or before a health outage.
 	if p.Stage == "update" || p.Stage == "reboot" {

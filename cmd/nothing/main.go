@@ -47,6 +47,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing delete KIND NAME | -f FILE...  delete objects
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
+  nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
   nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
                                          one instance's log, or every live instance's
                                          whose name matches (all with none), each line
@@ -77,8 +78,11 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          the node's gc now: images it pulled that no
                                          run used lately, finished instances' files
                                          but their logs; -older for another age
+  nothing resilience [--lose NODE,...] [--fail]  test node losses without changing the cluster
   nothing raft                           Raft status of the server answering
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
+  nothing snapshot save|verify|restore   encrypt or check an offline checkpoint, or
+                                         export its store to a new isolated directory
   nothing token                          print a new random cluster token
   nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets
   nothing token -run WORKFLOW            print NOTHING_TOKEN's run token for WORKFLOW, which only starts its runs
@@ -196,6 +200,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return top(ctx, out, c, args)
 	case "delete":
 		return deleteCmd(ctx, out, cli(), args)
+	case "guard":
+		return guardRollout(ctx, out, cli(), args)
 	case "rollback":
 		fs := flag.NewFlagSet("rollback", flag.ExitOnError)
 		to := fs.Uint64("to", 0, "generation (the one before when 0)")
@@ -256,6 +262,10 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
 		return nil
+	case "resilience":
+		return resilience(ctx, out, cli(), args)
+	case "snapshot":
+		return snapshotCmd(out, args)
 	case "raft":
 		var st any
 		switch {

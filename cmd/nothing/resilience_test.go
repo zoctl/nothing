@@ -1,0 +1,99 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/zoctl/nothing/internal/api"
+)
+
+func TestResilience(t *testing.T) {
+	responses := map[string]string{
+		"/v1/status": `{"peers":["a:1","b:1","c:1"],"learners":["d:1"]}`,
+		"/v1/objects/Node": `[
+			{"kind":"Node","name":"d","status":{"address":"d:1","ready":true,"runtimes":["exec"]}},
+			{"kind":"Node","name":"c","status":{"address":"c:1","ready":true,"runtimes":["exec"]}},
+			{"kind":"Node","name":"b","status":{"address":"b:1","ready":true,"runtimes":["exec"]}},
+			{"kind":"Node","name":"a","status":{"address":"a:1","ready":true,"runtimes":["exec"],"volumes":{"logs":"/logs","data":"/data"}}}]`,
+		"/v1/objects/Service": `[
+			{"kind":"Service","name":"web","spec":{"run":{"exec":"web"}}},
+			{"kind":"Service","name":"db","spec":{"run":{"exec":"db"},"volumes":[{"volume":"data","path":"/data"}]}}]`,
+		"/v1/objects/Instance": `[
+			{"kind":"Instance","name":"web-1","owner":"Service/web","spec":{"node":"b","desired":"run"},"status":{"ready":true}},
+			{"kind":"Instance","name":"old","owner":"Service/web","spec":{"node":"d","desired":"stop"},"status":{"phase":"stopped"}},
+			{"kind":"Instance","name":"db-1","owner":"Service/db","spec":{"node":"a","desired":"run","template":{"volumes":[{"volume":"data","path":"/data"}]}},"status":{"ready":true}}]`,
+	}
+	calls := map[string]int{}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.RequestURI()
+		if r.Method != http.MethodGet || responses[path] == "" {
+			t.Fatalf("unexpected %s %s", r.Method, path)
+		}
+		calls[path]++
+		fmt.Fprint(w, responses[path])
+	})
+	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	run := func(args ...string) error {
+		out.Reset()
+		return resilience(context.Background(), &out, c, args)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	for path := range responses {
+		if calls[path] != 1 {
+			t.Errorf("%s read %d times", path, calls[path])
+		}
+	}
+	const want = `ready voters (3/3): a, b, c
+singletons: db, web
+lose a: voters=2/3 quorum=2 ok
+  lost local volumes on a: data, logs
+  Service/db lost=1 ready=0 volumes=a/data unplaced=1: no node fits: 3 no volume data
+lose b: voters=2/3 quorum=2 ok
+  Service/web lost=1 ready=0 fits=c
+lose c: voters=2/3 quorum=2 ok
+lose d: voters=3/3 quorum=2 ok
+`
+	if out.String() != want {
+		t.Fatalf("got:\n%swant:\n%s", out.String(), want)
+	}
+	if err := run("--fail"); err == nil || out.String() != want {
+		t.Fatalf("preflight should print every scenario and fail: %v\n%s", err, out.String())
+	}
+	if err := run("--lose", "b", "--require-quorum"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("--lose", "a,b", "--require-quorum"); err == nil {
+		t.Fatal("accepted minority")
+	}
+	if err := run("--lose", "b", "--fail"); err == nil {
+		t.Error("losing the only ready copy should fail even when a replacement fits")
+	}
+	if err := run("--lose", "c", "--fail"); err != nil {
+		t.Fatal(err)
+	}
+	const combined = `ready voters (3/3): a, b, c
+singletons: db, web
+lose a,c: voters=1/3 quorum=2 lost (placements require quorum)
+  lost local volumes on a: data, logs
+`
+	responses["/v1/objects/Instance"] = `[]`
+	if err := run("--fail", "--lose=c,a"); err == nil || out.String() != combined {
+		t.Fatalf("combined loss: %v\n%s", err, out.String())
+	}
+	responses["/v1/status"] = `{"peers":["a:1","b:1","absent:1"]}`
+	if err := run("--fail", "--lose", "b"); err == nil || !strings.Contains(out.String(), "voters=1/3") {
+		t.Fatalf("unmapped voter counted as up: %v\n%s", err, out.String())
+	}
+	for _, names := range []string{"missing", "a,a", "a,", ""} {
+		if err := run("--lose", names); err == nil || out.Len() != 0 {
+			t.Errorf("invalid loss %q: %v\n%s", names, err, out.String())
+		}
+	}
+}

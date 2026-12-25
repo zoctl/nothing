@@ -24,6 +24,12 @@ func services(v *View) {
 		default:
 			msg = v.replicas(s)
 		}
+		if b := v.budgets[s.Ref()]; b != nil && b.blocked != "" {
+			if msg != "" {
+				msg += "; "
+			}
+			msg += b.blocked
+		}
 		v.serviceStatus(s, msg)
 	}
 }
@@ -60,7 +66,8 @@ func (v *View) replicas(s *spec.Service) string {
 		if !live(in) {
 			continue
 		}
-		if v.current(in, s) {
+		// A drain held at the floor needs a surge replacement too.
+		if v.current(in, s) && !(s.Spec.MinAvailable > 0 && v.Nodes[in.Spec.Node].Spec.Drain) {
 			if cur == nil {
 				cur = make([]*spec.Instance, 0, len(mine)+1)
 			}
@@ -91,21 +98,23 @@ func (v *View) replicas(s *spec.Service) string {
 	sortForStop(v, old, minReady, s.Spec.Placement.Prefer)
 	for len(old) > 0 {
 		in := old[0]
-		if v.ready(in, minReady) {
-			if readyCount-1 < n-unavailable {
-				break
-			}
+		ready := v.ready(in, minReady)
+		if ready && readyCount-1 < n-unavailable {
+			break
+		}
+		if !v.disrupt(in, replaced(s)) {
+			break
+		}
+		if ready {
 			readyCount--
 		}
-		v.stop(in, replaced(s))
 		old = old[1:]
 	}
 	// Nowhere to surge to: the instances being replaced hold the static
 	// port, or the one-per-node spread, on every node that fits. One of
 	// them makes room, in place, once the rest are ready.
 	if msg != "" && len(cur) < n && v.atRest(s, minReady) {
-		if i := v.inTheWay(s, old); i >= 0 {
-			v.stop(old[i], replaced(s))
+		if i := v.inTheWay(s, old); i >= 0 && v.disrupt(old[i], replaced(s)) {
 			old = append(old[:i:i], old[i+1:]...)
 			msg = ""
 		}
@@ -125,11 +134,17 @@ func (v *View) replicas(s *spec.Service) string {
 		if mv := v.Instances[s.Status.Moving]; mv != nil && live(mv) && !v.ready(mv, minReady) {
 			return msg
 		}
-		s.Status.Moving = ""
+		reason := "scaled down"
+		if s.Spec.MinAvailable > 0 && s.Status.Moving != "" {
+			reason = "moved"
+		}
 		sortForStop(v, cur, minReady, s.Spec.Placement.Prefer)
 		for _, in := range cur[:len(cur)-n] {
-			v.stop(in, "scaled down")
+			if !v.disrupt(in, reason) {
+				return msg
+			}
 		}
+		s.Status.Moving = ""
 	}
 	return msg
 }
@@ -507,7 +522,9 @@ func (v *View) stable(s *spec.Service) string {
 		if in == nil || !live(in) || v.current(in, s) || !v.ready(in, minReady) {
 			continue
 		}
-		v.stop(in, replaced(s))
+		if !v.disrupt(in, replaced(s)) {
+			break
+		}
 		down++
 	}
 	// Ordinals past Replicas stop, then go.
