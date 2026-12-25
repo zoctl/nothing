@@ -276,8 +276,9 @@ function canaryLabel(o) {
   const p = o.spec, s = o.status || {};
   if (!p.canarySteps) return `${p.canaryPercent}% ${p.canaryService}`;
   const phase = s.generation === o.generation && s.phase ? s.phase : "inactive";
-  const weight = ["observing", "promoted"].includes(phase) ? s.weight : 0;
-  return `${weight}% ${p.canaryService} (${phase})`;
+  const weight = ["observing", "promoted", "gated"].includes(phase) ? s.weight || 0 : 0;
+  const next = phase === "gated" && s.awaiting ? `, approve ${s.awaiting}%` : "";
+  return `${weight}% ${p.canaryService} (${phase}${next})`;
 }
 function describe(o) {
   const s = o.status || {},
@@ -468,6 +469,8 @@ function detail(o) {
       extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(canaryLabel(o))}</a>`;
     if (p.canarySteps && s.generation === o.generation && s.reason)
       extra += `: ${esc(s.reason)}`;
+    if (s.phase === "gated" && s.generation === o.generation && s.awaiting && Number.isSafeInteger(o.version))
+      actions += btn("promote", `Promote to ${s.awaiting}%`);
   }
   if (k === "Instance")
     extra = `<section><a href="#Node/${esc(p.node)}">Node · ${esc(p.node)}</a></section>`;
@@ -816,6 +819,13 @@ async function action(a) {
   if (!o) return;
   const target = { kind: o.kind, name: o.name },
     name = ref(o);
+  if (a === "promote") {
+    const version = o.version, weight = o.status.awaiting;
+    modal(`Promote ${name} at version ${version}?`,
+      `Send ${esc(weight)}% of requests to ${esc(o.spec.canaryService)}. Later automatic steps can continue without confirmation.`);
+    ready(`Confirm ${weight}%`, () => ({ ...target, action: a, version, weight }));
+    return;
+  }
   if (a === "logs") {
     $("#terminal").hidden = false;
     syncLogs();

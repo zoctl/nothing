@@ -62,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))
 	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback", write(s.handleRollback))
+	mux.HandleFunc("POST /v1/routes/{name}/promote/{version}/{weight}", write(s.handlePromote))
 	// A distinct path makes older servers reject a conditional rollback.
 	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback/{uid}/{over}", write(s.handleRollback))
 	mux.HandleFunc("POST /v1/nodes/{name}/spec", write(s.handleNodeSpec))

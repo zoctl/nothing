@@ -96,6 +96,19 @@ Instances and nodes have CPU and memory columns from `/v1/top`;
 It needs no module past the standard library: the terminal is set raw
 and drawn with escape codes.
 
+## Promote a Route
+
+```sh
+nothing get routes
+nothing promote web -version 41 -weight 100
+```
+
+For a [manual canary step](network.md#stage-a-canary), use the version
+and target from `approve 100% at version 41` in `get routes`, not the
+spec generation or current weight. The leader checks readiness again and
+commits just that step. Later automatic steps still run. If the command
+fails or loses its reply, check the Route again before deciding whether
+to retry. Never substitute a newer version without reviewing it.
 ## Git drift
 
 `nothing drift` requires Git 2.45 or newer for `--no-lazy-fetch`.

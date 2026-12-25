@@ -13,6 +13,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | |
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
+| `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Returns the new `weight`, or 409 for a stale or unready step. |
 | `POST /v1/schedules/{name}/run` | |
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; the run token (`nothing token -run NAME`) may call this and nothing else |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
@@ -110,8 +111,9 @@ older entries drop off even if a reader hasn't seen them.
 entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
 `notReady`, `restarted`, rollout guard changes (`rolloutStarted`,
 `rolloutReady`, `rolloutIncomplete`, `rolledBack`), staged Route changes
-(`canaryStep`, `canaryPromoted`, `canaryRolledBack`) and controller progress
-(`status`). A guarded rollback records both `spec` and `rolledBack` at the
+(`canaryStep`, `canaryApprovalNeeded`, `canaryApproved`, `canaryPromoted`,
+`canaryRolledBack`) and controller progress (`status`). A guarded rollback
+records both `spec` and `rolledBack` at the
 new generation. Events use the batch timestamp and contain no specs,
 labels, Secret values, outputs or status messages.
 

@@ -48,6 +48,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing delete KIND NAME | -f FILE...  delete objects
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
+  nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
   nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m] [--apply] SERVICE
                                          preview one CPU-based replica step, or apply it
@@ -169,6 +170,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 			return err
 		}
 		return agent.RunPart(ctx, cfg, version, *part)
+	case "promote":
+		return promote(ctx, out, cli(), args)
 	case "apply":
 		fs := flag.NewFlagSet("apply", flag.ExitOnError)
 		var fl files
@@ -791,6 +794,9 @@ func rowsWithServices(kind, title string, objs []*spec.Object, services map[stri
 				target += fmt.Sprintf(" + %d%% %s", weight, canary)
 				if phase != "" {
 					target += " (" + phase + ")"
+				}
+				if phase == "gated" && r.Status.Awaiting > 0 {
+					target += fmt.Sprintf(" approve %d%% at version %d", r.Status.Awaiting, r.Version)
 				}
 				if services != nil && !services[canary] {
 					target += " (missing)"

@@ -212,6 +212,8 @@ func respond(w http.ResponseWriter, data any, err error) {
 type change struct {
 	Action, Kind, Name, Document, Job, Key string
 	Generation                             uint64
+	Version                                uint64
+	Weight                                 int
 	Node                                   spec.NodeSpec
 	Inputs                                 map[string]string
 	Priority                               int
@@ -251,6 +253,11 @@ func (a change) request() (string, string, any, error) {
 		}
 	}
 	switch k + "/" + a.Action {
+	case "Route/promote":
+		if a.Version == 0 || a.Weight < 1 || a.Weight > 100 {
+			return "", "", nil, invalid
+		}
+		return "POST", fmt.Sprintf("/v1/routes/%s/promote/%d/%d", n, a.Version, a.Weight), nil, nil
 	case "Node/save":
 		return "POST", "/v1/nodes/" + n + "/spec", a.Node, nil
 	case "Node/inspect", "Node/collect":

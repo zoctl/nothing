@@ -87,8 +87,16 @@ assert.match(detail(canary), /href="#Route\/split"/);
 assert.doesNotMatch(detail(canary), /href="#Route\/plain"/);
 const staged = {...split, generation: 3, spec: {...split.spec, canaryPercent: undefined, canarySteps: [{weight: 100}]}, status: {generation: 3, weight: 100, phase: "promoted"}};
 assert.match(rows([staged]), /100% web-next \(promoted\)/);
+staged.version = 41;
+staged.status = {generation: 3, weight: 25, phase: "gated", awaiting: 100};
+assert.match(detail(staged), /Promote to 100%/);
+assert.match(rows([staged]), /25% web-next \(gated, approve 100%\)/);
+staged.status.awaiting = 0;
+assert.doesNotMatch(detail(staged), /Promote to/);
+staged.status.awaiting = 100;
 staged.generation++;
 assert.match(detail(staged), /0% web-next \(inactive\)/);
+assert.doesNotMatch(detail(staged), /Promote to/);
 objects.delete(ref(primary));
 assert.equal(issue(plain), "Service not found");
 objects.delete(ref(canary));
@@ -100,6 +108,19 @@ assert.doesNotMatch(issue(split), /Canary Service not found/);
 	cmd.Stdin = strings.NewReader(setup + string(app) + checks)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestCanaryPromotion(t *testing.T) {
+	a := change{Kind: "Route", Name: "split", Action: "promote", Version: 41, Weight: 100}
+	method, path, body, err := a.request()
+	if err != nil || method != "POST" || path != "/v1/routes/split/promote/41/100" || body != nil {
+		t.Fatal(method, path, err)
+	}
+	for _, b := range []change{{Kind: "Route", Name: "split", Action: "promote", Weight: 100}, {Kind: "Route", Name: "split", Action: "promote", Version: 41}, {Kind: "Service", Name: "split", Action: "promote", Version: 41, Weight: 100}} {
+		if _, _, _, err := b.request(); err == nil {
+			t.Fatal("accepted", b)
+		}
 	}
 }
 

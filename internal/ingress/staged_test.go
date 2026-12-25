@@ -14,6 +14,7 @@ func TestCanaryStepsValidation(t *testing.T) {
 		"[]", "null", "[{weight: 10, observe: 1m}]", "[{weight: 0, observe: 1m}, {weight: 100}]",
 		"[{weight: 101}]", "[{weight: 5}, {weight: 100}]", "[{weight: 5, observe: 1m}, {weight: 5, observe: 1m}, {weight: 100}]",
 		"[{weight: 100, observe: 1m}]", "[{weight: 100}], canaryPercent: 5", "[{weight: 100}], canaryPercent: 0",
+		"[{weight: 100, manual: null}]",
 	} {
 		doc := fmt.Sprintf("kind: Route\nname: test\nspec: {host: web.example.com, service: web, port: http, canaryService: preview, canarySteps: %s}", invalid)
 		if _, err := spec.ParseYAML([]byte(doc)); err == nil {
@@ -55,6 +56,10 @@ func TestCanaryStagedTraffic(t *testing.T) {
 	route.Status = spec.RouteStatus{Generation: 1, Phase: "observing", Weight: 25, Backends: spec.CanarySet([]spec.CanaryBackend{{Name: in.Name, UID: 10, ReadySince: in.Status.ReadySince, IP: "10.0.0.1", Port: 21000}})}
 	check(0)
 	route.Status.Generation = 2
+	check(25)
+	route.Spec.CanarySteps[1].Manual = true
+	route.Status.Phase = "gated"
+	route.Status.Awaiting = 100
 	check(25)
 	route.Status.Weight = 100
 	check(0)

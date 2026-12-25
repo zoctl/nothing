@@ -88,6 +88,14 @@ func parseDoc(raw any) (*Object, error) {
 			if _, percent := fields["canaryPercent"]; percent || fields["canarySteps"] == nil {
 				return nil, errors.New("use nonempty canarySteps instead of canaryPercent")
 			}
+			// A blank manual flag must not turn a gate into automatic promotion.
+			steps, _ := fields["canarySteps"].([]any)
+			for _, raw := range steps {
+				step, _ := raw.(map[string]any)
+				if value, present := step["manual"]; present && value == nil {
+					return nil, errors.New("canarySteps manual must be true or false")
+				}
+			}
 		}
 		if _, present := fields["canaryPercent"]; present && fields["canaryService"] == nil {
 			return nil, errors.New("canaryPercent requires canaryService")

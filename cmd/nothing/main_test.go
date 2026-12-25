@@ -23,6 +23,33 @@ func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
+func TestCanaryPromote(t *testing.T) {
+	var calls int
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "POST" || r.URL.Path != "/v1/routes/split/promote/41/25" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		if calls > 1 {
+			http.Error(w, "conflict", 409)
+		}
+	})
+	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	for _, args := range [][]string{{"split"}, {"split", "-version", "41"}, {"split", "-weight", "25"}, {"split", "-version", "41", "-weight", "101"}, {"../split", "-weight", "25", "-version", "41"}} {
+		if promote(t.Context(), &out, c, args) == nil {
+			t.Fatal("accepted", args)
+		}
+	}
+	args := []string{"split", "-version", "41", "-weight", "25"}
+	if err := promote(t.Context(), &out, c, args); err != nil || out.String() != "Route/split promoted to 25%\n" {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	if err := promote(t.Context(), &out, c, args); err == nil || out.Len() != 0 || calls != 2 {
+		t.Fatal(err, calls, out.String())
+	}
+}
 func TestSecretSetKeepsTheOthers(t *testing.T) {
 	stored := map[string]*spec.Object{
 		"app": {Meta: spec.Meta{Kind: spec.KindSecret, Name: "app", Labels: map[string]string{"team": "web"}, UID: 7},

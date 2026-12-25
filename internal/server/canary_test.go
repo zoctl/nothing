@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,9 @@ spec:
   canarySteps: [{weight: 5, observe: 1s}, {weight: 25, observe: 1s}, {weight: 100}]
 `
 
-func TestCanaryLeaderChange(t *testing.T) {
+func TestCanaryLeaderChange(t *testing.T) { testCanarySteps(t, false) }
+func TestCanaryManual(t *testing.T)       { testCanarySteps(t, true) }
+func testCanarySteps(t *testing.T, manual bool) {
 	ss, _ := cluster(t, 3)
 	s, _ := leader(t, ss)
 	post := func(path string, body any) {
@@ -39,7 +42,11 @@ func TestCanaryLeaderChange(t *testing.T) {
 	}
 	service := svc + "  ready: {http: /healthz}\n"
 	apply(service + "---\n" + strings.Replace(service, "name: s", "name: preview", 1))
-	apply(stagedRoute)
+	doc := stagedRoute
+	if manual {
+		doc = strings.ReplaceAll(doc, "{weight:", "{manual: true, weight:")
+	}
+	apply(doc)
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	wait := func(phase string, weight int, clock bool) *spec.Route {
@@ -62,7 +69,11 @@ func TestCanaryLeaderChange(t *testing.T) {
 			s.store.Wait(ctx, o.Version, spec.KindRoute)
 		}
 	}
-	wait("waiting", 0, false)
+	if manual {
+		wait("gated", 0, false)
+	} else {
+		wait("waiting", 0, false)
+	}
 	beat := func() {
 		post("/v1/nodes/n1/heartbeat", node.Heartbeat{Status: spec.NodeStatus{IP: "10.0.0.1", Address: "n1:4650", Runtimes: []string{"exec"}}})
 	}
@@ -81,7 +92,99 @@ func TestCanaryLeaderChange(t *testing.T) {
 		}
 		s.store.Wait(ctx, idx, spec.KindInstance)
 	}
+	// Placement proves the controller has initialized the term. A beat
+	// before its first tick can be replaced by the election grace stamp.
+	beat()
 	post("/v1/nodes/n1/status", updates)
+	if manual {
+		gate := func(current, next int) *spec.Route {
+			t.Helper()
+			for {
+				o := s.store.Get(spec.KindRoute, "split")
+				r, _ := spec.Decode[spec.RouteSpec, spec.RouteStatus](o)
+				if r.Status.Weight != current || r.Status.Phase != "gated" || ctx.Err() != nil {
+					t.Fatalf("unexpected gate %+v", r.Status)
+				}
+				if r.Status.Awaiting == next {
+					return r
+				}
+				s.store.Wait(ctx, r.Version, spec.KindRoute)
+			}
+		}
+		promote := func(v uint64, w, code int) {
+			t.Helper()
+			rec := call(t, s, "POST", fmt.Sprintf("/v1/routes/split/promote/%d/%d", v, w), tok, nil)
+			if rec.Code != code {
+				t.Fatalf("%d: %d %s", w, rec.Code, rec.Body)
+			}
+		}
+		first := gate(0, 5)
+		// Service status commits after the gate in the same tick. An
+		// approval racing that write correctly fails its read-set check.
+		for _, name := range []string{"s", "preview"} {
+			for {
+				o := s.store.Get(spec.KindService, name)
+				svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](o)
+				if err != nil || ctx.Err() != nil {
+					t.Fatalf("waiting for service %s: %v", name, err)
+				}
+				if spec.RolloutReady(svc) {
+					break
+				}
+				s.store.Wait(ctx, o.Version, spec.KindService)
+			}
+		}
+		promote(first.Version, 0, 400)
+		promote(first.Version, 25, 409)
+		promote(first.Version+1, 5, 409)
+		promote(first.Version, 5, 200)
+		promote(first.Version, 5, 409)
+		observing := wait("gated", 5, true)
+		promote(observing.Version, 25, 409)
+		second := gate(5, 25)
+		if second.Updated.Sub(observing.Status.Since) < time.Second {
+			t.Fatal("offered before observation")
+		}
+		delete(ss, s.cfg.ID)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, _ = leader(t, ss)
+		promote(second.Version, 25, 409)
+		for {
+			r := wait("gated", 5, false)
+			if r.Status.Awaiting == 0 && r.Status.Since.IsZero() {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("gate not withdrawn")
+			}
+			s.store.Wait(ctx, r.Version, spec.KindRoute)
+		}
+		beat()
+		fresh := gate(5, 25)
+		if fresh.Status.GateTerm == second.Status.GateTerm {
+			t.Fatal("reused previous term")
+		}
+		promote(second.Version, 25, 409)
+		promote(fresh.Version, 25, 200)
+		last := gate(25, 100)
+		promote(fresh.Version, 100, 409)
+		promote(last.Version, 100, 200)
+		wait("promoted", 100, false)
+		promote(last.Version, 100, 409)
+		events, _ := s.store.ClusterEvents()
+		counts := map[string]int{}
+		for _, e := range events {
+			if e.Object == "Route/split" {
+				counts[e.Type]++
+			}
+		}
+		if counts["canaryApprovalNeeded"] != 4 || counts["canaryApproved"] != 3 || counts["canaryPromoted"] != 1 {
+			t.Fatal(counts)
+		}
+		return
+	}
 	first := wait("observing", 5, true)
 	delete(ss, s.cfg.ID)
 	if err := s.Close(); err != nil {
@@ -153,6 +256,44 @@ func TestCanaryLeaderChange(t *testing.T) {
 	wait("inactive", 0, false)
 }
 
+func TestCanaryMixedSteps(t *testing.T) {
+	now := time.Now().UTC()
+	v := &ctrl.View{Now: now, LeaderTerm: 4}
+	r := &spec.Route{Status: spec.RouteStatus{Phase: "gated"}}
+	r.Spec.CanarySteps = []spec.CanaryStep{{Weight: 5, Observe: spec.Duration(time.Minute)}, {Weight: 100, Manual: true}}
+	primary, canary := canarySample{ready: true, backends: "stable"}, canarySample{ready: true, backends: "next"}
+	tick := func() { r.Status = advanceCanary(v, r, primary, canary) }
+	tick()
+	tick()
+	if r.Status.Weight != 5 || r.Status.Awaiting != 0 {
+		t.Fatal(r.Status)
+	}
+	v.Now = now.Add(time.Minute)
+	tick()
+	if r.Status.Weight != 5 || r.Status.Awaiting != 100 {
+		t.Fatal(r.Status)
+	}
+	primary.ready = false
+	tick()
+	if r.Status.Awaiting != 0 || r.Status.Weight != 5 || !r.Status.Since.IsZero() {
+		t.Fatal(r.Status)
+	}
+	primary.ready = true
+	tick()
+	if r.Status.Awaiting != 0 {
+		t.Fatal("lost observation window")
+	}
+	v.Now = v.Now.Add(time.Minute)
+	tick()
+	if r.Status.Awaiting != 100 {
+		t.Fatal(r.Status)
+	}
+	canary.ready = false
+	tick()
+	if r.Status.Awaiting != 0 || r.Status.Weight != 0 || r.Status.Phase != "rolledBack" {
+		t.Fatal(r.Status)
+	}
+}
 func TestCanaryReadSet(t *testing.T) {
 	for _, change := range []string{"instance", "node", "service", "new member", "recreated", "recovered"} {
 		t.Run(change, func(t *testing.T) {
@@ -190,7 +331,7 @@ func TestCanaryReadSet(t *testing.T) {
 					t.Fatal(errs)
 				}
 				v.Now = time.Now().UTC()
-				return s.canaryBatch(v, v.Routes["split"])
+				return s.canaryBatch(v, v.Routes["split"], 0)
 			}
 			b := plan()
 			if b == nil || b.BeforeAppend() != nil {
@@ -204,7 +345,7 @@ func TestCanaryReadSet(t *testing.T) {
 			write(b.Ops...)
 			v, _ := ctrl.Load(st)
 			v.Now = time.Now().UTC().Add(time.Minute)
-			b = s.canaryBatch(v, v.Routes["split"])
+			b = s.canaryBatch(v, v.Routes["split"], 0)
 			if b == nil || b.BeforeAppend() != nil {
 				t.Fatal("no second step")
 			}

@@ -74,7 +74,7 @@ type Server struct {
 	beats       map[string]time.Time
 	leases      map[int64]time.Time  // KV leases' last keepalive, on the leader
 	gone        map[string]time.Time // nodes whose machines a pool ended, on the leader
-	leaderTerm  uint64               // controller loop only
+	leaderTerm  uint64
 	leaderSince time.Time
 	watched     map[string]*watched // each kind's objects as the agents' watch sends them
 
@@ -391,7 +391,7 @@ func (s *Server) controllerClock(v *ctrl.View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v.Seen = maps.Clone(s.beats)
-	v.LeaderSince = s.leaderSince
+	v.LeaderSince, v.LeaderTerm = s.leaderSince, s.leaderTerm
 	v.Now, v.TTL = time.Now().UTC(), s.cfg.HeartbeatTTL
 }
 

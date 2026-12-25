@@ -109,6 +109,15 @@ Weights increase from 1 through 100 and must end at 100. Each earlier
 step needs at least `1s` of observation. A single `{weight: 100}` switches
 all at once when ready. No CLI session needs to stay connected.
 
+Set `manual: true` on a step to require approval **before** entering it.
+For example, change the last line to `- {weight: 100, manual: true}` to
+hold at 25% after the five minutes until an operator approves 100%. A
+single manual 100% step gives a blue-green switch from 0%. Plans with
+manual steps show `gated` even during observation. Only a nonzero
+`status.awaiting` offers a [promotion](cli.md#promote-a-route). Health
+checks and automatic rollback continue while waiting. A leader change
+invalidates an outstanding offer, not a committed promotion.
+
 - A new Route spec pins both Service UIDs and generations. The leader
   waits at 0% until all wanted replicas on both sides are current, running
   and ready through `minReady`, on ready nodes with fresh heartbeats, IPs

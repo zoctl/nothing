@@ -10,6 +10,7 @@ import (
 type CanaryStep struct {
 	Weight  int      `json:"weight"`
 	Observe Duration `json:"observe,omitempty"`
+	Manual  bool     `json:"manual,omitempty"`
 }
 
 type ServiceRevision struct {
@@ -23,6 +24,8 @@ type RouteStatus struct {
 	Canary          ServiceRevision `json:"canary,omitzero"`
 	Phase           string          `json:"phase,omitempty"`
 	Weight          int             `json:"weight,omitempty"`
+	Awaiting        int             `json:"awaiting,omitempty"` // next weight requiring approval
+	GateTerm        uint64          `json:"gateTerm,omitempty"`
 	Since           time.Time       `json:"since,omitzero"`
 	Backends        string          `json:"backends,omitempty"`
 	PrimaryBackends string          `json:"primaryBackends,omitempty"`
@@ -38,12 +41,12 @@ func CanaryTraffic(r *Route) (int, string) {
 	if s.Generation != r.Generation || s.Phase == "" {
 		return 0, "inactive"
 	}
-	if s.Phase == "rolledBack" || s.Phase == "waiting" {
+	if s.Phase == "rolledBack" || s.Phase == "waiting" || (s.Phase == "gated" && s.Weight == 0) {
 		return 0, s.Phase
 	}
 	if s.Backends != "" {
 		for _, step := range r.Spec.CanarySteps {
-			if step.Weight == s.Weight && (s.Phase == "observing" && s.Weight < 100 || s.Phase == "promoted" && s.Weight == 100) {
+			if step.Weight == s.Weight && ((s.Phase == "observing" || s.Phase == "gated") && s.Weight > 0 && s.Weight < 100 || s.Phase == "promoted" && s.Weight == 100) {
 				return s.Weight, s.Phase
 			}
 		}

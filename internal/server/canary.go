@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/zoctl/nothing/internal/ctrl"
@@ -39,6 +41,11 @@ func (s *Server) armCanaries(ops []store.Op) error {
 			continue
 		}
 		st := spec.RouteStatus{Generation: generation, Phase: "waiting"}
+		// Earlier leaders must see an unknown phase, not an automatic plan
+		// with the manual flags silently discarded by their JSON decoder.
+		if slices.ContainsFunc(route.CanarySteps, func(step spec.CanaryStep) bool { return step.Manual }) {
+			st.Phase = "gated"
+		}
 		for name, pin := range map[string]*spec.ServiceRevision{route.Service: &st.Primary, route.CanaryService: &st.Canary} {
 			cur := s.store.Get(spec.KindService, name)
 			if cur == nil {
@@ -101,6 +108,9 @@ func samplePool(v *ctrl.View, name, port string) canarySample {
 
 func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) spec.RouteStatus {
 	st := r.Status
+	// Rebuild the gate from current observations, never from an approval
+	// left by a client or a previous term.
+	st.Awaiting, st.GateTerm = 0, 0
 	rollback := func(reason string) spec.RouteStatus {
 		st.Phase, st.Reason = "rolledBack", reason
 		st.Weight, st.Backends, st.PrimaryBackends, st.Since = 0, "", "", time.Time{}
@@ -110,12 +120,12 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 		return rollback("canary Service changed or removed")
 	}
 	if !canary.ready {
-		if st.Phase == "waiting" {
+		if st.Weight == 0 {
 			return st
 		}
 		return rollback("canary Service not ready")
 	}
-	if st.Backends != "" && st.Backends != canary.backends {
+	if st.Weight > 0 && st.Backends != canary.backends {
 		return rollback("canary backends changed")
 	}
 	// Don't send a healthy canary's share back to a failed primary. Hold
@@ -135,7 +145,7 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 	}
 	steps := r.Spec.CanarySteps
 	next := 0
-	if st.Phase == "observing" {
+	if st.Weight > 0 {
 		// Start only after the weight has committed. Never count election
 		// grace or time spent waiting for a real heartbeat as observation.
 		if st.PrimaryBackends != primary.backends || st.Since.IsZero() || st.Since.Before(v.LeaderSince) || v.Now.Before(st.Since) {
@@ -152,23 +162,41 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 		}
 		next = i + 1
 	}
-	st.Weight, st.Since, st.Backends = steps[next].Weight, time.Time{}, canary.backends
-	st.Phase = "observing"
+	st.Backends = canary.backends
+	if steps[next].Manual {
+		st.Awaiting, st.GateTerm, st.PrimaryBackends = steps[next].Weight, v.LeaderTerm, primary.backends
+		return st
+	}
+	return startStep(st, steps[next].Weight)
+}
+
+func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
+	st.Weight, st.Since, st.Awaiting, st.GateTerm = weight, time.Time{}, 0, 0
+	if st.Phase != "gated" {
+		st.Phase = "observing"
+	}
 	if st.Weight == 100 {
 		st.Phase = "promoted"
 	}
 	return st
 }
 
-func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route) *store.Batch {
+func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Batch {
 	_, phase := spec.CanaryTraffic(r)
-	if phase != "waiting" && phase != "observing" && phase != "promoted" {
+	if phase != "waiting" && phase != "observing" && phase != "promoted" && phase != "gated" {
 		return nil
 	}
 	p, c := samplePool(v, r.Spec.Service, r.Spec.Port), samplePool(v, r.Spec.CanaryService, r.Spec.Port)
 	updated := *r
 	updated.Status = advanceCanary(v, r, p, c)
-	if updated.Status == r.Status {
+	if approve != 0 {
+		// Re-sampling must produce exactly the gate the operator reviewed,
+		// including both backend sets, the target weight and leader term.
+		if phase != "gated" || updated.Status != r.Status || r.Status.Awaiting != approve {
+			return nil
+		}
+		updated.Status = startStep(updated.Status, approve)
+	} else if updated.Status == r.Status {
 		return nil
 	}
 	op := store.Status(r.Kind, r.Name, updated.StatusJSON()).IfVersion(r.Version)
@@ -177,7 +205,7 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route) *store.Batch {
 		if cur := s.store.Get(r.Kind, r.Name); cur == nil || cur.Version != r.Version {
 			return store.ErrConflict
 		}
-		if s.raft != nil && s.raft.ReadyTerm() != s.leaderTerm {
+		if s.raft != nil && (v.LeaderTerm == 0 || s.raft.ReadyTerm() != v.LeaderTerm) {
 			return store.ErrConflict
 		}
 		// Reuse the rollout read set for both pools, without writing either.
@@ -202,7 +230,7 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route) *store.Batch {
 
 func (s *Server) observeCanaries(ctx context.Context, v *ctrl.View) error {
 	for _, r := range v.Routes {
-		b := s.canaryBatch(v, r)
+		b := s.canaryBatch(v, r, 0)
 		if b == nil {
 			continue
 		}
@@ -214,7 +242,7 @@ func (s *Server) observeCanaries(ctx context.Context, v *ctrl.View) error {
 			// A concurrent health report can invalidate a reset too. Never
 			// carry this interval forward, or touch a newer Route status.
 			reset := *r
-			reset.Status.Since = time.Time{}
+			reset.Status.Since, reset.Status.Awaiting, reset.Status.GateTerm = time.Time{}, 0, 0
 			op := store.Status(r.Kind, r.Name, reset.StatusJSON()).IfVersion(r.Version)
 			op.UID = r.UID
 			_, err = s.apply(ctx, &store.Batch{Ops: []store.Op{op}})
@@ -224,4 +252,36 @@ func (s *Server) observeCanaries(ctx context.Context, v *ctrl.View) error {
 		}
 	}
 	return nil
+}
+
+// Promotion is a conditional transition, not a persistent permission to
+// advance later. Do not retry against a fresher version on a conflict.
+func (s *Server) handlePromote(w http.ResponseWriter, req *http.Request) {
+	name := req.PathValue("name")
+	version, err := strconv.ParseUint(req.PathValue("version"), 10, 64)
+	weight, weightErr := strconv.Atoi(req.PathValue("weight"))
+	if err != nil || version == 0 || weightErr != nil || weight < 1 || weight > 100 || spec.ValidName(name, 253) != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("want Route name, version and target weight from 1 to 100"))
+		return
+	}
+	v, errs := ctrl.Load(s.store)
+	s.controllerClock(v)
+	r := v.Routes[name]
+	var b *store.Batch
+	if len(errs) == 0 && r != nil && r.Version == version && v.LeaderTerm != 0 && s.raft.ReadyTerm() == v.LeaderTerm {
+		b = s.canaryBatch(v, r, weight)
+	}
+	if b == nil {
+		writeErr(w, http.StatusConflict, errors.New("no matching ready promotion; check the Route again"))
+		return
+	}
+	res, err := s.apply(req.Context(), b)
+	if err == nil {
+		err = res.Err()
+	}
+	if err != nil {
+		writeErr(w, errCode(err), err)
+		return
+	}
+	writeJSON(w, s.store.Index(), map[string]int{"weight": weight})
 }

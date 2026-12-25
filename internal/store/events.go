@@ -33,7 +33,7 @@ func (r *eventRing) add(e ClusterEvent) {
 	// not necessarily from one of our own constants.
 	switch e.Type {
 	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted",
-		"canaryStep", "canaryPromoted", "canaryRolledBack",
+		"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
 		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack",
 		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
 		spec.PhaseStopped, spec.PhaseLost, spec.JobCancelled:
@@ -126,10 +126,18 @@ func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Objec
 		}
 	case spec.KindRoute:
 		a, b := eventStates[spec.RouteStatus](before, after)
+		if b.Awaiting != 0 && a.Awaiting != b.Awaiting {
+			emit("canaryApprovalNeeded")
+		}
+		if a.Awaiting != 0 && b.Weight == a.Awaiting && b.Weight > a.Weight {
+			emit("canaryApproved")
+		}
 		if a.Phase != b.Phase || a.Weight != b.Weight {
 			switch b.Phase {
-			case "observing":
-				emit("canaryStep")
+			case "observing", "gated":
+				if b.Weight > 0 {
+					emit("canaryStep")
+				}
 			case "promoted":
 				emit("canaryPromoted")
 			case "rolledBack":

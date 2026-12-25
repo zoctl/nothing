@@ -30,6 +30,7 @@ type View struct {
 	// remove.
 	Leader      string
 	LeaderSince time.Time // heartbeats seeded at election don't prove liveness
+	LeaderTerm  uint64    // pin decisions to the term that supplied Seen
 	// The leader supplies a recent response from every voter before maintenance.
 	HealthyVoters int
 	// Atomic couples maintenance assignments to the job cursor that issued them.
