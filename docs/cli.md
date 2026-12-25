@@ -13,6 +13,7 @@ nothing apply -dry -f examples/web.yaml
 nothing apply -f examples/                 # every *.yaml in one atomic write
 nothing get                     # every kind that has objects
 nothing get services
+nothing edit svc web            # save and quit to change the live service
 nothing get instances -l team=web -w
 nothing logs web-7f3a1           # one instance's log
 nothing logs -f                  # follow every live instance
@@ -29,6 +30,26 @@ nothing cancel release-42
 nothing run thumbs -i image=a.png -k a.png -p 5   # a queue's item, by key and priority
 nothing delete runs -l workflow=thumbs           # every object of a kind with the labels
 ```
+
+`nothing edit service web` (or `nothing edit svc/web`) opens the live
+labels and spec as YAML. Set `NOTHING_EDITOR`, `VISUAL` or `EDITOR`, in
+that order of preference (default `vi`). Arguments work, for example
+`NOTHING_EDITOR='code --wait'`. The editor must wait for you to finish.
+
+Save and quit to apply. Quit without changes or empty the file to cancel.
+In a terminal, invalid YAML reopens with the error at the top. Keep the
+same kind and name. `-dry` checks what would change without applying it.
+This edits the cluster, not your local manifests. The next `apply` of an
+old file can undo it.
+
+The CLI rechecks the object's identity and labels before submitting. The
+server checks the spec generation at apply time. If the edit fails, the
+CLI prints the path to your draft. On a conflict, run `edit` again and
+bring your changes across to the current YAML.
+
+Use `edit` for objects you apply yourself, not jobs created by a schedule
+or run, or objects the cluster writes. Use `nothing secret set` for Secrets
+so the editor never needs a copy of their values.
 
 `nothing logs` with an instance's name prints its log as it is. With a
 regexp, or nothing, it prints every live instance's whose name matches

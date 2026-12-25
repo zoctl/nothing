@@ -43,6 +43,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing check -f FILE|DIR|-...         check YAML without a cluster
   nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
                                          every kind when there's no KIND
+  nothing edit [-dry] KIND NAME          edit live YAML (also KIND/NAME)
   nothing delete KIND NAME | -f FILE...  delete objects
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
@@ -172,6 +173,10 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 			fmt.Fprintf(out, "%s ok\n", o.Ref())
 		}
 		return nil
+	case "edit":
+		fs := flag.NewFlagSet("edit", flag.ExitOnError)
+		dry := fs.Bool("dry", false, "only say what would change")
+		return edit(ctx, out, cli(), parse(fs, args), *dry)
 	case "get":
 		return get(ctx, out, cli(), args)
 	case "web":
@@ -314,9 +319,20 @@ func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dr
 	if len(objs) == 0 {
 		return errors.New("no objects in those files")
 	}
-	path := "/v1/apply"
+	return submit(ctx, out, c, objs, dry, 0)
+}
+
+func submit(ctx context.Context, out io.Writer, c *api.Client, objs []*spec.Object, dry bool, generation uint64) error {
+	q := url.Values{}
+	if generation != 0 {
+		q.Set("generation", strconv.FormatUint(generation, 10))
+	}
 	if dry {
-		path += "?dry=1"
+		q.Set("dry", "1")
+	}
+	path := "/v1/apply"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	var rs []server.ApplyResult
 	if err := c.Do(ctx, http.MethodPost, path, objs, &rs); err != nil {
