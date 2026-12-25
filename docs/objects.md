@@ -86,6 +86,39 @@ fixed port or `spread: node` with the old instances on every node that
 fits) replaces them in place instead, one at a time, whatever
 `unavailable` says, unless that would break `minAvailable`.
 
+For a reversible change to a Service with a fixed, positive replica count
+(including `stable`, not `every`), the leader can watch the rollout instead
+of a running [`nothing guard`](cli.md#guard-a-rollout):
+
+```yaml
+  rollout:
+    minReady: 10s
+    guard: {timeout: 5m, observe: 30s}
+```
+
+`guard` is off by default. `timeout` must exceed `minReady` plus `observe`
+(default zero). Applying a changed spec after generation 1 starts the clock.
+The leader saves the UID, generation, deadline and observation times in
+`status.guard`. A new leader keeps the deadline. An expired heartbeat or
+a ready node still waiting for its first heartbeat after an election breaks
+the observation interval. Reapplying the same spec or changing labels
+doesn't restart the clock.
+
+All desired replicas must be current and ready after `minReady`, with no
+extra copies, continuously for `observe`. A `ready` result ends the watch,
+even if the Service fails later. At the deadline the leader rolls back only
+if both the stored and freshly computed status show failure for that same
+rollout, observed before the deadline and sustained for at least `observe`.
+A short recovery, incomplete observation or missing preceding spec gives
+`incomplete`, not a rollback. A concurrent Service write invalidates the
+decision.
+
+`rolledBack` restores just the preceding spec as a new generation. Neither
+manual nor automatic rollback starts another watch, even if the restored
+spec has a guard. Check its health separately. This doesn't undo migrations
+or changes to Configs or Secrets. Upgrade all servers before opting in:
+older leaders don't run the guard and can drop its fields.
+
 Set `spec.minAvailable` to an integer to protect a Service against voluntary
 stops. Zero or omitted leaves the default behaviour unchanged. The maximum
 is `replicas` (default 1), including for `stable`. A positive floor isn't
@@ -110,20 +143,56 @@ a dry run doesn't spend the budget.
 A blocked Service or maintenance Job reports `minAvailable` in
 `status.message` and retries. A drain can start replacements within the
 surge limit. Add capacity, restore readiness, cancel the drain or lower
-the floor to unblock it. Stable ordinals can't surge: a floor equal to
-`replicas` prevents even a one-at-a-time stable rollout.
+the floor to unblock it. Stable ordinals can't surge, so a floor equal to
+`replicas` prevents replacing a ready ordinal. An obsolete ordinal that
+isn't ready already counts against `unavailable`. A rollback can stop it
+and restart it on the same node without waiting for it to become ready.
 
 This doesn't prevent failures, lost nodes, deletion or explicit removal
 of stable ordinals on scale-down. To scale below the floor, lower it in
 the same spec. Upgrade all servers before relying on the budget.
+
+### Placement
+
+`spread: node` keeps replicas on different nodes. To keep them in different
+failure domains, set `placement: {failureDomain: rack}`. Use any node label
+key, for example `zone` or `powerFeed`. Each new replica needs a nonempty
+value that no other replica of that Service uses, even during a surge.
+Other Services can share the same rack. `prefer` can't override the rule.
+A stopping replica holds its domain until the cluster records a terminal
+status. `failureDomain` works with `spread: node`, but not with `every: true`
+or `stable: true`. Stable ordinals stay pinned to their nodes even when
+labels change. A Job needs a nonempty label but can reuse the same rack
+on a retry.
+
+With three replicas and two racks, the third waits even if both racks have
+idle nodes. Adding machines to a Pool in either rack won't help, so the
+Pool doesn't grow for that replica. A Pool in a third rack can supply one
+replica of that Service. With `failureDomain: name`, each new node has its
+own domain.
+
+`status.message` and `nothing resilience` report missing labels and values
+already in use. They use current node labels. Changing a label doesn't move
+an existing replica.
+
+Set `placement: {strategy: balanced}` to pick the node with the lowest
+projected utilization, or `strategy: binpack` for the highest. Both rank
+nodes that fit after spreading replicas of the same Service and applying
+`prefer`. Ties go to the node with fewer instances, then by node name.
+
+For each resource the new instance reserves, divide the reservations on
+that node, including the new instance, by its capacity. The higher of the
+CPU and memory fractions counts. A node missing a requested capacity ranks
+behind nodes that report it. Without a strategy or without reservations,
+placement uses the usual instance counts. Limits and live usage don't count.
 
 Placement never moves a running instance. Two things do, both the same
 way: an extra instance starts on the new node and the old one stops once
 it's ready.
 
 When every replica of a service with `prefer` is ready and one runs off
-the preferred nodes, and a preferred node has been ready for 5 minutes,
-one moves there. That's at most once an hour unless a preferred node
+the preferred nodes, and a preferred node that fits has been ready for 5
+minutes, one moves there. That's at most once an hour unless a preferred node
 came back since, so a service that likes a spot machine returns to it
 after a preemption.
 
@@ -134,9 +203,9 @@ one fewer and two fewer instances of services in all, that's been ready
 for 5 minutes and is as preferred. That happens one move at a time across
 the cluster, only while nothing else is changing. Services with
 `volumes`, whose data stays where it is, or with `surge: 0`, which
-can't run an extra one, never move this way. Like placement, it counts
-instances, not cpu or memory, and it leaves `every` and `stable`
-services alone.
+can't run an extra one, never move this way. Load rebalancing counts
+instances, not cpu or memory. It skips `every`, `stable` and Services
+with `failureDomain`.
 
 ## Service partitions
 
@@ -219,6 +288,10 @@ instructions. In order:
    only if a reboot was requested and not simulated. Even a lost reboot
    report needs this proof. `postflight` repeats the dependency checks
    before the controller records the target as complete.
+
+Pools don't count a reserved host as idle or remove it on a drain timeout.
+Provider-selected shrink waits while the Pool has a maintenance reservation,
+including during reboot recovery.
 
 The cursor and assignment commit together in Raft. `status.maintenance`
 shows progress. A concurrent maintenance run fails. `window` starts at

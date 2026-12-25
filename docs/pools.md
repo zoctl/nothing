@@ -5,6 +5,10 @@ A `Pool` is a cloud group whose machines boot an agent with the pool's
 service or job finds no node and a new machine would take it, the leader
 raises the group's size, up to `max`. A node running nothing but
 `every` work for `idle` is drained and its machine ended, down to `min`.
+A [maintenance reservation](objects.md#rolling-maintenance) keeps the
+node out of the idle count. Even after `drain` expires, the leader waits
+for the reservation to clear before removing it. Shrink operations where
+the cloud picks the machine wait for all reservations in that Pool.
 The keys sit in a Secret: `accessKeyId`, `secretAccessKey` (and
 `sessionToken`) for AWS, `key` (a service account's JSON key) for GCP.
 GCP can also take no Google key at all: `externalAccount`, an

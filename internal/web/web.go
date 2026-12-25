@@ -94,6 +94,7 @@ func handler(c *api.Client, origin, metrics string) http.Handler {
 		respond(w, out, nil)
 	})
 	m.HandleFunc("GET /history", history(metrics))
+	m.HandleFunc("POST /simulate", simulate(c))
 	m.HandleFunc("GET /detail/{kind}/{name}", func(w http.ResponseWriter, r *http.Request) {
 		k, n := r.PathValue("kind"), r.PathValue("name")
 		if !slices.Contains(spec.Kinds, k) || spec.ValidName(n, 253) != nil {

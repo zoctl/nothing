@@ -114,13 +114,19 @@ func (c *Client) once(ctx context.Context, base, method, path string, body []byt
 	if err != nil {
 		return 0, err
 	}
+	if strings.HasPrefix(c.Token, "observer-v1.") && req.URL.Scheme != "https" {
+		return 0, errors.New("observer credentials require HTTPS")
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
-	resp, err := c.HTTP.Do(req)
+	// A redirect could forward credentials or replay a dry run as a write.
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}

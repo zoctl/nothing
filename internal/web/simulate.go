@@ -1,0 +1,148 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/ctrl"
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+type lossReport struct {
+	Voters      int           `json:"voters"`
+	ReadyVoters int           `json:"readyVoters"`
+	Quorum      int           `json:"quorum"`
+	Unplaced    int           `json:"unplaced"`
+	Services    []serviceLoss `json:"services"`
+}
+
+type serviceLoss struct {
+	Name         string   `json:"name"`
+	Lost         int      `json:"lost"`
+	Ready        int      `json:"ready"`
+	MinAvailable int      `json:"minAvailable,omitempty"`
+	Every        bool     `json:"every,omitempty"`
+	Volumes      []string `json:"volumes,omitempty"`
+	Placed       []string `json:"placed,omitempty"`
+	Unplaced     int      `json:"unplaced"`
+	Reason       string   `json:"reason,omitempty"`
+}
+
+func simulate(c *api.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Nodes []string }
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		d.DisallowUnknownFields()
+		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || len(req.Nodes) == 0 {
+			http.Error(w, "select one or more nodes", http.StatusBadRequest)
+			return
+		}
+		lost := make(map[string]bool, len(req.Nodes))
+		for _, name := range req.Nodes {
+			if spec.ValidName(name, 63) != nil || lost[name] {
+				http.Error(w, "invalid or repeated node", http.StatusBadRequest)
+				return
+			}
+			lost[name] = true
+		}
+
+		ctx := r.Context()
+		var v ctrl.View
+		if err := simulationList(ctx, c, spec.KindNode, &v.Nodes); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		for name := range lost {
+			if v.Nodes[name] == nil {
+				http.Error(w, "unknown node; reopen the simulator after refresh", http.StatusBadRequest)
+				return
+			}
+		}
+		var status struct {
+			Peers    []string
+			CaughtUp *bool `json:"caught_up"`
+		}
+		if err := c.DoWithin(ctx, 5*time.Second, "GET", "/v1/status", nil, &status); err != nil || len(status.Peers) == 0 || status.CaughtUp != nil && !*status.CaughtUp {
+			http.Error(w, "Raft voters unavailable", http.StatusBadGateway)
+			return
+		}
+		ready, err := remainingVoters(status.Peers, v.Nodes, lost)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		if err := simulationList(ctx, c, spec.KindService, &v.Services); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		if err := simulationList(ctx, c, spec.KindInstance, &v.Instances); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out := lossReport{
+			Voters: len(status.Peers), ReadyVoters: ready, Quorum: len(status.Peers)/2 + 1,
+			Services: []serviceLoss{},
+		}
+		v.Now = time.Now()
+		for _, l := range ctrl.SimulateLoss(&v, req.Nodes) {
+			s := v.Services[l.Name].Spec
+			out.Unplaced += l.Unplaced
+			out.Services = append(out.Services, serviceLoss{
+				Name: l.Name, Lost: l.Lost, Ready: l.Ready, MinAvailable: s.MinAvailable, Every: s.Every,
+				Volumes: l.Volumes, Placed: l.Placed, Unplaced: l.Unplaced, Reason: l.Reason,
+			})
+		}
+		respond(w, out, nil)
+	}
+}
+
+// Missing and offline peers still count toward the majority required.
+// Learners aren't peers. A supervisor heartbeat alone can't cast a vote.
+func remainingVoters(peers []string, nodes map[string]*spec.Node, lost map[string]bool) (int, error) {
+	matched := make(map[string]bool, len(peers))
+	for _, addr := range peers {
+		if _, ok := matched[addr]; ok || addr == "" {
+			return 0, errors.New("invalid Raft voters")
+		}
+		matched[addr] = false
+	}
+	ready := 0
+	for name, node := range nodes {
+		s := node.Status
+		seen, voter := matched[s.Address]
+		if !s.Ready || s.Version == "supervisor-only" || !voter {
+			continue
+		}
+		if seen {
+			return 0, errors.New("multiple ready nodes for one voter")
+		}
+		matched[s.Address] = true
+		if !lost[name] {
+			ready++
+		}
+	}
+	return ready, nil
+}
+
+// Only return errors about the read, never upstream bodies or workload specs.
+func simulationList[S, T any](ctx context.Context, c *api.Client, kind string, dst *map[string]*spec.Typed[S, T]) error {
+	var list []*spec.Typed[S, T]
+	if err := c.DoWithin(ctx, 5*time.Second, "GET", "/v1/objects/"+kind, nil, &list); err != nil || list == nil {
+		return fmt.Errorf("%s list unavailable", kind)
+	}
+	byName := make(map[string]*spec.Typed[S, T], len(list))
+	for _, o := range list {
+		if o == nil || o.Kind != kind || o.Name == "" || byName[o.Name] != nil {
+			return fmt.Errorf("invalid %s list", kind)
+		}
+		byName[o.Name] = o
+	}
+	*dst = byName
+	return nil
+}

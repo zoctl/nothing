@@ -37,6 +37,16 @@ type Op struct {
 	If     *uint64         `json:"if,omitempty"`
 	// UID, when set, must be the object's UID.
 	UID uint64 `json:"uid,omitempty"`
+	// Leader-only read set. Never extend replicated op semantics in place.
+	IfRollout *RolloutRead `json:"-"`
+}
+
+// RolloutRead records every instance owned by the Service and the nodes
+// consulted for readiness (version zero means a missing node). Unrelated
+// agent reports must not keep a rollout from making progress.
+type RolloutRead struct {
+	Instances map[string]uint64 `json:"instances"`
+	Nodes     map[string]uint64 `json:"nodes"`
 }
 
 func (op *Op) ref() (string, string) {
@@ -64,6 +74,8 @@ type Batch struct {
 	Time   time.Time `json:"time"`
 	// KV, when set, is a write to the KV space instead of objects.
 	KV *KVOp `json:"kv,omitempty"`
+	// BeforeAppend runs only on the leader against the applied prefix.
+	BeforeAppend func() error `json:"-"`
 }
 
 // Result is what applying a batch did: the objects as written (nil for a
@@ -121,6 +133,7 @@ type Store struct {
 	kindIdx map[string]uint64
 	changed chan struct{}
 	kv      kvState
+	events  eventRing
 }
 
 func New() *Store {
@@ -171,12 +184,55 @@ func (s *Store) Apply(index uint64, data []byte) any {
 			failed = true
 			continue
 		}
+		kind, name := op.ref()
+		before := s.objects[kind][name]
 		res.Objects[i] = s.write(index, b.Time, op)
+		s.events.record(index, b.Time, before, res.Objects[i])
 	}
 	if !failed {
 		res.Errors = nil
 	}
 	return res
+}
+
+// CheckRollouts verifies the observed sets before the leader appends a batch.
+func (s *Store) CheckRollouts(ops []Op) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	counts := make(map[string]int)
+	for _, in := range s.sorted[spec.KindInstance] {
+		counts[in.Owner]++
+	}
+	for i := range ops {
+		op := &ops[i]
+		if op.IfRollout == nil {
+			continue
+		}
+		kind, name := op.ref()
+		owner := kind + "/" + name
+		if !s.matchesRollout(owner, counts[owner], op.IfRollout) {
+			return fmt.Errorf("%w: %s rollout inputs changed", ErrConflict, owner)
+		}
+	}
+	return nil
+}
+func (s *Store) matchesRollout(owner string, count int, read *RolloutRead) bool {
+	if count != len(read.Instances) {
+		return false // also catch a newly placed instance
+	}
+	for name, version := range read.Instances {
+		in := s.objects[spec.KindInstance][name]
+		if in == nil || in.Owner != owner || in.Version != version {
+			return false
+		}
+	}
+	for name, version := range read.Nodes {
+		n := s.objects[spec.KindNode][name]
+		if n == nil && version != 0 || n != nil && n.Version != version {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) check(op *Op) error {
@@ -366,6 +422,7 @@ type snapshot struct {
 	Objects []*spec.Object    `json:"objects"`
 	KV      []*KV             `json:"kv,omitempty"`
 	Leases  []Lease           `json:"leases,omitempty"`
+	Events  []ClusterEvent    `json:"events,omitempty"`
 }
 
 func (s *Store) Snapshot() ([]byte, error) {
@@ -380,6 +437,7 @@ func (s *Store) gather() *snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	snap := &snapshot{Index: s.index, KindIdx: maps.Clone(s.kindIdx)}
+	snap.Events = s.events.list()
 	// The kinds this binary knows, in their order, then any others in the
 	// log: a newer server's kind, while a cluster is upgraded one server
 	// at a time, has to come back out of this server's snapshot too.
@@ -417,6 +475,10 @@ func (s *Store) Restore(data []byte) error {
 	}()
 	s.objects, s.sorted = map[string]map[string]*spec.Object{}, map[string][]*spec.Object{}
 	s.index = snap.Index
+	s.events = eventRing{}
+	for _, e := range snap.Events {
+		s.events.add(e)
+	}
 	s.kindIdx = snap.KindIdx
 	if s.kindIdx == nil {
 		s.kindIdx = map[string]uint64{}

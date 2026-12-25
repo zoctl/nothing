@@ -1,0 +1,174 @@
+package store
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// ClusterEvent records a transition without either object's contents.
+// A rollback and its new generation, for example, share a Raft index.
+type ClusterEvent struct {
+	Index      uint64    `json:"index"`
+	Time       time.Time `json:"time"`
+	Object     string    `json:"object"`
+	UID        uint64    `json:"uid"`
+	Generation uint64    `json:"generation"`
+	Type       string    `json:"type"`
+}
+
+const keepClusterEvents = 1024
+
+type eventRing struct {
+	items []ClusterEvent
+	first int
+}
+
+func (r *eventRing) add(e ClusterEvent) {
+	// Allowlist even on restore. In particular a phase comes from an agent,
+	// not necessarily from one of our own constants.
+	switch e.Type {
+	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted",
+		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack",
+		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
+		spec.PhaseStopped, spec.PhaseLost, spec.JobCancelled:
+	default:
+		return
+	}
+	kind, name, ok := strings.Cut(e.Object, "/")
+	if !ok || !slices.Contains(spec.Kinds, kind) || len(name) > 63 || spec.ValidName(name, 63) != nil {
+		return
+	}
+	e.Time = e.Time.UTC()
+	if len(r.items) < keepClusterEvents {
+		r.items = append(r.items, e)
+		return
+	}
+	r.items[r.first] = e
+	r.first = (r.first + 1) % keepClusterEvents
+}
+
+func (r *eventRing) list() []ClusterEvent {
+	out := make([]ClusterEvent, 0, len(r.items))
+	out = append(out, r.items[r.first:]...)
+	return append(out, r.items[:r.first]...)
+}
+
+// ClusterEvents returns a copy in apply order and the store index of that read.
+func (s *Store) ClusterEvents() ([]ClusterEvent, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.events.list(), s.index
+}
+
+func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Object) {
+	o := after
+	if o == nil {
+		o = before
+	}
+	emit := func(typ string) {
+		r.add(ClusterEvent{Index: index, Time: at, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ})
+	}
+	switch {
+	case before == nil:
+		emit("created")
+		return
+	case after == nil:
+		emit("deleted")
+		return
+	case before.Generation != after.Generation:
+		emit("spec")
+	}
+	if bytes.Equal(before.Status, after.Status) {
+		return
+	}
+	// Compare only the parts that mark progress. Heartbeats, timestamps,
+	// task output and changes to a message shouldn't evict real transitions.
+	switch o.Kind {
+	case spec.KindInstance, spec.KindNode, spec.KindJob, spec.KindRun:
+		type state struct {
+			Phase              string
+			Ready              bool
+			Restarts, Attempts int64
+		}
+		a, b := eventStates[state](before, after)
+		if a.Phase != b.Phase && o.Kind != spec.KindNode {
+			switch b.Phase {
+			case spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed:
+				emit(b.Phase)
+			case spec.PhaseStopped, spec.PhaseLost:
+				if o.Kind == spec.KindInstance {
+					emit(b.Phase)
+				}
+			case spec.JobCancelled:
+				if o.Kind != spec.KindInstance {
+					emit(b.Phase)
+				}
+			}
+		}
+		if a.Ready != b.Ready && (o.Kind == spec.KindInstance || o.Kind == spec.KindNode) {
+			if b.Ready {
+				emit("ready")
+			} else {
+				emit("notReady")
+			}
+		}
+		if o.Kind == spec.KindInstance && b.Restarts > a.Restarts {
+			emit("restarted")
+		}
+		if o.Kind == spec.KindJob && a.Attempts != b.Attempts && a.Phase == b.Phase {
+			emit("status")
+		}
+	case spec.KindService:
+		type rollout struct {
+			Generation               uint64
+			Ready, Replicas, Updated int64
+			Guard                    struct {
+				Generation uint64
+				Result     string
+			}
+		}
+		a, b := eventStates[rollout](before, after)
+		if a.Guard.Generation != b.Guard.Generation || a.Guard.Result != b.Guard.Result {
+			switch b.Guard.Result {
+			case "":
+				if b.Guard.Generation != 0 {
+					emit("rolloutStarted")
+				}
+			case "ready":
+				emit("rolloutReady")
+			case "incomplete":
+				emit("rolloutIncomplete")
+			case "rolledBack":
+				emit("rolledBack")
+			}
+		}
+		if a.Generation != b.Generation || a.Ready != b.Ready || a.Replicas != b.Replicas || a.Updated != b.Updated {
+			emit("status")
+		}
+	case spec.KindPool, spec.KindWorkflow, spec.KindSchedule:
+		type counts struct {
+			Desired, Nodes         int64
+			Runs, Pending, Running int64
+			Last, LastPhase        string
+		}
+		if a, b := eventStates[counts](before, after); a != b {
+			emit("status")
+		}
+	}
+}
+
+func eventStates[T any](before, after *spec.Object) (T, T) {
+	var a, b T
+	// Never infer a transition from a partial decode of a newer status.
+	if len(before.Status) != 0 && json.Unmarshal(before.Status, &a) != nil ||
+		len(after.Status) != 0 && json.Unmarshal(after.Status, &b) != nil {
+		var zero T
+		return zero, zero
+	}
+	return a, b
+}

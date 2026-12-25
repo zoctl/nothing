@@ -36,11 +36,12 @@ type Usage struct {
 // InstanceUsage is what one instance's processes use. Procs is 0 when
 // they can't be seen from the node (Apple's container runs a VM).
 type InstanceUsage struct {
-	Name   string  `json:"name"`
-	UID    uint64  `json:"uid"`
-	CPU    float64 `json:"cpu"`    // seconds its processes have run, user and system
-	Memory uint64  `json:"memory"` // resident bytes
-	Procs  int     `json:"procs"`
+	Name      string     `json:"name"`
+	UID       uint64     `json:"uid"`
+	CPU       float64    `json:"cpu"`    // live process sum for display, not a cumulative counter
+	Memory    uint64     `json:"memory"` // resident bytes
+	Procs     int        `json:"procs"`
+	CgroupCPU *CgroupCPU `json:"cgroupCPU,omitempty"`
 }
 
 // proc is one process in the node's table.
@@ -57,8 +58,9 @@ type runProc struct {
 	instance string
 	uid      uint64
 	pid      int
-	id       string // nothing-<instance>-<run>
-	exec     bool   // the exec runtime: the child is the run itself
+	id       string  // nothing-<instance>-<run>
+	exec     bool    // the exec runtime: the child is the run itself
+	cg       *cgroup // only when the instance has one run in a managed cgroup
 }
 
 func (a *Agent) top(w http.ResponseWriter, r *http.Request) {
@@ -110,8 +112,18 @@ func (a *Agent) running() []runProc {
 			if h == nil || h.cmd == nil || h.cmd.Process == nil {
 				continue
 			}
-			out = append(out, runProc{instance: r.name, uid: r.uid, pid: h.cmd.Process.Pid,
-				id: "nothing-" + r.name + "-" + tk.name, exec: tk.rt != nil && tk.rt.Name() == spec.RuntimeExec})
+			rt := ""
+			if tk.rt != nil {
+				rt = tk.rt.Name()
+			}
+			p := runProc{instance: r.name, uid: r.uid, pid: h.cmd.Process.Pid,
+				id: "nothing-" + r.name + "-" + tk.name, exec: rt == spec.RuntimeExec}
+			// A published handle means the runner finished setting up its
+			// tasks and cgroup. Don't sample just one of several runs.
+			if len(r.tasks) == 1 && tk.name == "main" && (p.exec || rt == spec.RuntimeContainerd) {
+				p.cg = r.cg
+			}
+			out = append(out, p)
 		}
 		if len(out) == n {
 			out = append(out, runProc{instance: r.name, uid: r.uid})
@@ -153,6 +165,7 @@ func attribute(runs []runProc, procs []proc) []InstanceUsage {
 	type acc struct {
 		InstanceUsage
 		seen map[int]bool
+		run  runProc
 	}
 	accs := map[string]*acc{}
 	var order []string
@@ -168,9 +181,11 @@ func attribute(runs []runProc, procs []proc) []InstanceUsage {
 	for _, r := range runs {
 		a := accs[r.instance]
 		if a == nil {
-			a = &acc{InstanceUsage: InstanceUsage{Name: r.instance, UID: r.uid}, seen: map[int]bool{}}
+			a = &acc{InstanceUsage: InstanceUsage{Name: r.instance, UID: r.uid}, seen: map[int]bool{}, run: r}
 			accs[r.instance] = a
 			order = append(order, r.instance)
+		} else {
+			a.run.cg = nil
 		}
 		if r.pid <= 0 {
 			continue
@@ -207,7 +222,11 @@ func attribute(runs []runProc, procs []proc) []InstanceUsage {
 	slices.Sort(order)
 	out := make([]InstanceUsage, 0, len(order))
 	for _, name := range order {
-		out = append(out, accs[name].InstanceUsage)
+		a := accs[name]
+		if a.run.cg != nil && a.Procs > 0 {
+			a.CgroupCPU = sampleCgroup(a.run, a.seen, byPid)
+		}
+		out = append(out, a.InstanceUsage)
 	}
 	return out
 }

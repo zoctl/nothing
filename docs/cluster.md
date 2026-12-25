@@ -53,9 +53,16 @@ logs, top and GC to `nothing-supervisor.service` (`-part supervisor`) over a
 private Unix socket. The supervisor owns the runs, heartbeats, DNS and
 ingress. Deploy restarts control and starts the supervisor only if stopped.
 After the first conversion, a control restart or crash leaves runs and probes
-in place. API and etcd connections still have to reconnect. `get nodes`
-shows the control version (`supervisor-only` while down); check the
-supervisor's startup log separately.
+in place. API and etcd connections still have to reconnect.
+
+`get nodes` keeps the control version in `VERSION` (`supervisor-only` when
+its version file is missing or empty). `SUPERVISOR` shows the version
+running the workloads. A standalone agent reports the same version in both.
+On Linux, `INSTALLED` shows the version at the agent's executable path if
+it still matches the running supervisor or control binary. The agent never
+runs a replacement to check its version. `-` means unknown, including on
+older nodes that don't report these fields. In JSON the status fields are
+`version`, `supervisorVersion` and `installedVersion`.
 
 Changing supervisor code or settings (including credentials, labels and
 runtimes) needs `systemctl restart nothing-supervisor` or a reboot. Drain

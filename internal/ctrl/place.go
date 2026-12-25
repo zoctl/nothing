@@ -32,12 +32,21 @@ func schedulable(n *spec.Node) bool {
 // fits says why t can't go on n, or "" when it can, given what's already
 // there.
 func (v *View) fits(n *spec.Node, t *spec.Template) string {
-	return fitsBeside(n, t, func() *held { return v.usage(n.Name) })
+	return fitsOnNode(n, t, func() *held { return v.usage(n.Name) })
 }
 
-// fitsBeside is fits given what the node's instances hold, which is asked
-// for only when the node itself would do.
+// Load rebalancing only knows the destination's usage. Leave moves that
+// require checking other nodes to place (including moves to preferred nodes).
 func fitsBeside(n *spec.Node, t *spec.Template, on func() *held) string {
+	if t.Placement.FailureDomain != "" {
+		return "can't verify failure domain from one node"
+	}
+	return fitsOnNode(n, t, on)
+}
+
+// fitsOnNode checks local requirements. Ask what the instances hold only
+// when the node itself would do.
+func fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) string {
 	if !schedulable(n) {
 		if !n.Status.Ready {
 			return "not ready"
@@ -46,6 +55,9 @@ func fitsBeside(n *spec.Node, t *spec.Template, on func() *held) string {
 	}
 	if len(t.Placement.Nodes) > 0 && !t.Placement.Nodes.Matches(NodeLabels(n)) {
 		return "labels don't match"
+	}
+	if key := t.Placement.FailureDomain; key != "" && NodeLabels(n)[key] == "" {
+		return "missing failure domain label " + key
 	}
 	runs := []*spec.Run{&t.Run}
 	for i := range t.Sidecars {
@@ -147,6 +159,42 @@ func (v *View) usage(node string) *held {
 	return h
 }
 
+const unknownDomain = "\x00"
+
+// A stop doesn't free the domain until the store shows a terminal phase.
+// Even a loss declared this tick can lose its version check to an agent report.
+func (v *View) heldDomain(in *spec.Instance, key string) string {
+	if !running(in) {
+		if _, pending := v.w.at[in.Ref()]; !pending {
+			return ""
+		}
+	}
+	if n := v.Nodes[in.Spec.Node]; n != nil {
+		return NodeLabels(n)[key]
+	}
+	return unknownDomain
+}
+
+// resourceScore ranks the fullest resource the new instance reserves.
+// Lower wins. A node with unknown capacity still fits, but ranks after
+// every known fraction in either strategy.
+func (h *held) resourceScore(n *spec.Node, r *spec.Resources, strategy string) float64 {
+	if r.CPU > 0 && n.Status.CPU <= 0 || r.Memory > 0 && n.Status.Memory <= 0 {
+		return 2 // known scores are in [-1, 1]
+	}
+	var peak float64
+	if r.CPU > 0 {
+		peak = float64(h.cpu+r.CPU) / float64(n.Status.CPU)
+	}
+	if r.Memory > 0 {
+		peak = max(peak, float64(h.mem+r.Memory)/float64(n.Status.Memory))
+	}
+	if strategy == "binpack" {
+		return -peak
+	}
+	return peak
+}
+
 // place picks a node for one more instance of owner and its ports. why
 // says what stopped every node when none fits.
 func (v *View) place(owner string, t *spec.Template) (node string, ports map[string]int, why string) {
@@ -155,19 +203,27 @@ func (v *View) place(owner string, t *spec.Template) (node string, ports map[str
 
 func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]bool) (node string, ports map[string]int, why string) {
 	type cand struct {
-		name  string
-		score int
+		name      string
+		score     int
+		resources float64
+		total     int
+	}
+	strategy := t.Placement.Strategy
+	if r := t.Resources; r == nil || r.CPU == 0 && r.Memory == 0 {
+		strategy = ""
 	}
 	var cands []cand
 	reasons := map[string]int{}
 	// One look at the instances for every node, made when the first node
 	// that would do asks.
 	var on map[string]*held
+	key := t.Placement.FailureDomain
+	occupied := map[string]bool{}
 	none := &held{}
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
 		h := none
-		r := fitsBeside(n, t, func() *held {
+		r := fitsOnNode(n, t, func() *held {
 			if on == nil {
 				on = make(map[string]*held, len(v.Nodes))
 				for _, in := range v.Instances {
@@ -177,6 +233,11 @@ func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]b
 						on[in.Spec.Node] = x
 					}
 					x.add(in, owner)
+					if key != "" && in.Owner == owner {
+						if value := v.heldDomain(in, key); value != "" {
+							occupied[value] = true
+						}
+					}
 				}
 			}
 			if x := on[name]; x != nil {
@@ -196,11 +257,28 @@ func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]b
 			reasons["one per node"]++
 			continue
 		}
-		score := h.siblings*100 + h.total
-		if len(t.Placement.Prefer) > 0 && t.Placement.Prefer.Matches(NodeLabels(n)) {
-			score -= 50
+		if key != "" {
+			if occupied[unknownDomain] {
+				reasons["waiting for node loss to commit"]++
+				continue
+			}
+			if value := NodeLabels(n)[key]; occupied[value] {
+				reasons["failure domain "+key+"="+value+" already in use"]++
+				continue
+			}
 		}
-		cands = append(cands, cand{name, score})
+		c := cand{name: name, score: h.siblings * 100}
+		if len(t.Placement.Prefer) > 0 && t.Placement.Prefer.Matches(NodeLabels(n)) {
+			c.score -= 50
+		}
+		if strategy == "" {
+			c.score += h.total
+		} else {
+			// Keep sibling spread and prefer ahead of utilization.
+			c.resources = h.resourceScore(n, t.Resources, strategy)
+			c.total = h.total
+		}
+		cands = append(cands, c)
 	}
 	if len(cands) == 0 {
 		if len(v.Nodes) == 0 {
@@ -213,7 +291,16 @@ func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]b
 		sort.Strings(parts)
 		return "", nil, "no node fits: " + strings.Join(parts, ", ")
 	}
-	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score < cands[j].score })
+	sort.SliceStable(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.score != b.score {
+			return a.score < b.score
+		}
+		if a.resources != b.resources {
+			return a.resources < b.resources
+		}
+		return a.total < b.total
+	})
 	node = cands[0].name
 	return node, v.ports(node, t), ""
 }

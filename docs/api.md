@@ -8,9 +8,11 @@ the answer's `X-Nothing-Index` is the next N.
 | Endpoint | |
 | --- | --- |
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
+| `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | |
+| `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
 | `POST /v1/schedules/{name}/run` | |
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; the run token (`nothing token -run NAME`) may call this and nothing else |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
@@ -22,7 +24,104 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET /v1/status` | Raft |
 | `GET /v1/metrics` | Prometheus text: `nothing_raft_*` (leader, peers, failure tolerance on the leader), `nothing_node_ready`, `nothing_instances` by owner and phase, `nothing_instance_restarts` per instance, `nothing_service_replicas`, `nothing_unplaced`, `nothing_job_phase` and `nothing_job_finished_timestamp_seconds` (by `name`, `schedule` and `phase`, and `workflow` and `run` for a run's), `nothing_run_phase` and `nothing_run_duration_seconds` (by `workflow`, `run` and `phase`), `nothing_workflow_last_success_timestamp_seconds`, `nothing_schedule_last_run_timestamp_seconds`, `nothing_pool_machines`, and with `tls` `nothing_tls_certificate_not_after_seconds`; scrape with the scrape token (`nothing token -scrape`) as a bearer token |
 | `GET /v1/targets` | Prometheus HTTP service discovery: each server's `/v1/metrics` (job `nothing`, with `__scheme__` `https` when the cluster has `tls`, so the scraper needs the CA), and each ready instance of a service labelled `metrics: PORT` (plus `metricsPath: some/path` when it isn't `/metrics`), with `job` the service, `instance` the node and `role_ROLE` for its roles; `?nodes=PORT` adds every ready node as job `node` at `IP:PORT`, for node_exporter, with its labels as `label_KEY`, only those `nodeSelector=a=b,!c` matches when given |
+| `POST /v1/snapshot` | Leader only, over TLS with the full cluster bearer token. No request body. Returns a sensitive Raft checkpoint (see below). |
 | `POST /v1/raft/join`, `/v1/raft/remove` | `{"id":"host:port"}`, on the leader |
 | `POST /v1/certificates` | `{"request":"PEM","days":N}`: a node's request signed by the CA in the Secret `cluster-ca` (`nothing cert issue`) |
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
 | `/v1/nodes/{name}/heartbeat`, `/status`, `/v1/watch` | the agents' side |
+
+## Checked apply
+
+Send an array of manifests and an `expect` entry for each `Kind/name`:
+
+```json
+{"objects":[{"kind":"Config","name":"web","spec":{}}],"expect":{"Config/web":{"uid":12,"version":42}}}
+```
+
+Zero for both fields requires absence. The leader compares the last write,
+including status and label changes, not just the generation. `?dry=1`
+returns the usual apply results without writing or reserving anything.
+For a write the leader rechecks the full set before appending the atomic
+batch. A conflict returns 409. Read again rather than dropping conditions
+or falling back to `/v1/apply` on older servers.
+
+- `gitset` names the inventory for [drift](cli.md#git-drift). Manifests must
+  carry that label. Existing objects must belong to that set and have no
+  owner. Extra Services, Routes, Configs, Schedules or Workflows with the
+  label block the write.
+- `members` is for scaling one Service. It maps sampled Instance names to
+  the same `uid` and `version` pairs. A change to the sampled replicas or
+  a rollout that is no longer ready blocks the write.
+## Named observers
+
+`nothing observer mint [-ttl 15m] NAME` writes one bearer token to stdout.
+Mint it locally with the cluster token from `NOTHING_TOKEN` or a readable
+agent config. No request goes to a server. For example, with the cluster
+CA and only HTTPS server addresses configured:
+
+```sh
+observer=$(nothing observer mint -ttl 10m on-call) &&
+  NOTHING_TOKEN="$observer" nothing raft
+unset observer
+```
+
+Use a lower-case DNS label of at most 63 characters for the name. The
+lifetime defaults to 15 minutes and must be whole seconds from `1s` to
+`1h`. The server checks the HMAC-SHA256 signature, name, issue time and
+expiry against its cluster token and clock. Keep clocks in sync. A worker,
+scrape or run token can't sign a credential the server will accept.
+
+Send the token only in `Authorization: Bearer <token>` over HTTPS. Keep it
+out of logs and URLs. The server accepts only `GET /v1/status`,
+`GET /v1/metrics` and `GET /v1/targets`, with literal paths and no query
+string. No objects, Secrets, logs, events, watches or writes. The name
+identifies the credential, not the person holding it.
+
+## Cluster events
+
+`GET /v1/events` requires the full cluster bearer token, even on a server
+that otherwise allows anonymous reads. It returns a JSON array in apply
+order, oldest first. A record looks like this:
+
+```json
+{"index":42,"time":"2026-03-01T12:00:00Z","object":"Instance/web-1","uid":37,"generation":1,"type":"ready"}
+```
+
+- `?object=Service/web` matches that kind and name, including earlier
+  objects of the same name. `uid` identifies the lifetime.
+- `?since=41` returns indexes strictly greater than 41. Use the response's
+  `X-Nothing-Index` for the next read. One batch can have several events
+  at the same index. A server behind the cursor returns 503. `since`
+  also accepts an RFC3339 time or a duration
+  like `30m` relative to the server clock, including the cutoff time.
+- Combine both filters, for example
+  `nothing events --since 30m --object Service/web -o json`.
+
+The last 1024 events across all objects survive snapshots. Older snapshots
+start with an empty history. This is a recent window, not an audit log:
+older entries drop off even if a reader hasn't seen them.
+
+`created`, `deleted` and `spec` mark object and generation changes. Other
+entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
+`notReady`, `restarted`, rollout guard changes (`rolloutStarted`,
+`rolloutReady`, `rolloutIncomplete`, `rolledBack`) and controller progress
+(`status`). A guarded rollback records both `spec` and `rolledBack` at the
+new generation. Events use the batch timestamp and contain no specs,
+labels, Secret values, outputs or status messages.
+
+## Online snapshot
+
+`POST /v1/snapshot` requires a TLS cluster and a TLS connection. It rejects
+unauthenticated clusters, worker credentials, scrape tokens and run tokens.
+Followers return 503 rather than proxying or redirecting. Try another
+configured HTTPS server, never a redirect target.
+
+The leader commits a no-op to confirm quorum, then captures the applied
+index, its term, the voters at that index and the corresponding store.
+No-ops and membership changes can leave the store index behind the Raft
+index. The response is a `snapshot.json` file (`application/octet-stream`,
+`Cache-Control: no-store`), not the log or an encrypted archive. A checkpoint
+over 128 MiB returns 413. Only one export runs at a time per server (429
+if busy), with a two-minute write deadline. Treat the entire body as sensitive, including KV
+data and sealed Secrets. Don't log or save it in plaintext. Use
+[`nothing snapshot save -online`](cli.md#snapshots) to encrypt it locally.

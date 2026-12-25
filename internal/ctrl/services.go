@@ -36,7 +36,7 @@ func services(v *View) {
 
 func (v *View) serviceStatus(s *spec.Service, msg string) {
 	_, _, minReady := s.Spec.RolloutPolicy()
-	st := spec.ServiceStatus{Generation: s.Generation, Message: msg, Moving: s.Status.Moving, Moved: s.Status.Moved}
+	st := spec.ServiceStatus{Guard: s.Status.Guard, Generation: s.Generation, Message: msg, Moving: s.Status.Moving, Moved: s.Status.Moved}
 	for _, in := range v.owned(s.Ref()) {
 		if !live(in) {
 			continue
@@ -455,9 +455,8 @@ func (v *View) every(s *spec.Service) string {
 
 // stable keeps instances name-0 to name-(Replicas-1). Each stays on the
 // node it was first placed on: a down node leaves it lost until the node
-// is back. A new generation replaces them one at a time from the
-// highest ordinal, in place: stop, then start the new spec under the same
-// name on the same node.
+// is back. Updates stop the old instance before starting the new spec
+// under the same name on the same node.
 func (v *View) stable(s *spec.Service) string {
 	n := s.Spec.ReplicaCount()
 	_, unavailable, minReady := s.Spec.RolloutPolicy()
@@ -514,9 +513,14 @@ func (v *View) stable(s *spec.Service) string {
 			down++
 		case !v.ready(in, minReady):
 			down++
+			// A bad rollout may never pass its probe. Stopping it on
+			// rollback costs nothing more: it's already counted down.
+			if !v.current(in, s) {
+				v.disrupt(in, replaced(s))
+			}
 		}
 	}
-	// Roll: highest ordinal first, while few enough are down.
+	// Roll ready ordinals highest first, while few enough are down.
 	for i := n - 1; i >= 0 && down < unavailable; i-- {
 		in := byName[s.Name+"-"+strconv.Itoa(i)]
 		if in == nil || !live(in) || v.current(in, s) || !v.ready(in, minReady) {

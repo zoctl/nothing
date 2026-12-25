@@ -15,6 +15,7 @@ import (
 // server's actuator takes the machine away and deletes the node, and the
 // next tick lowers Desired.
 func pools(v *View) {
+	claimed := make(map[string]map[string]bool) // owner -> domains already covered this tick
 	for _, name := range sorted(v.Pools) {
 		p := v.Pools[name]
 		st := p.Status
@@ -25,7 +26,7 @@ func pools(v *View) {
 		if st.Removing == nil {
 			st.Removing = map[string]time.Time{}
 		}
-		v.pool(p, &st)
+		v.pool(p, &st, claimed)
 		if len(st.Idle) == 0 {
 			st.Idle = nil
 		}
@@ -39,7 +40,7 @@ func pools(v *View) {
 	}
 }
 
-func (v *View) pool(p *spec.Pool, st *spec.PoolStatus) {
+func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]map[string]bool) {
 	sp := &p.Spec
 	sel := spec.Selector(sp.Labels)
 
@@ -68,10 +69,16 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus) {
 	if expect := st.Desired - len(st.Removing); len(ready) < expect && v.Now.Sub(st.Changed) < sp.Boot.D() {
 		booting = expect - len(ready)
 	}
-	waiting := v.waiting(p)
-	need := max(waiting-booting, 0)
 	calm := v.Now.Sub(st.Changed) >= sp.Cooldown.D()
+	room := max(sp.Min-st.Desired, 0)
+	if calm && st.Desired >= sp.Min {
+		room = max(sp.Max-st.Desired, 0)
+	}
+	waiting := v.waiting(p, claimed, booting+room)
+	need := max(waiting-booting, 0)
 
+	before := *st // after accounting for machines already removed
+	reserved := v.maintenanceReservations()
 	var msg []string
 	switch {
 	case st.Desired < sp.Min:
@@ -88,6 +95,12 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus) {
 		// Machines that never joined in Boot: stop asking for them.
 		st.Desired, st.Changed = max(len(ready)+len(st.Removing), sp.Min), v.Now
 	}
+	// A rebooting machine can look like a failed join. An untargeted
+	// resize would let the provider pick which machine to remove.
+	if st.Desired < before.Desired && v.PoolHeld(p, "") {
+		st.Desired, st.Changed = before.Desired, before.Changed
+		msg = append(msg, "shrink deferred for maintenance")
+	}
 	if booting > 0 {
 		msg = append(msg, fmt.Sprintf("%d booting", booting))
 	} else if expect := st.Desired - len(st.Removing); len(ready) < expect && !st.Changed.Equal(v.Now) {
@@ -96,13 +109,13 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus) {
 
 	// Idle nodes: nothing running but every-node work.
 	for n := range st.Idle {
-		if v.Nodes[n] == nil {
+		if v.Nodes[n] == nil || reserved[n] {
 			delete(st.Idle, n)
 		}
 	}
 	var oldest string
 	for _, n := range ready {
-		if v.busy(n.Name) || (v.Leader != "" && n.Status.Address == v.Leader) {
+		if reserved[n.Name] || v.busy(n.Name) || (v.Leader != "" && n.Status.Address == v.Leader) {
 			delete(st.Idle, n.Name)
 			continue
 		}
@@ -131,6 +144,22 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus) {
 	st.Message = strings.Join(msg, "; ")
 }
 
+// PoolHeld protects a maintenance reservation even after a drain
+// timeout. For a provider-selected removal, check the whole Pool.
+func (v *View) PoolHeld(p *spec.Pool, node string) bool {
+	reserved := v.maintenanceReservations()
+	if node != "" {
+		return reserved[node]
+	}
+	for name := range reserved {
+		n := v.Nodes[name]
+		if n == nil || spec.Selector(p.Spec.Labels).Matches(NodeLabels(n)) {
+			return true
+		}
+	}
+	return false
+}
+
 // busy says whether a node runs anything that keeps it: instances other
 // than those of every-node services and jobs.
 func (v *View) busy(node string) bool {
@@ -151,9 +180,40 @@ func (v *View) busy(node string) bool {
 
 // waiting is how many new machines of p the work that found no node
 // would fill, packed in order.
-func (v *View) waiting(p *spec.Pool) int {
+func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacity int) int {
+	domain := make(map[string]string)
 	var ts []*spec.Template
 	var owners []string
+	var empty *spec.Node
+	add := func(owner string, t *spec.Template, missing int) {
+		if missing <= 0 {
+			return
+		}
+		if empty == nil {
+			empty = v.newMachine(p)
+		}
+		if v.fits(empty, t) != "" {
+			return // a new machine wouldn't help
+		}
+		// All machines in the Pool offer the same domain, except for
+		// the built-in name. A free domain helps this owner just once.
+		if key := t.Placement.FailureDomain; key != "" && (key != "name" || empty.Labels[key] != "") {
+			value := NodeLabels(empty)[key]
+			if claimed[owner][value] || len(claimed[owner]) >= missing {
+				return
+			}
+			for _, in := range v.owned(owner) {
+				if held := v.heldDomain(in, key); held == value || held == unknownDomain {
+					return
+				}
+			}
+			domain[owner] = value
+			missing = 1
+		}
+		for range missing {
+			ts, owners = append(ts, t), append(owners, owner)
+		}
+	}
 	for _, name := range sorted(v.Services) {
 		s := v.Services[name]
 		if s.Spec.Every || !unplaced(s.Status.Message) {
@@ -161,18 +221,17 @@ func (v *View) waiting(p *spec.Pool) int {
 		}
 		missing := s.Spec.ReplicaCount()
 		for _, in := range v.owned(s.Ref()) {
-			if live(in) {
+			n := v.Nodes[in.Spec.Node]
+			if live(in) && !(s.Spec.MinAvailable > 0 && !s.Spec.Stable && n != nil && n.Spec.Drain) {
 				missing--
 			}
 		}
-		for range missing {
-			ts, owners = append(ts, &s.Spec.Template), append(owners, s.Ref())
-		}
+		add(s.Ref(), &s.Spec.Template, missing)
 	}
 	for _, name := range sorted(v.Jobs) {
 		j := v.Jobs[name]
 		if !j.Spec.Every && !j.Status.Done() && unplaced(j.Status.Message) {
-			ts, owners = append(ts, &j.Spec.Template), append(owners, j.Ref())
+			add(j.Ref(), &j.Spec.Template, 1)
 		}
 	}
 	if len(ts) == 0 {
@@ -183,18 +242,14 @@ func (v *View) waiting(p *spec.Pool) int {
 		ports    map[int]bool
 		owners   map[string]bool
 	}
-	empty := v.newMachine(p)
 	var boxes []*box
 	for i, t := range ts {
-		if v.fits(empty, t) != "" {
-			continue // a new machine wouldn't help
-		}
 		var cpu, mem int
 		if r := t.Resources; r != nil {
 			cpu, mem = r.CPU, r.Memory
 		}
 		room := func(b *box) bool {
-			if t.Placement.Spread == "node" && b.owners[owners[i]] {
+			if (t.Placement.Spread == "node" || t.Placement.FailureDomain == "name") && b.owners[owners[i]] {
 				return false
 			}
 			if c := empty.Status.CPU; c > 0 && b.cpu+cpu > c {
@@ -225,6 +280,17 @@ func (v *View) waiting(p *spec.Pool) int {
 		for _, port := range t.Ports {
 			if port.Port > 0 {
 				into.ports[port.Port] = true
+			}
+		}
+	}
+	// Only claim work this Pool can actually cover, including boots in flight.
+	for _, b := range boxes[:min(capacity, len(boxes))] {
+		for owner := range b.owners {
+			if value, ok := domain[owner]; ok {
+				if claimed[owner] == nil {
+					claimed[owner] = map[string]bool{}
+				}
+				claimed[owner][value] = true
 			}
 		}
 	}

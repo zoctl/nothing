@@ -522,6 +522,8 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		if part == "supervisor" {
 			ncfg.ControlVersion = controlVersion
 		}
+		exe, _ := os.Executable()
+		ncfg.InstalledVersion = installedProbe(exe, runningBinary(), version, ncfg.ControlVersion)
 		ag = node.New(ncfg)
 	}
 	var handler http.Handler
@@ -605,6 +607,10 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 			return err
 		}
 		defer os.Remove(controlVersion)
+		if fi := runningBinary(); fi != nil {
+			_ = os.WriteFile(controlVersion+".id", []byte(binaryStamp(fi, version)), 0600)
+			defer os.Remove(controlVersion + ".id")
+		}
 	}
 	agentDone := make(chan error, 1)
 	if supervise {

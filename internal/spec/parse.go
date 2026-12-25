@@ -82,6 +82,12 @@ func parseDoc(raw any) (*Object, error) {
 		return nil, fmt.Errorf("%s objects are written by the cluster, not applied", kind)
 	}
 	o := &Object{Meta: Meta{Kind: kind, Name: d.Name, Labels: map[string]string(d.Labels)}}
+	if kind == KindRoute {
+		fields, _ := d.Spec.(map[string]any)
+		if _, present := fields["canaryPercent"]; present && fields["canaryService"] == nil {
+			return nil, errors.New("canaryPercent requires canaryService")
+		}
+	}
 	specJSON, _ := json.Marshal(d.Spec)
 	if d.Spec == nil {
 		specJSON = []byte("{}")
@@ -355,6 +361,16 @@ func (t *Template) validate(job bool) error {
 	default:
 		return fmt.Errorf("placement.spread %q: want node or nothing", t.Placement.Spread)
 	}
+	switch t.Placement.Strategy {
+	case "", "balanced", "binpack":
+	default:
+		return fmt.Errorf("placement.strategy %q: want balanced or binpack", t.Placement.Strategy)
+	}
+	if key := t.Placement.FailureDomain; key != "" {
+		if err := validLabels(map[string]string{key: ""}); err != nil {
+			return fmt.Errorf("placement.failureDomain: %w", err)
+		}
+	}
 	if err := validLabels(t.Labels); err != nil {
 		return err
 	}
@@ -455,6 +471,12 @@ func (s *ServiceSpec) validate() error {
 			return errors.New("offline requires every or a single name-pinned replica with surge: 0, never stable")
 		}
 	}
+	if s.Every && s.Placement.FailureDomain != "" {
+		return errors.New("placement.failureDomain conflicts with every: one instance per node")
+	}
+	if s.Stable && s.Placement.FailureDomain != "" {
+		return errors.New("placement.failureDomain conflicts with stable: each ordinal is pinned to its node")
+	}
 	if s.Every && (s.Replicas != nil || s.Stable) {
 		return errors.New("every runs one per node: drop replicas and stable")
 	}
@@ -477,6 +499,15 @@ func (s *ServiceSpec) validate() error {
 	if s.Rollout != nil && s.Rollout.MinReady < 0 {
 		return errors.New("rollout: minReady can't be negative")
 	}
+	if s.Rollout != nil && s.Rollout.Guard != nil {
+		g := s.Rollout.Guard
+		if s.Every || s.ReplicaCount() < 1 {
+			return errors.New("rollout.guard requires a fixed, positive replica count")
+		}
+		if g.Observe < 0 || g.Timeout <= g.Observe || g.Timeout-g.Observe <= s.Rollout.MinReady {
+			return errors.New("rollout.guard requires observe >= 0 and timeout > minReady + observe")
+		}
+	}
 	if s.Stable && s.Rollout != nil && s.Rollout.Surge != nil && *s.Rollout.Surge > 0 {
 		return errors.New("rollout: stable instances replace in place, so surge has to be 0")
 	}
@@ -486,6 +517,9 @@ func (s *ServiceSpec) validate() error {
 func (j *JobSpec) validate() error {
 	if err := j.Template.validate(true); err != nil {
 		return err
+	}
+	if j.Every && j.Placement.FailureDomain != "" {
+		return errors.New("placement.failureDomain conflicts with every: one instance per node")
 	}
 	if j.Parallel < 0 || (j.Parallel > 0 && !j.Every) {
 		return errors.New("parallel must be nonnegative and requires every")
@@ -577,8 +611,22 @@ func (r *RouteSpec) validate() error {
 	if !strings.HasPrefix(r.Path, "/") || strings.ContainsAny(r.Path, " \t?#") {
 		return fmt.Errorf("path %q: starts with /, with no spaces, ? or #", r.Path)
 	}
-	if err := ValidName(r.Service, 50); err != nil {
+	if err := ValidName(r.Service, maxName(KindService)); err != nil {
 		return fmt.Errorf("service: %w", err)
+	}
+	if r.CanaryService != "" || r.CanaryPercent != 0 {
+		if r.Port == "" {
+			return errors.New("canaryService requires a named port")
+		}
+		if err := ValidName(r.CanaryService, maxName(KindService)); err != nil {
+			return fmt.Errorf("canaryService: %w", err)
+		}
+		if r.CanaryService == r.Service {
+			return errors.New("canaryService must differ from service")
+		}
+		if r.CanaryPercent < 1 || r.CanaryPercent > 99 {
+			return errors.New("canaryPercent must be between 1 and 99")
+		}
 	}
 	return nil
 }

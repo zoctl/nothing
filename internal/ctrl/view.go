@@ -198,6 +198,34 @@ func hex5(n int) string {
 	return string(b)
 }
 
+// ObserveRollout samples a loaded view before Run can place, stop or move
+// instances. A node's committed readiness counts, not a proposed eviction.
+func (v *View) ObserveRollout(s *spec.Service) (spec.ServiceStatus, *store.RolloutRead) {
+	st := spec.ServiceStatus{Generation: s.Generation, Guard: s.Status.Guard, Moving: s.Status.Moving, Moved: s.Status.Moved}
+	read := &store.RolloutRead{Instances: make(map[string]uint64), Nodes: make(map[string]uint64)}
+	_, _, minReady := s.Spec.RolloutPolicy()
+	for _, in := range v.owned(s.Ref()) {
+		read.Instances[in.Name] = in.Version
+		if !live(in) {
+			continue
+		}
+		st.Replicas++
+		if v.current(in, s) {
+			st.Updated++
+		}
+		n := v.Nodes[in.Spec.Node]
+		if n == nil {
+			read.Nodes[in.Spec.Node] = 0
+			continue
+		}
+		read.Nodes[in.Spec.Node] = n.Version
+		if n.Status.Ready && v.ready(in, minReady) {
+			st.Ready++
+		}
+	}
+	return st, read
+}
+
 // Run runs every controller once and returns the writes, each
 // conditional on the version it was read at.
 func Run(v *View) []store.Op {

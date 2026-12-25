@@ -1,0 +1,46 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/zoctl/nothing/internal/api"
+)
+
+func TestEventsCLI(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/events" || r.URL.Query().Get("since") != "30m" || r.URL.Query().Get("object") != "Job/build" {
+			t.Fatal(r.Method, r.URL)
+		}
+		fmt.Fprint(w, `[{"index":7,"time":"2026-03-01T12:00:00Z","object":"Job/build","uid":4,"generation":1,"type":"succeeded"}]`)
+	})
+	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	args := []string{"--since", "30m", "--object=Job/build"}
+	if err := events(t.Context(), &out, c, args); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "7 2026-03-01T12:00:00Z Job/build 1 succeeded") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	if err := events(t.Context(), &out, c, append(args, "-o", "json")); err != nil {
+		t.Fatal(err)
+	}
+	var list []struct {
+		Type, Object string
+		Index        uint64
+	}
+	if json.Unmarshal(out.Bytes(), &list) != nil || len(list) != 1 || list[0].Index != 7 || list[0].Object != "Job/build" || list[0].Type != "succeeded" {
+		t.Fatal(out.String())
+	}
+	for _, bad := range [][]string{{"extra"}, {"-o", "yaml"}, {"--since"}} {
+		if events(t.Context(), &out, c, bad) == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+}

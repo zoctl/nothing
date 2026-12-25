@@ -362,6 +362,20 @@ label {
   display: block;
   margin: 12px 0;
 }
+#scenario {
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+  max-height: 32vh;
+  overflow: auto;
+}
+#scenario label {
+  cursor: pointer;
+  margin: 0;
+  overflow-wrap: anywhere;
+  accent-color: var(--mint);
+}
 #lines {
   height: 44vh;
   background: #0a1011;

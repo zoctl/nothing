@@ -39,9 +39,21 @@ type Config struct {
 }
 
 type route struct {
-	name     string
+	name, path string
+	pool
+	canary  *pool
+	percent uint64
+	turns   *splitTurns
+}
+
+// Keep the Service choice independent of each pool's round robin. A shared
+// counter would skip half the instances on a 50/50 split.
+type splitTurns struct {
+	weight, primary, canary atomic.Uint64
+}
+
+type pool struct {
 	service  string
-	path     string
 	backends []string // host:port
 	rt       http.RoundTripper
 	scheme   string
@@ -58,7 +70,8 @@ type Router struct {
 	// for everything that didn't change. Only Update touches it.
 	updating sync.Mutex
 	read     map[*spec.Object]any
-	spare    map[*spec.Object]any // the one before read, to fill next
+	spare    map[*spec.Object]any   // the one before read, to fill next
+	splits   map[string]*splitTurns // by Route name, across watches
 
 	mu       sync.Mutex
 	plain    http.RoundTripper
@@ -90,6 +103,39 @@ func newTransport(tc *tls.Config) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		ResponseHeaderTimeout: 5 * time.Minute,
 		ForceAttemptHTTP2:     tc != nil,
+	}
+}
+
+// splitWrite belongs to one ReverseProxy call. Transport can replay even
+// a POST with an Idempotency-Key on a reused connection. A ClientConn
+// uses the selected backend's TLS settings but can't redial.
+type splitWrite struct {
+	transport *http.Transport
+	conn      *http.ClientConn
+}
+
+func (s *splitWrite) RoundTrip(req *http.Request) (*http.Response, error) {
+	t := s.transport
+	if proxy := t.Proxy; proxy != nil {
+		// NewClientConn asks Proxy about a synthetic GET. Route by the
+		// actual rewritten request without changing the shared transport.
+		t = t.Clone()
+		t.Proxy = func(*http.Request) (*url.URL, error) { return proxy(req) }
+	}
+	conn, err := t.NewClientConn(req.Context(), req.URL.Scheme, req.URL.Host)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	s.conn = conn
+	return conn.RoundTrip(req)
+}
+
+func (s *splitWrite) close() {
+	if s.conn != nil {
+		s.conn.Close()
 	}
 }
 
@@ -190,13 +236,12 @@ func (r *Router) Update(objs []*spec.Object) {
 	}
 	m := map[string][]*route{}
 	used := map[http.RoundTripper]bool{}
-	for _, rt := range routes {
-		x := &route{name: rt.Name, service: rt.Spec.Service, path: rt.Spec.Path, scheme: "http"}
-		x.rt = r.plain
+	poolFor := func(rt *spec.Route, service string) pool {
+		x := pool{service: service, scheme: "http", rt: r.plain}
 		if rt.Spec.BackendTLS != "" {
 			serverName := rt.Spec.ServerName
 			if serverName == "" {
-				serverName = rt.Spec.Service + ".nothing"
+				serverName = service + ".nothing"
 			}
 			t, err := r.transport(rt.Spec.BackendTLS, secrets[rt.Spec.BackendTLS], serverName)
 			if err != nil {
@@ -208,7 +253,7 @@ func (r *Router) Update(objs []*spec.Object) {
 				used[t] = true
 			}
 		}
-		ins := instances[spec.KindService+"/"+rt.Spec.Service]
+		ins := instances[spec.KindService+"/"+service]
 		if len(ins) > 0 {
 			x.backends = make([]string, 0, len(ins))
 		}
@@ -225,8 +270,23 @@ func (r *Router) Update(objs []*spec.Object) {
 			x.backends = append(x.backends, in.at(ip, p))
 		}
 		sort.Strings(x.backends)
+		return x
+	}
+	splits := make(map[string]*splitTurns)
+	for _, rt := range routes {
+		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service)}
+		if rt.Spec.CanaryService != "" {
+			canary := poolFor(rt, rt.Spec.CanaryService)
+			x.canary, x.percent = &canary, uint64(rt.Spec.CanaryPercent)
+			x.turns = r.splits[rt.Name]
+			if x.turns == nil {
+				x.turns = &splitTurns{}
+			}
+			splits[rt.Name] = x.turns
+		}
 		m[rt.Spec.Host] = append(m[rt.Spec.Host], x)
 	}
+	r.splits = splits
 	for _, list := range m {
 		sort.Slice(list, func(i, j int) bool {
 			if len(list[i].path) != len(list[j].path) {
@@ -311,14 +371,23 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		host = h
 	}
 	host = strings.TrimSuffix(host, ".")
-	rt := r.match(host, req.URL.Path)
-	if rt == nil {
+	matched := r.match(host, req.URL.Path)
+	if matched == nil {
 		if req.URL.Path == "/healthz" {
 			fmt.Fprintln(w, "ok")
 			return
 		}
 		http.Error(w, "No service here.", http.StatusNotFound)
 		return
+	}
+	// Choose once, before any attempt. Each crossing of 100 gives the
+	// canary one request, spread evenly over the primary's turns.
+	rt, next := &matched.pool, &r.next
+	if t := matched.turns; t != nil {
+		next = &t.primary
+		if len(matched.canary.backends) > 0 && t.weight.Add(matched.percent)%100 < matched.percent {
+			rt, next = matched.canary, &t.canary
+		}
 	}
 	if rt.broken != "" {
 		http.Error(w, rt.service+" can't be reached: its route's TLS isn't set up.", http.StatusServiceUnavailable)
@@ -328,11 +397,8 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, rt.service+" is down.", http.StatusServiceUnavailable)
 		return
 	}
-	// A request without a body moves on to another instance after any
-	// network error. One with a body of known, modest size (a log or
-	// metrics push) is kept so it can be sent again, but only after a
-	// failed dial, when no instance has seen it; a streamed body can't
-	// be replayed at all.
+	// Single-service routes can also retry a failed dial with a small
+	// buffered body (a log or metrics push). Never replay a stream.
 	bodiless := req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
 	var body []byte
 	if !bodiless && req.ContentLength > 0 && req.ContentLength <= maxReplay {
@@ -348,13 +414,16 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		body = b
 	}
-	retry := bodiless || body != nil
-	// After a failed dial no instance has seen the request. After any
-	// other network error one may have, and only what's harmless to do
-	// twice goes to another.
 	repeatable := bodiless && (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions)
+	retry := repeatable || (matched.canary == nil && (bodiless || body != nil))
+	transport := rt.rt
+	if t, ok := transport.(*http.Transport); ok && matched.canary != nil && !repeatable {
+		write := &splitWrite{transport: t}
+		defer write.close() // after the proxy finishes streaming the response
+		transport = write
+	}
 	deadline := time.Now().Add(r.cfg.TryFor)
-	start := r.next.Add(1)
+	start := next.Add(1)
 	for attempt := 0; ; attempt++ {
 		target := &url.URL{Scheme: rt.scheme, Host: rt.backends[(start+uint64(attempt))%uint64(len(rt.backends))]}
 		if body != nil {
@@ -368,7 +437,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				pr.Out.Host = req.Host
 				pr.SetXForwarded()
 			},
-			Transport:     rt.rt,
+			Transport:     transport,
 			FlushInterval: -1,
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 				var ne net.Error
@@ -379,7 +448,12 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 					failed = true
 					return
 				}
-				r.cfg.Logf("ingress: %s via %s: %v", host, target.Host, err)
+				if matched.canary != nil {
+					// A transport error can include the URL and its credentials.
+					r.cfg.Logf("ingress: route %s via %s (%s): %T", matched.name, rt.service, target.Host, err)
+				} else {
+					r.cfg.Logf("ingress: %s via %s: %v", host, target.Host, err)
+				}
 				http.Error(w, rt.service+" didn't answer.", http.StatusBadGateway)
 			},
 		}

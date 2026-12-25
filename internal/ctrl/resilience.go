@@ -23,14 +23,21 @@ type ServiceLoss struct {
 // even the owner index and ID generator are private to this scenario.
 func SimulateLoss(base *View, lost []string) []ServiceLoss {
 	before := View{Instances: base.Instances}
-	v := View{Nodes: maps.Clone(base.Nodes), Instances: maps.Clone(base.Instances)}
+	v := View{Now: base.Now, Nodes: maps.Clone(base.Nodes), Instances: maps.Clone(base.Instances)}
 	v.defaults()
 	for _, name := range lost {
 		delete(v.Nodes, name)
 	}
+	// Simulate committed loss, not a pending write that might conflict.
+	for id, in := range v.Instances {
+		if slices.Contains(lost, in.Spec.Node) {
+			delete(v.Instances, id)
+		}
+	}
 	var losses []ServiceLoss
 	for _, name := range sorted(base.Services) {
 		s := base.Services[name]
+		_, _, minReady := s.Spec.RolloutPolicy()
 		l := ServiceLoss{Name: name}
 		left := 0
 		var pinned []string
@@ -42,7 +49,7 @@ func SimulateLoss(base *View, lost []string) []ServiceLoss {
 			if !slices.Contains(lost, node) {
 				if n := v.Nodes[node]; n != nil && n.Status.Ready {
 					left++
-					if in.Status.Ready {
+					if v.ready(in, minReady) {
 						l.Ready++
 					}
 				}

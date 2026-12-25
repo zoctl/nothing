@@ -94,16 +94,20 @@ func TestEdit(t *testing.T) {
 						}
 					}
 					json.NewEncoder(w).Encode(cur)
-				case r.Method == "POST" && r.URL.Path == "/v1/apply":
+				case r.Method == "POST" && r.URL.Path == "/v1/apply-checked":
 					posts++
 					q := r.URL.Query()
-					if q.Get("generation") != "3" || (q.Get("dry") == "1") != tc.dry {
+					if (q.Get("dry") == "1") != tc.dry {
 						t.Errorf("query %s", r.URL)
 					}
-					var body []json.RawMessage
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 {
-						t.Fatalf("apply: %d objects, %v", len(body), err)
+					var req struct {
+						Objects []json.RawMessage
+						Expect  map[string]struct{ UID, Version uint64 }
 					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Objects) != 1 || req.Expect[cur.Ref()].UID != 1 || req.Expect[cur.Ref()].Version != 6 {
+						t.Fatalf("apply: %v, %v", req, err)
+					}
+					body := req.Objects
 					o, err := spec.ParseJSON(body[0])
 					if err != nil {
 						t.Fatal(err)

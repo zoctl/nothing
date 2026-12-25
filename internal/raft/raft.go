@@ -215,6 +215,7 @@ type Node struct {
 	confIndex uint64          // where peers came from; 0 for Config.Peers or the snapshot
 	learners  map[string]bool // on the leader: servers catching up before AddVoter adds them
 	waiters   map[uint64]waiter
+	progress  chan struct{} // only allocated when a conditional append waits for the FSM
 	closed    bool
 	stop      chan struct{}
 	ctx       context.Context // done when the node closes: RPCs in flight are given up
@@ -239,6 +240,10 @@ type seen struct {
 // publish updates n.seen; it runs with mu held after role, leader,
 // applied or noopIndex change.
 func (n *Node) publish() {
+	if n.progress != nil {
+		close(n.progress)
+		n.progress = nil
+	}
 	if !n.caught {
 		switch {
 		case n.role == Leader:
@@ -536,14 +541,49 @@ func (n *Node) hear(commit uint64) {
 // reaching the FSM, here or on any other server: on the wire and on disk it
 // reads as a leader's no-op.
 func (n *Node) Apply(ctx context.Context, data []byte) (any, error) {
-	n.mu.Lock()
-	if n.closed {
+	return n.ApplyIf(ctx, data, nil)
+}
+
+// ApplyIf checks the fully applied prefix under the append lock. The log
+// carries only the decision, so older followers replay identical writes.
+// check must be a short local read and must not call back into Raft.
+func (n *Node) ApplyIf(ctx context.Context, data []byte, check func() error) (any, error) {
+	for {
+		n.mu.Lock()
+		if n.closed {
+			n.mu.Unlock()
+			return nil, ErrClosed
+		}
+		if n.role != Leader || n.handing {
+			n.mu.Unlock()
+			return nil, ErrNotLeader
+		}
+		if check == nil {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			n.mu.Unlock()
+			return nil, err
+		}
+		if n.applied == n.lastIndex() {
+			if err := check(); err != nil {
+				n.mu.Unlock()
+				return nil, err
+			}
+			break
+		}
+		if n.progress == nil {
+			n.progress = make(chan struct{})
+		}
+		progress := n.progress
 		n.mu.Unlock()
-		return nil, ErrClosed
-	}
-	if n.role != Leader || n.handing {
-		n.mu.Unlock()
-		return nil, ErrNotLeader
+		select {
+		case <-progress:
+		case <-n.stop:
+			return nil, ErrClosed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	e := Entry{Index: n.lastIndex() + 1, Term: n.term, Data: data}
 	n.appendLocal([]Entry{e})

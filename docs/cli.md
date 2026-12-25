@@ -19,6 +19,7 @@ nothing logs web-7f3a1           # one instance's log
 nothing logs -f                  # follow every live instance
 nothing logs -f -n 20 '^web-'    # the last 20 lines of each match, then follow
 nothing top                     # htop for the cluster
+nothing dns-check -resolver 10.0.0.53:53 primary.pg.nothing  # docs/network.md
 nothing ui                      # move around the cluster, as k9s
 nothing web -socket /run/operator/ui.sock -origin https://ops.example.com  # docs/web.md
 nothing rollback service web
@@ -42,8 +43,10 @@ same kind and name. `-dry` checks what would change without applying it.
 This edits the cluster, not your local manifests. The next `apply` of an
 old file can undo it.
 
-The CLI rechecks the object's identity and labels before submitting. The
-server checks the spec generation at apply time. If the edit fails, the
+The CLI rechecks identity, generation and labels after the editor closes.
+The server checks the UID and version at apply time, so even a status
+write after that last read can cause a conflict. Older servers without
+`/v1/apply-checked` refuse the edit. If the edit fails, the
 CLI prints the path to your draft. On a conflict, run `edit` again and
 bring your changes across to the current YAML.
 
@@ -93,6 +96,36 @@ Instances and nodes have CPU and memory columns from `/v1/top`;
 It needs no module past the standard library: the terminal is set raw
 and drawn with escape codes.
 
+## Git drift
+
+`nothing drift` requires Git 2.45 or newer for `--no-lazy-fetch`.
+
+```sh
+nothing drift -repo . -dir manifests -set prod
+nothing drift -repo . -dir manifests -set prod -approve FULL_COMMIT_ID
+```
+
+The first command compares a trusted local checkout's `HEAD` with the
+cluster. It prints the commit and the names of missing or changed objects,
+not their values. Drift or a failed comparison exits nonzero. No fetch,
+working tree edits or uncommitted files enter the comparison. `-repo`
+defaults to the current directory. Give a repository-relative directory
+of `.yaml` or `.yml` files. No recursion, symlinks or submodules. Limits:
+1024 entries, 256 objects, 1 MiB per file and 8 MiB total. The encoded
+request must also fit in 8 MiB.
+
+Use `labels: {gitset: prod}` on every manifest. Only Services, Routes,
+Configs, Schedules and Workflows are supported. A name already in use
+outside the set can't be adopted. An object in the set but missing from
+Git is an orphan: resolve it separately. The command never prunes and
+won't apply anything while there are orphans.
+
+Review the commit before approving its full ID. Approval pins the Git
+input, not the previous preview. The second invocation compares again and
+applies that comparison in one [checked write](api.md#checked-apply).
+A concurrent change can abort it. Recheck drift after an error. Don't
+manage the same replica count from both Git and an autoscale timer.
+
 ## Guard a rollout
 
 After applying a fixed-replica Service, run `nothing guard -generation 4 web`
@@ -108,15 +141,91 @@ failed read, changed generation, missing current status or a short healthy
 observation at the deadline isn't a reason to roll back. If the write loses
 its reply, check the generation before doing anything else.
 
+## Autoscale a Service
+
+```sh
+nothing autoscale --min 2 --max 8 --target 70 web           # preview, reads only
+nothing autoscale --min 2 --max 8 --target 70 --apply web   # at most one replica
+```
+
+Run the second command on a timer, for example once a minute. Each run
+makes one decision and exits. Nothing keeps scaling after you stop the
+timer. A later `apply` of a manifest can reset the replica count.
+
+Use a fixed Service with a positive `resources.cpu` reservation in
+millicores. Its count must already be between `--min` (default 1, at least
+1) and `--max` (required). `--target` is a percentage of the reservation
+(default 70, range 1 to 100), not of a node or a CPU limit. The CLI reads
+`/v1/top` twice, `--sample` apart (default 5s, minimum 1s), and divides the
+sum of the replicas' CPU rates by their total reservation. It adds one
+above 110% of target. Below 90% of target it removes one only if the rest
+can carry the load at target. It respects both bounds and `minAvailable`.
+
+Each replica needs a single run in a managed Linux cgroup v2. At each
+sample the agent reads `usage_usec` from the instance's `cpu.stat`.
+It counts workers that exited between samples. Autoscale never falls back
+to the live process sum shown by `top`, which can miss that work. It stops
+without a write for sidecars, ambiguous cgroup membership or older agents
+or servers that don't report this counter. Use a unified cgroup v2
+hierarchy. A split agent's normal upgrade leaves its supervisor running.
+Plan a separate rolling supervisor restart before relying on new counters.
+
+The rollout must be complete, the Service unchanged and all copies ready
+for `--stabilize` (default 2m, positive). Service status updates restart
+that wait too. Keep clocks synchronized. Missing processes, stale readings,
+a missing or zero counter, a reset or a replaced cgroup all stop the run
+without a write. So does a change to the Service or its instances during
+sampling. Two equal positive counters mean idle.
+
+With `--apply` the CLI sends the live labels and spec with only `replicas`
+changed. The leader checks the Service and sampled instances by UID and
+version and rechecks rollout readiness. On a conflict, let the next run
+sample again.
+
+## Doctor
+
+`nothing doctor` checks the cluster without changing it. It reads Raft
+status, nodes, services, jobs and instances. The reads can span changes.
+A rollout or a restart in progress can show up on one check and clear on
+the next.
+
+- `quorum`: the answering server must report a leader in the voting set.
+  A majority of voters must each match one ready node by address. Learners
+  don't count, nor does a node reporting `supervisor-only`. This estimates
+  quorum from heartbeats, not a test write or a probe of each server.
+- `readiness`: a node isn't ready, reports `supervisor-only`, a voter has
+  no unique ready match or the answering server hasn't caught up.
+- `version`: control versions differ across nodes, or a node's control,
+  supervisor and installed versions disagree. Missing versions are unknown,
+  not mismatches. See `nothing get nodes` for the versions.
+- `unplaced`: the scheduler couldn't place a service copy or job.
+- `rollout`: service status is for another generation or the running,
+  updated and ready counts don't all match the target. For `every`, the
+  target counts ready matching nodes that aren't cordoned or draining.
+- `workload`: a job failed or a wanted instance isn't ready. A failed job
+  counts while it's retained. Finished tries don't count separately.
+
+Exit 0 means no findings. Exit 1 with a report means findings. A failed
+read exits 1 with an error on stderr and no partial report on stdout.
+`nothing doctor -o json` writes one object with `ok`, `readyVoters`,
+`voters`, `quorum` (the majority needed), `readyNodes`, `nodes` and
+`findings`. Each finding has `check` (above), `object` (`Kind/name`,
+`Raft` or `cluster`) and `detail`. `findings` is `[]` when healthy.
+Neither format prints specs, status messages or job output.
+
 ## Resilience
 
 `nothing resilience` tests losing each node in turn.
 `nothing resilience --lose node1,node2` tests losing both together.
+`--lose-domain rack=east` tests all nodes with that label together. A
+missing domain is an error. `--all-pairs` tests each distinct pair in
+name order (2 to 128 nodes). Use only one loss selector.
 It only reads Raft status, nodes, services and instances, once each.
 Those reads can span changes.
 
 `voters` counts Raft peers whose address still matches a ready node, out
-of all voters. Learners don't vote. `quorum` is the majority needed for
+of all voters. Learners don't vote. A `supervisor-only` node doesn't count
+as a ready voter. `quorum` is the majority needed for
 writes. This estimates availability from node readiness, not a Raft probe.
 Without quorum even replacements that fit can't be scheduled.
 
@@ -138,17 +247,24 @@ fall below `minAvailable`, lose a mounted volume or leave a replica unplaced.
 `--require-quorum` gates only on voter count, for control upgrades where
 workloads stay up. Without either flag the findings are informational.
 
-## Offline snapshots
+## Snapshots
 
-`nothing snapshot` works on local files only. Copy `raft/snapshot.json`
-from a stopped server's `dataDir` to a private offline workspace. Use the
-same version of `nothing` as the server. The file must exist (Raft normally
-compacts after 4096 applied entries) and be at most 128 MiB.
+`nothing snapshot save` encrypts a Raft checkpoint of up to 128 MiB. Use
+the same version of `nothing` as the server. The reported Raft index is
+the recovery point. Both modes back up replicated state, not volumes,
+agent files or workload data on disk.
 
-The reported Raft index is the recovery point. It can be older than the
-last committed write. The log doesn't say which later entries committed,
-so `save` never replays it or forces compaction. This backs up replicated
-state, not volumes, agent files or workload data on disk.
+- `-online` uses the CLI's normal server addresses, CA and full cluster
+  token. All addresses must be HTTPS and the list must include the leader.
+  Followers don't forward this request and the CLI won't follow redirects.
+  The leader commits a no-op with a quorum, then captures the applied state
+  and membership at one index. The checkpoint travels over TLS. The CLI
+  validates and encrypts it in memory. The backup key stays local.
+- `-in snapshot.json` is offline. Copy `raft/snapshot.json` from a stopped
+  server's `dataDir` to a private offline workspace. The file must already
+  exist (Raft normally compacts after 4096 applied entries) and can be older
+  than the last committed write. The log doesn't say which later entries
+  committed, so `save` never replays it or forces compaction.
 
 Generate a separate key once, in a private directory. Use 32 random binary
 bytes, mode `0600`, not a password, hex string or cluster token. The CLI
@@ -158,7 +274,9 @@ server still need it.
 
 ```sh
 (umask 077; set -C; openssl rand 32 > recovery.key)
-nothing snapshot save -key-file recovery.key -in snapshot.json -out backup.enc
+nothing snapshot save -online -key-file recovery.key -out backup.enc
+# Or, offline:
+# nothing snapshot save -key-file recovery.key -in snapshot.json -out backup.enc
 nothing snapshot verify -key-file recovery.key -in backup.enc
 nothing snapshot restore -key-file recovery.key -in backup.enc -isolated -dir drill
 ```

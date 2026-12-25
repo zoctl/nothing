@@ -17,6 +17,10 @@ one before anything is made public. Only the latest release is fixed.
   a workflow's run token (`nothing token -run NAME`) starts that
   workflow's runs only, with the inputs its caller picks: a workflow
   whose inputs reach a shell trusts whoever holds it that far.
+- A [named observer](docs/api.md#named-observers) can read Raft status,
+  metrics and scrape targets over TLS for up to an hour. Those responses
+  include workload names and network addresses. Anyone with the bearer
+  token can use that name until expiry. There's no per-token revocation.
 - [Scoped workers](docs/cluster.md#scoped-workers) can see their assigned
   workloads and referenced keys and can report arbitrary results for them.
   Trust the host with those workloads. Unscoped agents still have root

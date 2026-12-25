@@ -89,7 +89,13 @@ func edit(ctx context.Context, out io.Writer, c *api.Client, args []string, dry 
 	if now.UID != cur.UID || now.Generation != cur.Generation || !maps.Equal(now.Labels, cur.Labels) {
 		return fmt.Errorf("%s changed during the edit; open it again", cur.Ref())
 	}
-	return submit(ctx, out, c, []*spec.Object{obj}, dry, cur.Generation)
+	req := newCheckedApply([]*spec.Object{obj})
+	req.match(now.Meta)
+	rs, err := req.send(ctx, c, dry)
+	if err != nil {
+		return err
+	}
+	return printApply(out, rs, dry)
 }
 
 func editYAML(ctx context.Context, file string, original []byte, ref string, interactive bool) (*spec.Object, error) {

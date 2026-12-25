@@ -20,11 +20,11 @@ nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
 Use a trusted HTTPS proxy on a private network. Authenticate every
 request including assets and log streams. Strip a prefix such as
 `/nothing/` down to `/`, keeping a trailing slash on the page URL. Pass
-the browser's exact `Origin` and `Content-Type` through for changes. Never
+the browser's exact `Origin` and `Content-Type` through for all POSTs. Never
 forward session cookies or authentication headers to the socket. Don't
 cache responses or buffer streams. Allow up to 15 minutes for a tail,
 shortened to the remaining session lifetime. The origin check on JSON
-writes is not a login. Don't serve other untrusted content on the origin.
+POSTs is not a login. Don't serve other untrusted content on the origin.
 
 `-metrics` is optional. It takes a Prometheus-compatible base URL before
 `/api/v1/query_range`. Use node exporter with `job="node"` and `instance`
@@ -52,6 +52,23 @@ membership. Press `/` to search across kinds, owners, labels and status.
   replica or sidecar, pause the display or filter locally. A tail keeps
   the latest 256,000 characters. Close it or navigate away to disconnect.
   Treat logs, configs, workflow inputs and workload specs as private.
+
+## Simulate node loss
+
+From Overview or Nodes, choose Simulate node loss, check one or more
+nodes and press Simulate. It assumes those nodes fail together. Change
+the selection to compare scenarios. Each run reads Raft status, nodes,
+services and instances again. Those reads can span changes. The simulator
+never drains nodes, changes membership or writes to the cluster.
+
+As in [`nothing resilience --lose`](cli.md#resilience), quorum is an
+estimate based on ready voters, not a Raft probe. Learners and nodes
+reporting `supervisor-only` don't vote.
+
+Each affected service shows how many live instances it loses, how many
+ready copies remain before replacements, lost mounts, where replacements
+fit and why any are unplaced. A fit is a capacity estimate, not a promise
+of readiness. Without quorum even replacements that fit can't start.
 
 ## Make changes
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zoctl/nothing/internal/cloud"
+	"github.com/zoctl/nothing/internal/ctrl"
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
 )
@@ -103,6 +104,12 @@ func (s *Server) syncPool(ctx context.Context, p *spec.Pool, groups map[string]*
 	if err != nil {
 		return err
 	}
+	// A previously committed removal may predate the reservation.
+	held := func(node string) bool {
+		v, errs := ctrl.Load(s.store)
+		v.Now = time.Now().UTC()
+		return len(errs) != 0 || v.PoolHeld(p, node)
+	}
 	// First a node on its way out, one at a time.
 	for name, since := range p.Status.Removing {
 		o := s.store.Get(spec.KindNode, name)
@@ -113,7 +120,7 @@ func (s *Server) syncPool(ctx context.Context, p *spec.Pool, groups map[string]*
 		if err != nil {
 			return err
 		}
-		if s.holds(name) && time.Since(since) < p.Spec.Drain.D() {
+		if held(name) || s.holds(name) && time.Since(since) < p.Spec.Drain.D() {
 			return nil // still draining
 		}
 		if p.Spec.Servers && n.Status.Address != "" && contains(s.raft.Peers(), n.Status.Address) {
@@ -158,6 +165,9 @@ func (s *Server) syncPool(ctx context.Context, p *spec.Pool, groups map[string]*
 	size, err := g.Size(ctx)
 	if err != nil {
 		return err
+	}
+	if size > p.Status.Desired && held("") {
+		return nil
 	}
 	if size != p.Status.Desired {
 		if err := g.Resize(ctx, p.Status.Desired); err != nil {

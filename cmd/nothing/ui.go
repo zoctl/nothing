@@ -117,9 +117,10 @@ type ui struct {
 	stack  []*uiView
 	nextID int
 
-	objs    map[string][]*spec.Object
-	listErr map[string]string
-	loaded  map[string]bool
+	objs      map[string][]*spec.Object
+	listErr   map[string]string
+	loaded    map[string]bool
+	hasCanary bool
 
 	usage, prevUsage map[string]server.TopNode
 	usageErr         string
@@ -187,14 +188,16 @@ func (u *ui) root(kind, filter string) {
 	u.push(&uiView{mode: modeList, kind: kind, filter: filter, sortBy: "name"})
 }
 
-// kinds are the kinds the views on the stack list, plus nodes for the
-// header: what to keep watching.
+// Watch nodes for the header and Services for missing canaries on Routes.
 func (u *ui) kinds() []string {
 	ks := []string{spec.KindNode}
 	for _, v := range u.stack {
 		if v.mode == modeList && !slices.Contains(ks, v.kind) {
 			ks = append(ks, v.kind)
 		}
+	}
+	if u.hasCanary && slices.Contains(ks, spec.KindRoute) && !slices.Contains(ks, spec.KindService) {
+		ks = append(ks, spec.KindService)
 	}
 	return ks
 }
@@ -214,6 +217,12 @@ func (u *ui) handle(m any) {
 		delete(u.listErr, m.kind)
 		u.objs[m.kind] = m.objs
 		u.loaded[m.kind] = true
+		if m.kind == spec.KindRoute {
+			u.hasCanary = slices.ContainsFunc(m.objs, func(o *spec.Object) bool {
+				var r spec.RouteSpec
+				return json.Unmarshal(o.Spec, &r) == nil && r.CanaryService != ""
+			})
+		}
 	case usageMsg:
 		if m.err != nil {
 			u.usageErr = m.err.Error()
@@ -631,7 +640,7 @@ func (u *ui) call(method, path string, in, out any) error {
 	return u.c.Do(ctx, method, path, in, out)
 }
 
-// enter goes into o: a service's, job's or node's instances, a
+// enter goes into o: a service's, job's, route's or node's instances, a
 // schedule's jobs or runs, a workflow's runs, a run's jobs, an
 // instance's log; the rest show their YAML.
 func (u *ui) enter(v *uiView, o *spec.Object) {
@@ -667,8 +676,15 @@ func (u *ui) enter(v *uiView, o *spec.Object) {
 		var r spec.RouteSpec
 		json.Unmarshal(o.Spec, &r)
 		svc := spec.KindService + "/" + r.Service
-		u.push(&uiView{mode: modeList, kind: spec.KindInstance, scope: svc, sortBy: "name",
-			match: func(x *spec.Object) bool { return x.Owner == svc }})
+		scope, canary := svc, ""
+		if r.CanaryService != "" {
+			canary = spec.KindService + "/" + r.CanaryService
+			scope += fmt.Sprintf(" + %d%% %s", r.CanaryPercent, canary)
+		}
+		u.push(&uiView{mode: modeList, kind: spec.KindInstance, scope: scope, sortBy: "name",
+			match: func(x *spec.Object) bool {
+				return x.Owner == svc || canary != "" && x.Owner == canary
+			}})
 	case spec.KindInstance:
 		u.logs(o)
 	default:
@@ -868,7 +884,11 @@ func (u *ui) allRows(v *uiView) ([]string, []uiRow) {
 		}
 		keep = append(keep, o)
 	}
-	cells, err := tableRows(v.kind, "NAME", keep)
+	var services map[string]bool
+	if v.kind == spec.KindRoute && u.hasCanary && u.loaded[spec.KindService] && u.listErr[spec.KindService] == "" {
+		services = serviceNames(u.objs[spec.KindService])
+	}
+	cells, err := rowsWithServices(v.kind, "NAME", keep, services)
 	if err != nil || len(cells) != len(keep)+1 {
 		cells = [][]string{{"NAME"}}
 		for _, o := range keep {

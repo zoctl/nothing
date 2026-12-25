@@ -57,6 +57,7 @@ func (s *Server) Handler() http.Handler {
 	s.raft.Register(mux)
 	write := func(h http.HandlerFunc) http.HandlerFunc { return s.onLeader(h) }
 	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
+	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
 	mux.HandleFunc("GET /v1/objects/{kind}", s.read(s.handleList))
 	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))
@@ -90,11 +91,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/jobs/{name}/cancel", write(s.handleCancelJob))
 	mux.HandleFunc("GET /v1/instances/{name}/logs", s.read(s.handleLogs))
 	mux.HandleFunc("GET /v1/top", s.read(s.handleTop))
+	mux.HandleFunc("GET /v1/events", s.read(s.handleEvents))
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.store.Index(), s.raft.Status())
 	})
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/targets", s.handleTargets)
+	mux.HandleFunc("POST /v1/snapshot", s.handleOnlineSnapshot)
 	mux.HandleFunc("POST /v1/raft/join", write(s.member(s.AddServer)))
 	mux.HandleFunc("POST /v1/raft/remove", write(s.member(s.RemoveServer)))
 	mux.HandleFunc("POST /v1/certificates", s.handleCertificate)
@@ -198,6 +201,12 @@ type ApplyResult struct {
 	Generation uint64 `json:"generation,omitempty"`
 }
 
+// Match pins both the identity and the last write. Zeroes require absence.
+type Match struct {
+	UID     uint64 `json:"uid"`
+	Version uint64 `json:"version"`
+}
+
 // maxApply is the largest body an apply takes.
 const maxApply = 8 << 20
 
@@ -210,6 +219,30 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if len(body) > maxApply {
 		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("more than %d MiB in one apply", maxApply>>20))
 		return
+	}
+	// A separate path makes old servers reject rather than ignore the conditions.
+	var expect map[string]Match
+	var gitset string
+	var members map[string]Match
+	if r.URL.Path == "/v1/apply-checked" {
+		var req struct {
+			Objects json.RawMessage  `json:"objects"`
+			Expect  map[string]Match `json:"expect"`
+			GitSet  string           `json:"gitset"`
+			Members map[string]Match `json:"members"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || len(req.Expect) == 0 || len(req.Objects) == 0 || req.Objects[0] != '[' {
+			writeErr(w, http.StatusBadRequest, errors.New("need objects and expect"))
+			return
+		}
+		body, expect = req.Objects, req.Expect
+		gitset, members = req.GitSet, req.Members
+		if !s.raft.Ready() {
+			writeErr(w, http.StatusServiceUnavailable, errStarting)
+			return
+		}
 	}
 	var objs []*spec.Object
 	if t := bytes.TrimSpace(body); len(t) > 0 && (t[0] == '[' || t[0] == '{') {
@@ -242,7 +275,25 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s is there twice", o.Ref()))
 			return
 		}
+		if gitset != "" && !slices.Contains(spec.GitKinds, o.Kind) {
+			writeErr(w, http.StatusBadRequest, errors.New("unsupported Git manifest kind"))
+			return
+		}
+		if expect != nil {
+			if _, ok := expect[o.Ref()]; !ok || len(expect) != len(objs) {
+				writeErr(w, http.StatusBadRequest, errors.New("need one match per object"))
+				return
+			}
+		}
 		seen[o.Ref()] = true
+	}
+	var check func() error
+	if expect != nil {
+		if gitset != "" && spec.ValidName(gitset, 50) != nil || members != nil && (len(objs) != 1 || objs[0].Kind != spec.KindService || len(members) == 0) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid gitset or members"))
+			return
+		}
+		check = func() error { return s.checkExpected(objs, expect, gitset) }
 	}
 	dry := r.URL.Query().Get("dry") != ""
 	// ?generation=N: only over that generation of the one object (0:
@@ -259,6 +310,19 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	var results []ApplyResult
 	bad := false // the objects' fault, not the cluster's
 	err = s.applyFresh(r.Context(), func() (*store.Batch, error) {
+		if check != nil {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
+		var read *store.RolloutRead
+		if members != nil {
+			var err error
+			read, err = s.checkMembers(objs[0].Name, members)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var ops []store.Op
 		results = results[:0]
 		for _, o := range objs {
@@ -276,7 +340,12 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			if cur != nil {
 				res.Action, res.Generation = "changed", cur.Generation
 				if s.sameSpec(cur, o) {
-					res.Action = "unchanged"
+					if mapsEqual(cur.Labels, o.Labels) {
+						res.Action = "unchanged"
+					} else if cur.Kind == spec.KindSecret {
+						// Re-sealing a Secret writes fresh ciphertext.
+						res.Generation++
+					}
 				} else {
 					res.Generation++
 				}
@@ -299,12 +368,25 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			if cur != nil {
 				o.Owner, v = cur.Owner, cur.Version
 			}
-			ops = append(ops, store.Put(o).IfVersion(v))
+			op := store.Put(o).IfVersion(v)
+			op.IfRollout = read
+			ops = append(ops, op)
 		}
-		if dry || len(ops) == 0 {
+		if dry || len(ops) == 0 && check == nil {
 			return nil, nil
 		}
-		return &store.Batch{Ops: ops, Atomic: true}, nil
+		// Even an unchanged checked apply confirms the inventory at a
+		// committed log position. No op carries the replica read set here.
+		if len(ops) == 0 && members != nil {
+			return &store.Batch{BeforeAppend: func() error {
+				if err := check(); err != nil {
+					return err
+				}
+				_, err := s.checkMembers(objs[0].Name, members)
+				return err
+			}}, nil
+		}
+		return &store.Batch{Ops: ops, Atomic: true, BeforeAppend: check}, nil
 	})
 	if err != nil {
 		code := errCode(err)
@@ -317,12 +399,58 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Index(), results)
 }
 
+// Include unchanged objects in the read set, without rewriting them. The
+// leader repeats these checks under the append lock after pending reports.
+func (s *Server) checkExpected(objs []*spec.Object, expect map[string]Match, set string) error {
+	for _, o := range objs {
+		var have Match
+		cur := s.store.Get(o.Kind, o.Name)
+		if cur != nil {
+			have = Match{cur.UID, cur.Version}
+		}
+		if expect[o.Ref()] != have || set != "" && (o.Labels["gitset"] != set || cur != nil && (cur.Labels["gitset"] != set || cur.Owner != "")) {
+			return fmt.Errorf("%w: %s changed since read", store.ErrConflict, o.Ref())
+		}
+	}
+	if set != "" {
+		for _, k := range spec.GitKinds {
+			list, _ := s.store.List(k, nil)
+			for _, o := range list {
+				if _, ok := expect[o.Ref()]; !ok && o.Labels["gitset"] == set {
+					return fmt.Errorf("%w: Git inventory changed", store.ErrConflict)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) checkMembers(name string, members map[string]Match) (*store.RolloutRead, error) {
+	v, errs := ctrl.Load(s.store)
+	v.Now = time.Now().UTC()
+	svc := v.Services[name]
+	conflict := fmt.Errorf("%w: sampled replicas changed", store.ErrConflict)
+	if len(errs) != 0 || svc == nil || len(members) != svc.Spec.ReplicaCount() {
+		return nil, conflict
+	}
+	for id, m := range members {
+		in := v.Instances[id]
+		if in == nil || in.Owner != svc.Ref() || in.UID != m.UID || in.Version != m.Version || in.Spec.Desired != spec.DesiredRun || in.Status.Phase != spec.PhaseRunning {
+			return nil, conflict
+		}
+	}
+	status, read := v.ObserveRollout(svc)
+	copy := *svc
+	copy.Status = status
+	if !spec.RolloutReady(&copy) {
+		return nil, conflict
+	}
+	return read, nil
+}
+
 // sameSpec compares an applied object with what's stored; Secrets are
 // compared open.
 func (s *Server) sameSpec(cur, o *spec.Object) bool {
-	if !mapsEqual(cur.Labels, o.Labels) {
-		return false
-	}
 	a := cur.Spec
 	if cur.Kind == spec.KindSecret {
 		open, err := s.openSecret(cur, true)
@@ -468,16 +596,28 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	requested, _ := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
+	requested, err := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
+	if err != nil && r.URL.Query().Has("generation") {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid rollback generation"))
+		return
+	}
+	var sourceUID, sourceGeneration uint64
 	var out ApplyResult
 	missing := false
-	err := s.applyFresh(r.Context(), func() (*store.Batch, error) {
+	err = s.applyFresh(r.Context(), func() (*store.Batch, error) {
 		cur := s.store.Get(kind, r.PathValue("name"))
 		if cur == nil {
 			missing = true
 			return nil, fmt.Errorf("no %s %q", kind, r.PathValue("name"))
 		}
-		want := requested // applyFresh can retry after a concurrent status update
+		// A concurrent rollback must not make this request undo it on retry.
+		if sourceGeneration == 0 {
+			sourceUID, sourceGeneration = cur.UID, cur.Generation
+		} else if cur.UID != sourceUID || cur.Generation != sourceGeneration {
+			return nil, fmt.Errorf("%w: rollback source changed", store.ErrConflict)
+		}
+		want := requested
+		var read *store.RolloutRead
 		if over := r.PathValue("over"); over != "" {
 			if kind != spec.KindService || r.PathValue("uid") != strconv.FormatUint(cur.UID, 10) || over != strconv.FormatUint(cur.Generation, 10) || want != 0 || cur.Generation < 2 {
 				return nil, fmt.Errorf("%w: rollout changed", store.ErrConflict)
@@ -485,6 +625,12 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 			svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](cur)
 			if err != nil || svc.Spec.Every || svc.Status.Generation != cur.Generation || svc.Spec.ReplicaCount() < 1 || spec.RolloutReady(svc) {
 				return nil, fmt.Errorf("%w: no failing rollout", store.ErrConflict)
+			}
+			v, errs := ctrl.Load(s.store)
+			v.Now = time.Now().UTC()
+			svc.Status, read = v.ObserveRollout(svc)
+			if len(errs) != 0 || spec.RolloutReady(svc) || (svc.Status.Ready >= svc.Spec.ReplicaCount() && svc.Status.Updated == svc.Status.Replicas) {
+				return nil, fmt.Errorf("%w: cannot confirm failure", store.ErrConflict)
 			}
 			want = cur.Generation - 1
 		}
@@ -503,7 +649,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		o := cur.Clone()
 		o.Spec, o.Status, o.History = rev.Spec, nil, nil
 		out = ApplyResult{Ref: o.Ref(), Action: "changed", Generation: cur.Generation + 1}
-		return &store.Batch{Ops: []store.Op{store.Put(o).IfVersion(cur.Version)}}, nil
+		op := store.Put(o).IfVersion(cur.Version)
+		op.UID, op.IfRollout = cur.UID, read
+		return &store.Batch{Ops: []store.Op{op}}, nil
 	})
 	if err != nil {
 		code := errCode(err)
@@ -559,7 +707,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		hb.Status = spec.NodeStatus{
 			Address: worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
 			Runtimes: worker.Runtimes, Volumes: worker.Volumes, CPU: worker.CPU, Memory: worker.Memory,
-			Version: hb.Status.Version, Limits: hb.Status.Limits,
+			Limits: hb.Status.Limits, Version: hb.Status.Version,
+			SupervisorVersion: hb.Status.SupervisorVersion, InstalledVersion: hb.Status.InstalledVersion,
 		}
 	}
 	s.mu.Lock()

@@ -62,6 +62,18 @@ spec:
 		t.Fatal(err)
 	}
 	p.Status.Removing = map[string]time.Time{"n1": time.Now().Add(-time.Hour)}
+	// Even an expired drain must wait for reboot recovery.
+	j := &spec.Job{Meta: spec.Meta{Kind: spec.KindJob, Name: "update"}, Status: spec.JobStatus{Phase: spec.JobFailed, Generation: 1, Maintenance: &spec.MaintenanceStatus{Target: "n1", Reboot: true, Until: time.Now().Add(time.Hour)}}}
+	j.Spec.Maintenance = &spec.Maintenance{}
+	if _, err := s.apply(t.Context(), &store.Batch{Ops: []store.Op{store.Put(j.Object())}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncPool(t.Context(), p, map[string]*poolGroup{}); err != nil || len(g.removed) != 0 {
+		t.Fatalf("removed reserved node: %v %v", g.removed, err)
+	}
+	if _, err := s.apply(t.Context(), &store.Batch{Ops: []store.Op{store.Delete(j.Kind, j.Name)}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.syncPool(t.Context(), p, map[string]*poolGroup{}); err != nil {
 		t.Fatal(err)
 	}

@@ -256,9 +256,17 @@ function issue(o) {
     case "Job":
       if (s.phase === "failed") return s.message || "Failed · inspect attempts";
       break;
-    case "Route":
-      if (!objects.has("Service/" + p.service)) return "Service not found";
-      break;
+    case "Route": {
+      const missing = [];
+      if (!state.errors?.Service && !objects.has("Service/" + p.service)) missing.push("Service not found");
+      if (
+        p.canaryService &&
+        !state.errors?.Service &&
+        !objects.has("Service/" + p.canaryService)
+      )
+        missing.push(`Canary Service not found: ${p.canaryService}`);
+      return missing.join("; ");
+    }
     default:
       return s.message || "";
   }
@@ -287,7 +295,12 @@ function describe(o) {
             : ""),
       ];
     case "Route":
-      return [p.service, p.host + (p.path || "/")];
+      return [
+        p.canaryService
+          ? `${p.service} + ${p.canaryPercent}% ${p.canaryService}`
+          : p.service,
+        p.host + (p.path || "/"),
+      ];
     case "Pool":
       return [`${s.desired ?? 0} desired`, `${p.min ?? 0} to ${p.max} nodes`];
     case "Schedule":
@@ -341,7 +354,7 @@ function overview() {
     ready = nodes().filter((n) => n.status?.ready).length,
     svc = list("Service"),
     lead = nodes().find(leader)?.name || raft.leader;
-  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span></div>
+  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
 ${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
 }
 const btn = (action, label, cls = "") =>
@@ -350,6 +363,7 @@ const btn = (action, label, cls = "") =>
 const serviceKey = (o) => o.name + ":" + o.uid,
   health = new Map();
 function sampleServices() {
+  if (!Array.isArray(state.Service)) return;
   const live = new Set();
   for (const o of list("Service")) {
     live.add(serviceKey(o));
@@ -425,11 +439,18 @@ function detail(o) {
         .join("")}</section>` + graphs(n);
   }
   if (k === "Service") {
-    related.push(...list("Route").filter((x) => x.spec.service === n));
+    related.push(
+      ...list("Route").filter(
+        (x) => x.spec.service === n || x.spec.canaryService === n,
+      ),
+    );
     extra = `<section><h2>${esc(describe(o).join(" · "))}</h2>${serviceGraphs(o)}</section>`;
   }
-  if (k === "Route")
+  if (k === "Route") {
     extra = `<a href="#Service/${esc(p.service)}">Open ${esc(p.service)}</a>`;
+    if (p.canaryService)
+      extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(p.canaryPercent)}% ${esc(p.canaryService)}</a>`;
+  }
   if (k === "Instance")
     extra = `<section><a href="#Node/${esc(p.node)}">Node · ${esc(p.node)}</a></section>`;
   if (["Service", "Job", "Instance"].includes(k))
@@ -491,6 +512,9 @@ function draw() {
   else if (kinds.includes(r))
     html =
       `<div class="eyebrow">Inventory / ${list(r).length}</div><h1>${r}s</h1>` +
+      (r === "Node" && nodes().length
+        ? btn("simulate", "Simulate node loss")
+        : "") +
       rows(
         list(r)
           .slice()
@@ -708,7 +732,68 @@ function editor(o) {
       });
   });
 }
+function lossSummary({ voters, readyVoters, quorum, services, unplaced }) {
+  const majority = readyVoters >= quorum;
+  return (
+    `<h2 class="${majority ? "ok" : "bad"}">Quorum ${majority ? "retained" : "lost"} · ${readyVoters}/${voters} voters ready · ${quorum} required</h2>` +
+    (majority
+      ? ""
+      : '<p class="bad">Without quorum, even replacements that fit cannot be scheduled.</p>') +
+    `<p>Affected services: ${services.length} · Unplaced replicas: ${unplaced}</p>` +
+    services
+      .map((s) => {
+        const below = s.ready < Math.max(1, s.minAvailable || 0);
+        return `<a class="item" href="#Service/${esc(s.name)}">
+        <strong>${esc(s.name)}${s.every ? " (every node)" : ""}</strong>
+        <span>${s.lost} lost</span>
+        <span class="${below ? "bad" : ""}">${s.ready} still ready${s.minAvailable ? ` (minimum ${s.minAvailable})` : ""}</span>
+        <span class="${s.unplaced ? "bad" : ""}">${s.unplaced} unplaced</span>
+        ${s.volumes ? `<div class="sub warn">Lost mounts: ${esc(s.volumes.join(", "))}</div>` : ""}
+        ${s.placed ? `<div class="sub">Replacements fit on: ${esc(s.placed.join(", "))}</div>` : ""}
+        ${s.reason ? `<div class="sub warn">${esc(s.reason)}</div>` : ""}</a>`;
+      })
+      .join("")
+  );
+}
+function simulator() {
+  const choices = nodes().map((n) => {
+    const voter = state.raft?.peers?.includes(n.status?.address);
+    return `<label class="pill"><input type="checkbox" value="${esc(n.name)}"> ${esc(n.name)}${voter ? " · voter" : ""}${n.status?.ready ? "" : " · offline"}</label>`;
+  });
+  modal(
+    "Simulate node loss",
+    `<p>Select nodes to lose together. This estimate does not change the cluster.</p>
+     <fieldset id="scenario" class="row"><legend>Nodes</legend>${choices.join("")}</fieldset>
+     <section id="impact" role="status"></section>`,
+  );
+  const scenario = $("#scenario"),
+    impact = $("#impact"),
+    run = button("Simulate", async (id) => {
+      const nodes = [...scenario.querySelectorAll(":checked")].map(
+        (x) => x.value,
+      );
+      scenario.disabled = true;
+      impact.replaceChildren();
+      $("#result").textContent = "Checking placement...";
+      try {
+        const report = await api("simulate", { nodes });
+        if (id !== revision) return;
+        impact.innerHTML = lossSummary(report);
+        $("#result").textContent = "";
+      } finally {
+        scenario.disabled = false;
+      }
+    });
+  impact.before(run);
+  run.disabled = true;
+  scenario.onchange = () => {
+    run.disabled = !scenario.querySelector(":checked");
+    impact.replaceChildren();
+    $("#result").textContent = "";
+  };
+}
 async function action(a) {
+  if (a === "simulate") return simulator();
   const o = obj();
   if (!o) return;
   const target = { kind: o.kind, name: o.name },

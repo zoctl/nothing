@@ -21,6 +21,15 @@ const defaultConfig = "/etc/nothing/agent.yaml"
 // when they're set, and whatever they leave out from this machine's
 // agent config, so a node needs no setup to run the commands.
 func cli() *api.Client {
+	f := cliSettings()
+	pool, err := f.roots()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nothing: the CA isn't used:", err)
+	}
+	return f.client(pool)
+}
+
+func cliSettings() found {
 	f := discover(os.Getenv("NOTHING_CONFIG"))
 	if v := os.Getenv("NOTHING_ADDR"); v != "" {
 		f.addrs = strings.Split(v, ",")
@@ -34,16 +43,20 @@ func cli() *api.Client {
 	if v := os.Getenv("NOTHING_TOKEN"); v != "" {
 		f.token = v
 	}
+	return f
+}
+
+func (f found) roots() (*x509.CertPool, error) {
+	if f.ca == "" {
+		return nil, nil
+	}
+	return caPool(f.ca)
+}
+
+func (f found) client(pool *x509.CertPool) *api.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if f.ca != "" {
-		pool, err := caPool(f.ca)
-		if err != nil {
-			// Said here: without it the request fails on a certificate
-			// "signed by unknown authority", which names nothing.
-			fmt.Fprintln(os.Stderr, "nothing: the CA isn't used:", err)
-		} else {
-			tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-		}
+	if pool != nil {
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	return &api.Client{Addrs: f.addrs, HTTP: &http.Client{Transport: tr}, Token: f.token}
 }

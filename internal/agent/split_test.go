@@ -17,6 +17,48 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestInstalledProbe(t *testing.T) {
+	dir := t.TempDir()
+	path, control := filepath.Join(dir, "nothing"), filepath.Join(dir, "version")
+	install := func(name string) os.FileInfo {
+		t.Helper()
+		src := filepath.Join(dir, name)
+		if err := os.WriteFile(src, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Keep earlier binaries around as a running process would.
+		if err := os.Link(src, path+".new"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	probe := installedProbe(path, install("v1"), "v1", control)
+	check := func(label, want string) {
+		t.Helper()
+		if got := probe(label); got != want {
+			t.Fatalf("installed with control %q: got %q, want %q", label, got, want)
+		}
+	}
+	check("supervisor-only", "v1")
+	next := install("v2")
+	check("v2", "") // old control only wrote a label
+	if err := os.WriteFile(control+".id", []byte(binaryStamp(next, "v2")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("v2", "v2")
+	check("v3", "")
+	check("supervisor-only", "")
+	install("v3")
+	check("v2", "")
+}
+
 func TestSupervisorProxy(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -86,6 +128,9 @@ func TestSplitPartition(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&beat); err != nil {
 				t.Error(err)
 			}
+			if beat.Status.SupervisorVersion != "v1" {
+				t.Errorf("supervisor version = %q", beat.Status.SupervisorVersion)
+			}
 			reported.Store(beat.Status.Version)
 		})
 		mux.HandleFunc("POST /v1/nodes/n1/status", func(http.ResponseWriter, *http.Request) {})
@@ -106,7 +151,7 @@ func TestSplitPartition(t *testing.T) {
 			confirmations++
 			json.NewEncoder(w).Encode(node.Watch{Index: 2, Objects: []*spec.Object{in.Object()}})
 		})
-		supervisor := node.New(node.Config{Name: "n1", DataDir: dir, ControlVersion: version,
+		supervisor := node.New(node.Config{Name: "n1", DataDir: dir, Version: "v1", ControlVersion: version,
 			HeartbeatEvery: 500 * time.Millisecond, Runtimes: []node.Runtime{rt},
 			API: &api.Client{Addrs: []string{"http://server"}, HTTP: &http.Client{Transport: splitTransport{mux}}}})
 		ctx, cancel := context.WithCancel(t.Context())

@@ -78,6 +78,7 @@ spec:
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}
+	v.Now = s.now
 	want := []ServiceLoss{
 		{Name: "agent", Lost: 1, Ready: 1},
 		{Name: "db", Lost: 1, Volumes: []string{"a/data"}, Unplaced: 1, Reason: "stable instances pinned: db-0 on a"},
@@ -85,5 +86,11 @@ spec:
 	}
 	if got := SimulateLoss(v, []string{"a"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("loss: %+v, want %+v", got, want)
+	}
+	v.Now = s.now.Add(-time.Second)
+	for _, loss := range SimulateLoss(v, []string{"a"}) {
+		if loss.Ready != 0 {
+			t.Fatalf("counted a future readiness sample: %+v", loss)
+		}
 	}
 }

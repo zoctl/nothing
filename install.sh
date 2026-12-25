@@ -3,6 +3,8 @@
 # NOTHING_VERSION (v0.1.0). The binary is checked against the release's
 # checksums.txt and goes in ~/.local/bin, or NOTHING_INSTALL_DIR. With no
 # binary for this machine, it builds the same tag from source with Go.
+# Set NOTHING_VERIFY_ATTESTATION=1 to require GitHub build provenance
+# for the binary and checksums.txt instead of allowing a source build.
 #
 #   curl -fsSLO https://raw.githubusercontent.com/zoctl/nothing/main/install.sh
 #   sh install.sh
@@ -13,8 +15,14 @@ pkg=./cmd/nothing
 built="linux/amd64 linux/arm64 linux/arm darwin/amd64 darwin/arm64"
 tag=${NOTHING_VERSION:-}
 dir=${NOTHING_INSTALL_DIR:-$HOME/.local/bin}
+verify=${NOTHING_VERIFY_ATTESTATION-0}
 
 fail() { echo "$name install: $*" >&2; exit 1; }
+case "$verify" in
+0) ;;
+1) command -v gh >/dev/null 2>&1 || fail "NOTHING_VERIFY_ATTESTATION=1 needs gh" ;;
+*) fail "NOTHING_VERIFY_ATTESTATION must be 0 or 1" ;;
+esac
 command -v curl >/dev/null 2>&1 || fail "needs curl"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' 0
@@ -62,8 +70,19 @@ case " $built " in
 	[ -n "$want" ] || fail "checksums.txt has no $asset"
 	got=$(sha256 "$tmp/$name")
 	[ "${got%% *}" = "$want" ] || fail "$asset doesn't match checksums.txt; nothing was installed"
+	if [ "$verify" = 1 ]; then
+		# The manifest binds the attested digest to this platform's asset name.
+		ref="refs/tags/$tag"
+		for file in checksums.txt "$name"; do
+			gh attestation verify "$tmp/$file" --hostname github.com --repo "$repo" \
+				--cert-identity "https://github.com/$repo/.github/workflows/release.yml@$ref" \
+				--source-ref "$ref" --deny-self-hosted-runners ||
+				fail "couldn't verify build provenance for $file of $tag"
+		done
+	fi
 	;;
 *)
+	[ "$verify" = 0 ] || fail "no attested binary for $os/$arch; refusing to build from source"
 	command -v go >/dev/null 2>&1 || fail "no $name binary for $os/$arch: install Go to build it from source"
 	curl -fsSL -o "$tmp/source.tar.gz" "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" ||
 		fail "couldn't download the source of $tag"

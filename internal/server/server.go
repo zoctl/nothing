@@ -63,10 +63,11 @@ type Config struct {
 }
 
 type Server struct {
-	cfg   Config
-	raft  *raft.Node
-	store *store.Store
-	seal  *sealer
+	cfg    Config
+	raft   *raft.Node
+	store  *store.Store
+	seal   *sealer
+	export sync.Mutex // at most one checkpoint in memory for download
 
 	mu          sync.Mutex
 	beats       map[string]time.Time
@@ -229,17 +230,36 @@ func ScrapeToken(token string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// Auth wraps h so every request needs the cluster token, the scrape
-// token for GET /v1/metrics and /v1/targets, or a workflow's run token
-// for POST /v1/workflows/{name}/run.
+// Auth accepts the cluster token, a scrape token for metrics and targets,
+// a workflow's run token to start its runs, or a named observer for three
+// TLS reads. WithWorkers handles worker credentials before this wrapper.
 func Auth(token string, h http.Handler) http.Handler {
-	if token == "" {
-		return h
-	}
 	want := []byte("Bearer " + token)
 	scrape := []byte("Bearer " + ScrapeToken(token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := []byte(r.Header.Get("Authorization"))
+		auth := r.Header.Get("Authorization")
+		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) {
+			writeErr(w, http.StatusUnauthorized, errors.New("invalid credentials"))
+			return
+		}
+		if strings.HasPrefix(auth, "Bearer "+observerPrefix) {
+			name := observerName(r, token, strings.TrimPrefix(auth, "Bearer "), time.Now().Unix())
+			if name == "" {
+				writeErr(w, http.StatusUnauthorized, errors.New("invalid observer request"))
+				return
+			}
+			r = r.Clone(r.Context())
+			r.Header.Del("Authorization")
+			r.Header.Set("X-Nothing-By", "observer "+name)
+			w.Header().Set("Cache-Control", "no-store")
+			h.ServeHTTP(w, r)
+			return
+		}
+		if token == "" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		got := []byte(auth)
 		if r.Method == http.MethodGet && (r.URL.Path == "/v1/metrics" || r.URL.Path == "/v1/targets") &&
 			subtle.ConstantTimeCompare(got, scrape) == 1 {
 			h.ServeHTTP(w, r)
@@ -268,9 +288,24 @@ func newID() string {
 // apply writes a batch through Raft, on the leader.
 func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, error) {
 	b.Time = time.Now().UTC()
+	s.armGuards(b)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	v, err := s.raft.Apply(ctx, store.Encode(b))
+	check := b.BeforeAppend
+	for _, op := range b.Ops {
+		if op.IfRollout != nil {
+			check = func() error {
+				if b.BeforeAppend != nil {
+					if err := b.BeforeAppend(); err != nil {
+						return err
+					}
+				}
+				return s.store.CheckRollouts(b.Ops)
+			}
+			break
+		}
+	}
+	v, err := s.raft.ApplyIf(ctx, store.Encode(b), check)
 	if err != nil {
 		return nil, err
 	}
@@ -350,17 +385,29 @@ func (s *Server) loop() {
 	}
 }
 
+func (s *Server) controllerClock(v *ctrl.View) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v.Seen = maps.Clone(s.beats)
+	v.LeaderSince = s.leaderSince
+	v.Now, v.TTL = time.Now().UTC(), s.cfg.HeartbeatTTL
+}
+
 func (s *Server) tick(ctx context.Context) error {
 	v, errs := s.views.Load(s.store)
+	s.controllerClock(v)
+	if ops := guardOps(v, len(errs) == 0); len(ops) != 0 {
+		if err := s.observeGuards(ctx, v, ops); err != nil {
+			return err
+		}
+		v, errs = s.views.Load(s.store)
+		s.controllerClock(v)
+	}
 	for _, err := range errs {
 		s.cfg.Logf("controllers: %v", err)
 	}
-	s.mu.Lock()
-	v.Seen = maps.Clone(s.beats)
-	v.LeaderSince = s.leaderSince
-	s.mu.Unlock()
-	v.Now, v.NewID, v.Leader = time.Now().UTC(), newID, s.cfg.ID
-	v.TTL, v.GCAge, v.NodeGC = s.cfg.HeartbeatTTL, s.cfg.GCAge, s.cfg.NodeGC
+	v.NewID, v.Leader = newID, s.cfg.ID
+	v.GCAge, v.NodeGC = s.cfg.GCAge, s.cfg.NodeGC
 	for _, j := range v.Jobs {
 		if j.Spec.Maintenance != nil && !j.Status.Done() {
 			if len(errs) == 0 {
@@ -369,7 +416,7 @@ func (s *Server) tick(ctx context.Context) error {
 			break
 		}
 	}
-	ops := ctrl.Run(v)
+	ops := controllerOps(v)
 	if len(ops) == 0 {
 		return nil
 	}

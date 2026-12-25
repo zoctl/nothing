@@ -20,7 +20,7 @@ kinds, no pods or deployments, no CRDs.
 | `Job` | runs to completion with retries and priority; `every: true, parallel: 1` runs one node at a time, [maintenance](docs/objects.md#rolling-maintenance) verifies reboots |
 | `Workflow` | jobs with `needs`, inputs, outputs, a `matrix` and approvals, each start a `Run` |
 | `Schedule` | makes a `Job` on a cron (`zone`, `concurrency`, `keep`), or a workflow's `Run`; `job: {every: true}` runs it once on every matching node |
-| `Route` | sends a host name (and path) to a service through every agent's ingress |
+| `Route` | sends a host name and path to a Service through every agent's ingress, optionally splitting traffic with a canary |
 | `Secret` | values sealed in Raft, for `${secret.NAME.KEY}` |
 | `Config` | plain values, for `${config.NAME.KEY}` |
 | `Pool` | an AWS Auto Scaling group or GCP managed instance group, grown for work that fits nowhere and shrunk when idle |
@@ -48,8 +48,9 @@ sh install.sh   # NOTHING_VERSION=v0.1.0 for another, NOTHING_INSTALL_DIR=... el
 
 Where there's no binary it builds the same tag with Go. The checksums
 come from the same release, so they catch a bad download, not a
-tampered release. The agent runs on Linux; on macOS the binary is the
-CLI.
+tampered release. For signed build attestations see [release
+provenance](docs/development.md#release-provenance). The agent runs on
+Linux; on macOS the binary is the CLI.
 
 ## Start a cluster
 
@@ -87,7 +88,7 @@ other way.
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | jobs that need each other, inputs and outputs, a matrix, approvals, run tokens |
 | [docs/web.md](docs/web.md) | Private operator UI, health graphs, logs and changes |
-| [docs/cli.md](docs/cli.md) | the commands, rollout guards, node loss simulation and offline snapshots |
+| [docs/cli.md](docs/cli.md) | the commands, Git drift, autoscaling, rollout guards, node loss simulation and online and offline snapshots |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups that grow and shrink |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |

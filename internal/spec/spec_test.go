@@ -138,6 +138,8 @@ func TestParseErrors(t *testing.T) {
 		"kind: Service\nname: web\nspec: {run: {image: x, runtime: exec}}":                          "container runtime",
 		"kind: Service\nname: web\nspec: {run: {exec: x}, stable: true, rollout: {surge: 1}}":       "in place",
 		"kind: Service\nname: web\nspec: {run: {exec: x, fetch: [{url: 'https://a/b', as: ../x}]}}": "plain file name",
+
+		"kind: Service\nname: db\nspec: {run: {exec: db}, stable: true, placement: {failureDomain: rack}}": "placement.failureDomain conflicts with stable",
 	}
 	for doc, want := range cases {
 		_, err := ParseYAML([]byte(doc))

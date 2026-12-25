@@ -25,6 +25,7 @@ jobs:
       # gofmt, no cgo, vet, tests with -race, cross builds, the examples
       - run: make check
       - run: sh -n install.sh
+      - run: sh install_test.sh
       - if: github.event_name == 'schedule'
         timeout-minutes: 20
         run: go test -race -shuffle=on -count=5 -timeout=15m ./internal/raft ./internal/node ./internal/agent ./internal/e2e ./internal/ctrl

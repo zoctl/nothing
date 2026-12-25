@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -48,6 +49,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
+  nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m] [--apply] SERVICE
+                                         preview one CPU-based replica step, or apply it
   nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
                                          one instance's log, or every live instance's
                                          whose name matches (all with none), each line
@@ -57,6 +60,10 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL]  private browser UI
+  ` + hookUsage + `
+                                         signed GitHub pushes; needs NOTHING_ADDR,
+                                         NOTHING_HOOK_SECRET and NOTHING_RUN_TOKEN
+                                         instead of agent config or NOTHING_TOKEN
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys
@@ -78,10 +85,16 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          the node's gc now: images it pulled that no
                                          run used lately, finished instances' files
                                          but their logs; -older for another age
-  nothing resilience [--lose NODE,...] [--fail]  test node losses without changing the cluster
+  nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
+  nothing observer mint [-ttl 15m] NAME  issue a read-only monitoring token
+  nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
+  nothing doctor [-o json]               check cluster health, exit 1 on findings or read failure
+  nothing dns-check [-authority IP:PORT] -resolver IP:PORT NAME  compare DNS answers
+  nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE]
+                     [--fail] [--require-quorum]  simulate node losses
   nothing raft                           Raft status of the server answering
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
-  nothing snapshot save|verify|restore   encrypt or check an offline checkpoint, or
+  nothing snapshot save|verify|restore   save online or offline, verify, or
                                          export its store to a new isolated directory
   nothing token                          print a new random cluster token
   nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets
@@ -183,6 +196,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return edit(ctx, out, cli(), parse(fs, args), *dry)
 	case "get":
 		return get(ctx, out, cli(), args)
+	case "hook":
+		return hookCmd(ctx, out, args)
 	case "web":
 		fs := flag.NewFlagSet("web", flag.ExitOnError)
 		socket := fs.String("socket", "", "Unix socket in a private directory")
@@ -202,6 +217,10 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return deleteCmd(ctx, out, cli(), args)
 	case "guard":
 		return guardRollout(ctx, out, cli(), args)
+	case "autoscale":
+		c := cli()
+		c.HTTP.Timeout = 10 * time.Second
+		return autoscale(ctx, out, c, args)
 	case "rollback":
 		fs := flag.NewFlagSet("rollback", flag.ExitOnError)
 		to := fs.Uint64("to", 0, "generation (the one before when 0)")
@@ -262,10 +281,22 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
 		return nil
+	case "events":
+		return events(ctx, out, cli(), args)
+	case "observer":
+		return observer(ctx, out, cli(), args)
+	case "drift":
+		return drift(ctx, out, cli(), args)
+	case "dns-check":
+		return dnsCheck(ctx, out, args)
+	case "doctor":
+		c := cli()
+		c.HTTP.Timeout = 10 * time.Second
+		return doctor(ctx, out, c, args)
 	case "resilience":
 		return resilience(ctx, out, cli(), args)
 	case "snapshot":
-		return snapshotCmd(out, args)
+		return snapshotCmd(ctx, out, args)
 	case "raft":
 		var st any
 		switch {
@@ -329,25 +360,18 @@ func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dr
 	if len(objs) == 0 {
 		return errors.New("no objects in those files")
 	}
-	return submit(ctx, out, c, objs, dry, 0)
-}
-
-func submit(ctx context.Context, out io.Writer, c *api.Client, objs []*spec.Object, dry bool, generation uint64) error {
-	q := url.Values{}
-	if generation != 0 {
-		q.Set("generation", strconv.FormatUint(generation, 10))
-	}
-	if dry {
-		q.Set("dry", "1")
-	}
 	path := "/v1/apply"
-	if len(q) > 0 {
-		path += "?" + q.Encode()
+	if dry {
+		path += "?dry=1"
 	}
 	var rs []server.ApplyResult
 	if err := c.Do(ctx, http.MethodPost, path, objs, &rs); err != nil {
 		return err
 	}
+	return printApply(out, rs, dry)
+}
+
+func printApply(out io.Writer, rs []server.ApplyResult, dry bool) error {
 	for _, r := range rs {
 		suffix := ""
 		if dry && r.Action != "unchanged" {
@@ -525,12 +549,17 @@ func getAll(ctx context.Context, out io.Writer, c *api.Client, sel, format strin
 	if format != "" && format != "yaml" && format != "json" {
 		return fmt.Errorf("-o %s: yaml or json", format)
 	}
+	var services map[string]bool
 	var all []*spec.Object
 	first := true
 	for _, kind := range spec.Kinds {
 		var objs []*spec.Object
 		if _, err := c.Get(ctx, fmt.Sprintf("/v1/objects/%s?selector=%s", kind, url.QueryEscape(sel)), &objs); err != nil {
 			return err
+		}
+		// A selector can hide a Route's canary even when it exists.
+		if kind == spec.KindService && sel == "" && format == "" {
+			services = serviceNames(objs)
 		}
 		if len(objs) == 0 {
 			continue
@@ -543,7 +572,11 @@ func getAll(ctx context.Context, out io.Writer, c *api.Client, sel, format strin
 			fmt.Fprintln(out)
 		}
 		first = false
-		if err := table(out, kind, strings.ToUpper(kind), objs); err != nil {
+		rows, err := rowsWithServices(kind, strings.ToUpper(kind), objs, services)
+		if err != nil {
+			return err
+		}
+		if err := writeRows(out, rows); err != nil {
 			return err
 		}
 	}
@@ -635,11 +668,29 @@ func writeRows(out io.Writer, rows [][]string) error {
 // tableRows is table's cells: the heading, then a row for each of objs
 // in turn.
 func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
+	return rowsWithServices(kind, title, objs, nil)
+}
+
+func serviceNames(objs []*spec.Object) map[string]bool {
+	names := make(map[string]bool, len(objs))
+	for _, o := range objs {
+		names[o.Name] = true
+	}
+	return names
+}
+
+// A nil services map means we don't have a complete Service list.
+func rowsWithServices(kind, title string, objs []*spec.Object, services map[string]bool) ([][]string, error) {
 	var rows [][]string
 	row := func(cols ...any) {
 		r := make([]string, len(cols))
 		for i, c := range cols {
-			r[i] = fmt.Sprint(c)
+			r[i] = strings.Map(func(ch rune) rune {
+				if !unicode.IsPrint(ch) {
+					return '?'
+				}
+				return ch
+			}, fmt.Sprint(c))
 		}
 		rows = append(rows, r)
 	}
@@ -729,7 +780,14 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			row(r.Name, r.Spec.Host, r.Spec.Path, r.Spec.Service, dash(r.Spec.Port))
+			target := r.Spec.Service
+			if canary := r.Spec.CanaryService; canary != "" {
+				target += fmt.Sprintf(" + %d%% %s", r.Spec.CanaryPercent, canary)
+				if services != nil && !services[canary] {
+					target += " (missing)"
+				}
+			}
+			row(r.Name, r.Spec.Host, r.Spec.Path, target, dash(r.Spec.Port))
 		}
 	case spec.KindPool:
 		row(title, "CLOUD", "NODES", "DESIRED", "MIN", "MAX", "CHANGED", "MESSAGE")
@@ -759,7 +817,7 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 			row(o.Name, dash(strings.Join(keys, ",")), age(o.Updated))
 		}
 	case spec.KindNode:
-		row(title, "READY", "IP", "RUNTIMES", "LIMITS", "OS", "VERSION", "LABELS", "MESSAGE")
+		row(title, "READY", "IP", "RUNTIMES", "LIMITS", "OS", "VERSION", "SUPERVISOR", "INSTALLED", "LABELS", "MESSAGE")
 		for _, o := range objs {
 			n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
 			if err != nil {
@@ -775,7 +833,8 @@ func tableRows(kind, title string, objs []*spec.Object) ([][]string, error) {
 				ready += ",cordoned"
 			}
 			row(n.Name, ready, n.Status.IP, strings.Join(n.Status.Runtimes, ","), dash(strings.Join(n.Status.Limits, ",")), n.Status.OS+"/"+n.Status.Arch,
-				dash(n.Status.Version), dash(spec.Selector(n.Labels).String()), dash(n.Status.Message))
+				dash(n.Status.Version), dash(n.Status.SupervisorVersion), dash(n.Status.InstalledVersion),
+				dash(spec.Selector(n.Labels).String()), dash(n.Status.Message))
 		}
 	case spec.KindInstance:
 		row(title, "OWNER", "NODE", "PHASE", "READY", "RESTARTS", "AGE", "MESSAGE")

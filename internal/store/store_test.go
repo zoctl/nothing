@@ -129,6 +129,34 @@ func TestConditionalAndAtomic(t *testing.T) {
 	}
 }
 
+func TestRolloutRead(t *testing.T) {
+	s := New()
+	svc := obj(spec.KindService, "web", `{}`)
+	other := obj(spec.KindInstance, "other", `{}`)
+	other.Owner = "Service/other"
+	apply(t, s, 1, &Batch{Ops: []Op{Put(svc), Put(other)}})
+	guard := Status(svc.Kind, svc.Name, json.RawMessage(`{"ready":0}`)).IfVersion(1)
+	guard.IfRollout = &RolloutRead{}
+	// An unrelated report doesn't change the observed set. A placement
+	// in the same batch isn't part of the observation either.
+	apply(t, s, 2, &Batch{Ops: []Op{Status(other.Kind, other.Name, json.RawMessage(`{"ready":true}`))}})
+	in := obj(spec.KindInstance, "web-a", `{}`)
+	in.Owner = svc.Ref()
+	if err := apply(t, s, 3, &Batch{Ops: []Op{Put(in), guard}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	// Now that the placement has committed, the same empty read set is
+	// stale even with an up-to-date Service version.
+	if err := s.CheckRollouts([]Op{guard}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("missing pre-append conflict: %v", err)
+	}
+	with := Encode(&Batch{Ops: []Op{guard}})
+	guard.IfRollout = nil
+	if string(with) != string(Encode(&Batch{Ops: []Op{guard}})) {
+		t.Fatal("leader check leaked into log")
+	}
+}
+
 func TestWaitKinds(t *testing.T) {
 	s := New()
 	apply(t, s, 1, &Batch{Ops: []Op{Put(obj(spec.KindConfig, "a", `{}`))}})

@@ -143,11 +143,14 @@ type Probe struct {
 }
 
 // Placement picks nodes: Nodes must match, Prefer counts in favour,
-// Spread "node" puts no two instances on one node.
+// Spread "node" puts no two instances on one node. FailureDomain names
+// a node label whose nonempty value must be distinct for each replica.
 type Placement struct {
-	Nodes  Selector `json:"nodes,omitempty"`
-	Prefer Selector `json:"prefer,omitempty"`
-	Spread string   `json:"spread,omitempty"`
+	Nodes         Selector `json:"nodes,omitempty"`
+	Prefer        Selector `json:"prefer,omitempty"`
+	Spread        string   `json:"spread,omitempty"`
+	FailureDomain string   `json:"failureDomain,omitempty"`
+	Strategy      string   `json:"strategy,omitempty"` // balanced or binpack by projected reservations
 }
 
 // Resources are what an instance reserves on its node. Nodes advertise
@@ -212,9 +215,17 @@ type ServiceSpec struct {
 // instances at once and at most Unavailable fewer ready than Replicas.
 // A new instance counts once it has been ready for MinReady.
 type Rollout struct {
-	Surge       *int     `json:"surge,omitempty"`
-	Unavailable int      `json:"unavailable,omitempty"`
-	MinReady    Duration `json:"minReady,omitempty"`
+	Surge       *int          `json:"surge,omitempty"`
+	Unavailable int           `json:"unavailable,omitempty"`
+	MinReady    Duration      `json:"minReady,omitempty"`
+	Guard       *RolloutGuard `json:"guard,omitempty"`
+}
+
+// RolloutGuard asks the leader to watch a new generation, not to repair
+// later outages of a generation that finished rolling out.
+type RolloutGuard struct {
+	Timeout Duration `json:"timeout"`
+	Observe Duration `json:"observe,omitempty"`
 }
 
 func (s *ServiceSpec) ReplicaCount() int {
@@ -243,7 +254,20 @@ func RolloutReady(s *Service) bool {
 	return !s.Spec.Every && n > 0 && s.Status.Generation == s.Generation && s.Status.Replicas == n && s.Status.Updated == n && s.Status.Ready == n
 }
 
+// GuardStatus belongs to the watched generation, including after a
+// rollback. The result and the restored spec land in the same Raft write.
+type GuardStatus struct {
+	UID          uint64    `json:"uid"`
+	Generation   uint64    `json:"generation"`
+	Deadline     time.Time `json:"deadline"`
+	ReadySince   time.Time `json:"readySince,omitzero"`
+	FailingSince time.Time `json:"failingSince,omitzero"`
+	Result       string    `json:"result,omitempty"`
+}
+
 type ServiceStatus struct {
+	Guard GuardStatus `json:"guard,omitzero"`
+
 	Generation uint64 `json:"generation,omitempty"` // the spec the instances are moving to
 	Replicas   int    `json:"replicas"`             // running
 	Ready      int    `json:"ready"`
@@ -338,12 +362,14 @@ type ScheduleStatus struct {
 // cert and key: the ingress then dials the service in TLS, checking its
 // certificate for ServerName (the service's DNS name when empty).
 type RouteSpec struct {
-	Host       string `json:"host"`
-	Path       string `json:"path,omitempty"`
-	Service    string `json:"service"`
-	Port       string `json:"port,omitempty"`
-	BackendTLS string `json:"backendTLS,omitempty"`
-	ServerName string `json:"serverName,omitempty"`
+	Host          string `json:"host"`
+	Path          string `json:"path,omitempty"`
+	Service       string `json:"service"`
+	CanaryService string `json:"canaryService,omitempty"`
+	CanaryPercent int    `json:"canaryPercent,omitempty"`
+	Port          string `json:"port,omitempty"`
+	BackendTLS    string `json:"backendTLS,omitempty"`
+	ServerName    string `json:"serverName,omitempty"`
 }
 
 // Secret values are sealed in the store and shown only to readers that
@@ -374,11 +400,13 @@ type NodeStatus struct {
 	Memory   int               `json:"memory,omitempty"` // MiB
 	// Limits are what the node holds instances to with cgroups: cpu,
 	// memory, both or neither.
-	Limits  []string  `json:"limits,omitempty"`
-	Version string    `json:"version,omitempty"`
-	Ready   bool      `json:"ready"`
-	Since   time.Time `json:"since,omitzero"` // when Ready last changed
-	Message string    `json:"message,omitempty"`
+	Limits            []string  `json:"limits,omitempty"`
+	Version           string    `json:"version,omitempty"` // control, or supervisor-only while control is down
+	SupervisorVersion string    `json:"supervisorVersion,omitempty"`
+	InstalledVersion  string    `json:"installedVersion,omitempty"`
+	Ready             bool      `json:"ready"`
+	Since             time.Time `json:"since,omitzero"` // when Ready last changed
+	Message           string    `json:"message,omitempty"`
 }
 
 func (s *NodeStatus) Has(runtime string) bool {

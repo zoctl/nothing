@@ -8,6 +8,8 @@ make package      # dist/nothing-<version>-linux-arm64.zgap (ARCH=amd64 for x86)
 make release      # what a release carries, in dist/
 ```
 
+The drift tests use Git 2.45 or newer (`--no-lazy-fetch`).
+
 Nightly CI repeats the Raft, supervisor, scheduler and end-to-end suites
 five times with `-race -shuffle=on`. Use the seed printed by `go test` in
 `-shuffle=SEED` to repeat a test order. No live cluster is involved.
@@ -22,9 +24,39 @@ go get toolchain@go1.27.6
 everything lock -upgrade
 ```
 
-Releases: `make check`, then push a `v*` tag. The release workflow runs
-the checks on Linux and macOS, `make release` with zgap, and publishes
-`dist/`.
+## Release provenance
+
+Run `make check` before pushing a new `v*` tag. The release workflow runs
+checks on Linux (including macOS cross builds and `sh install_test.sh`),
+then `make release` with zgap. Before publishing, it signs GitHub build
+attestations for the binaries, both zgap packages and `checksums.txt` in
+`dist/`. A local `make release` doesn't sign anything.
+
+By default `install.sh` checks the binary against the same release's
+`checksums.txt`. That catches a bad download, not someone replacing both
+files. To require independent evidence from GitHub Actions, review the
+installer and run it with a recent `gh` signed in to github.com:
+
+```sh
+NOTHING_VERIFY_ATTESTATION=1 sh install.sh
+```
+
+This also verifies SLSA build provenance for both downloads with
+`gh attestation verify`. The signer must be `zoctl/nothing`'s release
+workflow on a GitHub-hosted runner at the selected tag. Set `NOTHING_VERSION`
+to a known tag to avoid trusting which release is latest. Verification
+requires network access and fails before installation on any error,
+including older releases without attestations. It never falls back to a
+source build. Leave the option unset or set it to `0` for the default.
+
+To verify a downloaded package or other release asset directly, set `tag`
+and `file` to the expected release tag and local path:
+
+```sh
+gh attestation verify "$file" --hostname github.com --repo zoctl/nothing \
+  --cert-identity "https://github.com/zoctl/nothing/.github/workflows/release.yml@refs/tags/$tag" \
+  --source-ref "refs/tags/$tag" --deny-self-hosted-runners
+```
 
 ## Layout
 

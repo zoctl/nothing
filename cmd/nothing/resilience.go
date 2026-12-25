@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/ctrl"
@@ -19,6 +20,15 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	fs := flag.NewFlagSet("resilience", flag.ContinueOnError)
 	fail := fs.Bool("fail", false, "fail on lost quorum, unplaced replicas, no ready copy or lost service volumes")
 	quorum := fs.Bool("require-quorum", false, "fail if the remaining ready voters would not form a majority")
+	pairs := fs.Bool("all-pairs", false, "simulate each pair of nodes")
+	var domain string
+	fs.Func("lose-domain", "lose all nodes with LABEL=VALUE", func(value string) error {
+		if domain != "" || value == "" {
+			return errors.New("give --lose-domain once with LABEL=VALUE")
+		}
+		domain = value
+		return nil
+	})
 	var lost []string
 	fs.Func("lose", "comma-separated nodes to lose together (default: each in turn)", func(value string) error {
 		if lost != nil {
@@ -37,13 +47,26 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 {
-		return errors.New("usage: nothing resilience [--lose NODE,...] [--fail]")
+	selectors := 0
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "lose" || f.Name == "all-pairs" || f.Name == "lose-domain" {
+			selectors++
+		}
+	})
+	key, value, _ := strings.Cut(domain, "=")
+	if fs.NArg() != 0 || selectors > 1 || (selectors == 1 && !*pairs && lost == nil && (key == "" || value == "")) {
+		return errors.New("usage: nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE] [--fail] [--require-quorum]")
 	}
 
-	var status struct{ Peers []string }
+	var status struct {
+		Peers    []string
+		CaughtUp *bool `json:"caught_up"`
+	}
 	if _, err := c.Get(ctx, "/v1/status", &status); err != nil {
 		return err
+	}
+	if status.CaughtUp != nil && !*status.CaughtUp {
+		return errors.New("server has not caught up")
 	}
 	if len(status.Peers) == 0 {
 		return errors.New("no Raft voters in /v1/status")
@@ -57,9 +80,29 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	if len(v.Nodes) == 0 {
 		return errors.New("no nodes to simulate")
 	}
+	names := slices.Sorted(maps.Keys(v.Nodes))
+	if domain != "" {
+		for _, name := range names {
+			if ctrl.NodeLabels(v.Nodes[name])[key] == value {
+				lost = append(lost, name)
+			}
+		}
+		if len(lost) == 0 {
+			return errors.New("no nodes in that domain")
+		}
+	}
 	var scenarios [][]string
-	if len(lost) == 0 {
-		for _, name := range slices.Sorted(maps.Keys(v.Nodes)) {
+	if *pairs {
+		if len(names) < 2 || len(names) > 128 {
+			return errors.New("--all-pairs needs 2 to 128 nodes")
+		}
+		for i, a := range names {
+			for _, b := range names[i+1:] {
+				scenarios = append(scenarios, []string{a, b})
+			}
+		}
+	} else if len(lost) == 0 {
+		for _, name := range names {
 			scenarios = append(scenarios, []string{name})
 		}
 	} else {
@@ -84,7 +127,7 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	byAddress := make(map[string]string)
 	for name, n := range v.Nodes {
 		addr := n.Status.Address
-		if n.Status.Ready && addr != "" && slices.Contains(status.Peers, addr) {
+		if n.Status.Ready && n.Status.Version != "supervisor-only" && addr != "" && slices.Contains(status.Peers, addr) {
 			if byAddress[addr] != "" {
 				return fmt.Errorf("multiple ready nodes for voter %s", addr)
 			}
@@ -164,6 +207,7 @@ func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []
 			fmt.Fprintf(out, "  lost local volumes on %s: %s\n", name, strings.Join(slices.Sorted(maps.Keys(volumes)), ", "))
 		}
 	}
+	v.Now = time.Now()
 	for _, l := range ctrl.SimulateLoss(v, lost) {
 		fmt.Fprintf(out, "  Service/%s lost=%d ready=%d", l.Name, l.Lost, l.Ready)
 		if v.Services[l.Name].Spec.Every {

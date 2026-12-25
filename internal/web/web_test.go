@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -29,6 +30,55 @@ func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 	return w
 }
+
+func TestCanaryRoute(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	app, err := assets.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run the embedded views without a browser, polling or network access.
+	const setup = `"use strict";
+const document = {querySelector: () => ({}), addEventListener() {}}, window = {};
+const fetch = () => new Promise(() => {}), setInterval = () => {};
+`
+	const checks = `
+const assert = require("node:assert/strict");
+const primary = {kind: "Service", name: "web"};
+const canary = {kind: "Service", name: "web-next"};
+const split = {kind: "Route", name: "split", spec: {service: "web", canaryService: "web-next", canaryPercent: 10}};
+const plain = {kind: "Route", name: "plain", spec: {service: "web"}};
+state.Route = [split, plain];
+objects.set(ref(primary), primary);
+assert.equal(describe(plain)[0], "web");
+assert.equal(issue(plain), "");
+assert.doesNotMatch(detail(plain), /web-next/);
+assert.match(rows([split]), /web \+ 10% web-next/);
+assert.match(issue(split), /Canary Service not found: web-next/);
+objects.set(ref(canary), canary);
+assert.equal(issue(split), "");
+assert.match(detail(split), /href="#Service\/web"/);
+assert.match(detail(split), /href="#Service\/web-next">10% web-next/);
+assert.match(detail(primary), /href="#Route\/split"/);
+assert.match(detail(canary), /href="#Route\/split"/);
+assert.doesNotMatch(detail(canary), /href="#Route\/plain"/);
+objects.delete(ref(primary));
+assert.equal(issue(plain), "Service not found");
+objects.delete(ref(canary));
+assert.match(issue(split), /Service not found; Canary Service not found: web-next/);
+state.errors = {Service: "unavailable"};
+assert.doesNotMatch(issue(split), /Canary Service not found/);
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(setup + string(app) + checks)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
 func TestWebBoundary(t *testing.T) {
 	h := testHandler(func(r *http.Request) *http.Response {
 		t.Errorf("unexpected upstream %s", r.URL)

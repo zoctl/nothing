@@ -161,3 +161,51 @@ cluster token changes it.
 
 `nothing_workflow_last_success_timestamp_seconds{workflow}` is the metric
 to alert on; `docs/api.md` has the rest.
+
+## GitHub push hook
+
+`nothing hook` runs separately from the agent. It starts one Workflow on
+pushes to one branch. Declare `inputs: {ref: ""}` in the Workflow and
+check out `${inputs.ref}` from a fixed repository. This is the pushed
+commit, not the branch name. Protect the branch: anyone who can push to
+it can run that code with the job's privileges.
+
+```sh
+nothing hook -socket /run/hook/github.sock -state /var/lib/hook \
+  -repo org/project -branch main -workflow build
+```
+
+- Run as a dedicated user, with a trusted proxy group and umask 0077.
+  Create the socket directory (0750, proxy group) and a persistent state
+  directory (0700, one per hook) owned by that user. Use absolute paths.
+  The socket is 0660. The hook opens no TCP listener. With systemd, use
+  `RuntimeDirectory=hook` and `RuntimeDirectoryMode=0750` so a crash leaves
+  no stale socket on restart. Keep `-state` outside the runtime directory.
+- Set `NOTHING_ADDR` to one HTTPS server, e.g. `https://10.0.0.11:4650`,
+  and `NOTHING_CACERT` to the CA file if needed. On a trusted machine,
+  capture `nothing token -run build` directly into the service's secret
+  store as `NOTHING_RUN_TOKEN`. Use a separate random `NOTHING_HOOK_SECRET`
+  of at least 32 bytes. Keep both out of arguments and logs. Leave
+  `NOTHING_TOKEN` unset. The hook never reads the agent config.
+- Forward only `POST /github` from an external HTTPS proxy. Rate limit
+  there, cap the body at 1 MiB and preserve the exact bytes, content type,
+  `X-GitHub-Event` and `X-Hub-Signature-256`. Don't log bodies or signatures.
+  In GitHub configure a repository webhook for push events only, with
+  `application/json`, the same webhook secret and TLS verification on.
+  The setup `ping` is not a push and gets 400.
+
+The hook checks HMAC-SHA256 over the raw body, `repository.full_name` and
+`refs/heads/BRANCH` (both exact, case sensitive). It rejects deletions,
+tags and any `after` other than a nonzero 40-digit lowercase hex SHA.
+Only that SHA goes to the cluster as `ref`. Keep clocks in sync: the signed
+`repository.pushed_at` (Unix seconds) must be no more than five minutes
+old or one minute ahead. The request has four seconds to arrive and the
+run API has four seconds to answer.
+
+A 202 means the cluster accepted the start. The hook claims each signed
+body once, even across restarts, with an empty file named by its SHA-256
+in `-state`. Changing the unsigned delivery ID can't bypass this check.
+Prune files older than a day. A duplicate gets 409. A 502 means the start
+failed or its outcome is unknown. The hook doesn't follow redirects, retry
+or remove the claim. Check `nothing get runs -l workflow=build` before
+starting a missed run by hand.

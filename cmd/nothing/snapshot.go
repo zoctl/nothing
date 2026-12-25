@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/raft"
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
@@ -19,16 +21,22 @@ import (
 
 const snapshotUsage = `usage:
   nothing snapshot save -key-file KEY -in PATH/raft/snapshot.json -out FILE
+  nothing snapshot save -online -key-file KEY -out FILE
   nothing snapshot verify -key-file KEY -in FILE
   nothing snapshot restore -key-file KEY -in FILE -isolated -dir NEW_DIR
 KEY is a private file of 32 random bytes, not the cluster token.
-Only the compacted checkpoint is saved. Restore exports plaintext store data, not a server.`
+Offline save reads only the compacted checkpoint. Online save needs HTTPS and the cluster token.
+Restore exports plaintext store data, not a server.`
 
 // v1: authenticated header, random nonce, encrypted Raft snapshot.json and tag.
 const snapshotHeader = "nothing snapshot v1\n"
-const maxCheckpoint = 128 << 20
+const maxCheckpoint = raft.MaxCheckpoint
 
-func snapshotCmd(out io.Writer, args []string) error {
+func snapshotCmd(ctx context.Context, out io.Writer, args []string) error {
+	return snapshotWithClient(ctx, out, args, snapshotClient)
+}
+
+func snapshotWithClient(ctx context.Context, out io.Writer, args []string, client func() (*api.Client, error)) error {
 	if len(args) == 0 {
 		return errors.New(snapshotUsage)
 	}
@@ -38,10 +46,11 @@ func snapshotCmd(out io.Writer, args []string) error {
 	key := fs.String("key-file", "", "")
 	in := fs.String("in", "", "")
 	var dest string
-	var isolated bool
+	var isolated, online bool
 	switch op {
 	case "save":
 		fs.StringVar(&dest, "out", "", "")
+		fs.BoolVar(&online, "online", false, "")
 	case "verify":
 	case "restore":
 		fs.StringVar(&dest, "dir", "", "")
@@ -49,7 +58,7 @@ func snapshotCmd(out io.Writer, args []string) error {
 	default:
 		return errors.New(snapshotUsage)
 	}
-	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *key == "" || *in == "" ||
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *key == "" || online == (*in != "") ||
 		(op != "verify" && dest == "") || (op == "restore" && !isolated) {
 		return errors.New(snapshotUsage)
 	}
@@ -62,7 +71,21 @@ func snapshotCmd(out io.Writer, args []string) error {
 	if op != "save" {
 		limit += len(snapshotHeader) + aead.Overhead()
 	}
-	raw, err := readSnapshotFile(*in, limit, false)
+	var raw []byte
+	if online {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c, clientErr := client()
+		if clientErr != nil {
+			return clientErr
+		}
+		raw, err = onlineSnapshot(ctx, c)
+	} else {
+		// Offline saves and restores still finish once started.
+		ctx = context.WithoutCancel(ctx)
+		raw, err = readSnapshotFile(*in, limit, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -88,11 +111,17 @@ func snapshotCmd(out io.Writer, args []string) error {
 	var result string
 	switch op {
 	case "save":
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		archive := aead.Seal([]byte(snapshotHeader), nil, raw, header)
-		if err := publishSnapshot(dest, archive); err != nil {
+		if err := publishSnapshot(ctx, dest, archive); err != nil {
 			return err
 		}
 		result = "saved compacted snapshot (log excluded)"
+		if online {
+			result = "saved online snapshot"
+		}
 	case "verify":
 		result = "verified snapshot"
 	case "restore":
@@ -101,7 +130,7 @@ func snapshotCmd(out io.Writer, args []string) error {
 		if err := os.Mkdir(dest, 0o700); err != nil {
 			return err
 		}
-		if err := publishSnapshot(dest+string(os.PathSeparator)+"store-export.json", data); err != nil {
+		if err := publishSnapshot(ctx, dest+string(os.PathSeparator)+"store-export.json", data); err != nil {
 			return err
 		}
 		result = "restored isolated plaintext store export (not bootable)"
@@ -204,7 +233,10 @@ func readSnapshotFile(path string, limit int, private bool) ([]byte, error) {
 }
 
 // Link, not rename: the destination must still be absent when we publish.
-func publishSnapshot(path string, data []byte) error {
+func publishSnapshot(ctx context.Context, path string, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Don't clean a path containing symlinks and .. after making the directory.
 	dir, _ := filepath.Split(path)
 	if dir == "" {
@@ -222,6 +254,9 @@ func publishSnapshot(path string, data []byte) error {
 		err = closeErr
 	}
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := os.Link(f.Name(), path); err != nil {

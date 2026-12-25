@@ -53,6 +53,27 @@ func TestRollbackGoesOneBack(t *testing.T) {
 	}
 }
 
+func TestRollbackDoesNotUndoConcurrentRollback(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	for _, secs := range []string{"61", "62"} {
+		results(t, call(t, s, "POST", "/v1/apply", tok, svcRun(secs)))
+	}
+	labels := "labels: {team: blue}\n" + svcRun("62")
+	rs := results(t, call(t, s, "POST", "/v1/apply", tok, labels))
+	if rs[0].Generation != 2 || rs[0].Action != "changed" {
+		t.Fatal(rs)
+	}
+	const path = "/v1/objects/Service/s/rollback"
+	s.beforeWrite = func() {
+		s.beforeWrite = nil
+		results(t, call(t, s, "POST", path, tok, nil))
+	}
+	if r := call(t, s, "POST", path, tok, nil); r.Code != http.StatusConflict || runOf(t, s) != "sleep 61" {
+		t.Fatalf("concurrent rollback: %d, %s", r.Code, runOf(t, s))
+	}
+}
+
 func TestGuardedRollback(t *testing.T) {
 	ss, _ := cluster(t, 1)
 	s, _ := leader(t, ss)
@@ -238,6 +259,33 @@ func TestApplyOnlyOverTheGenerationRead(t *testing.T) {
 	}
 	if rec := call(t, s, "POST", "/v1/apply?generation=x", tok, sec("a: '1'")); rec.Code != http.StatusBadRequest {
 		t.Fatalf("generation x: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestHeartbeatVersionsInNodeList(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	for _, want := range []map[string]any{
+		{"version": "v2", "supervisorVersion": "v1", "installedVersion": "v2"},
+		{"version": "v2", "supervisorVersion": "v2", "installedVersion": "v2"},
+		{"version": "v2"}, // an older agent must clear, not inherit, the other versions
+	} {
+		rec := call(t, s, "POST", "/v1/nodes/n1/heartbeat", tok, map[string]any{"status": want})
+		if rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		rec = call(t, s, "GET", "/v1/objects/Node", tok, nil)
+		var nodes []struct {
+			Status map[string]any `json:"status"`
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &nodes) != nil || len(nodes) != 1 {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		for _, key := range []string{"version", "supervisorVersion", "installedVersion"} {
+			if got := nodes[0].Status[key]; got != want[key] {
+				t.Fatalf("%s: got %v, want %v", key, got, want[key])
+			}
+		}
 	}
 }
 

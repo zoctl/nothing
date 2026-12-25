@@ -87,6 +87,21 @@ lose a,c: voters=1/3 quorum=2 lost (placements require quorum)
 	if err := run("--fail", "--lose=c,a"); err == nil || out.String() != combined {
 		t.Fatalf("combined loss: %v\n%s", err, out.String())
 	}
+	if err := run("--all-pairs"); err != nil || strings.Count(out.String(), "lose ") != 6 || !strings.Contains(out.String(), "lose a,c: voters=1/3") {
+		t.Fatalf("pairs: %v %s", err, out.String())
+	}
+	if err := run("--lose-domain=name=b", "--require-quorum"); err != nil || !strings.Contains(out.String(), "lose b: voters=2/3") {
+		t.Fatalf("domain: %v %s", err, out.String())
+	}
+	for _, args := range [][]string{{"--lose-domain=foo"}, {"--lose-domain=rack=unknown"}, {"--lose-domain=name=a", "--lose-domain=name=b"}, {"--all-pairs", "--lose=a"}} {
+		if run(args...) == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	responses["/v1/objects/Node"] = strings.Replace(responses["/v1/objects/Node"], `"address":"c:1"`, `"address":"c:1","version":"supervisor-only"`, 1)
+	if run("--lose=b", "--require-quorum") == nil || !strings.Contains(out.String(), "voters=1/3") {
+		t.Fatalf("counted supervisor-only voter: %s", out.String())
+	}
 	responses["/v1/status"] = `{"peers":["a:1","b:1","absent:1"]}`
 	if err := run("--fail", "--lose", "b"); err == nil || !strings.Contains(out.String(), "voters=1/3") {
 		t.Fatalf("unmapped voter counted as up: %v\n%s", err, out.String())
@@ -95,5 +110,9 @@ lose a,c: voters=1/3 quorum=2 lost (placements require quorum)
 		if err := run("--lose", names); err == nil || out.Len() != 0 {
 			t.Errorf("invalid loss %q: %v\n%s", names, err, out.String())
 		}
+	}
+	responses["/v1/status"] = `{"peers":["a:1"],"caught_up":false}`
+	if err := run(); err == nil || out.Len() != 0 {
+		t.Fatal("accepted stale voters")
 	}
 }

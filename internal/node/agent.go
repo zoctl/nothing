@@ -36,11 +36,15 @@ type Config struct {
 	Volumes        map[string]string // name: path on this node
 	CPU            int               // millicores to offer; 0 for no limit
 	Memory         int               // MiB to offer; 0 for no limit
-	Version        string
-	DataDir        string // instances live in <DataDir>/instances
-	ControlVersion string // live control process's version file in split mode
+	Version        string            // running supervisor (also control in standalone mode)
+	DataDir        string            // instances live in <DataDir>/instances
+	ControlVersion string            // live control process's version file in split mode
 	API            *api.Client
 	Token          string // what callers of this agent's API must send
+
+	// InstalledVersion checks the binary on disk at each heartbeat.
+	// Nil or an empty result means the installed version is unknown.
+	InstalledVersion func(control string) string
 
 	// Cgroup is where instances' cgroups go on Linux, like /nothing: a
 	// cgroup for the node in it, one for each instance in that. Empty
@@ -357,10 +361,15 @@ func (a *Agent) heartbeat() Heartbeat {
 			version = "supervisor-only"
 		}
 	}
+	var installed string
+	if a.cfg.InstalledVersion != nil {
+		installed = a.cfg.InstalledVersion(version)
+	}
 	return Heartbeat{Labels: a.cfg.Labels, Status: spec.NodeStatus{
 		Address: a.cfg.Address, IP: a.cfg.IP, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
-		Limits: a.cg.controllers(), Version: version, Ready: true,
+		Limits: a.cg.controllers(), Ready: true,
+		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
 	}}
 }
 

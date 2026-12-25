@@ -21,6 +21,23 @@ func (h hostTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Request: r}, nil
 }
 
+type redirectTransport struct{ calls int }
+
+func (tr *redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	tr.calls++
+	return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"/v1/apply-checked"}}, Body: http.NoBody, Request: r}, nil
+}
+func TestObserverTLSAndNoRedirect(t *testing.T) {
+	tr := &redirectTransport{}
+	c := &Client{Addrs: []string{"http://cluster"}, Token: "observer-v1.test", HTTP: &http.Client{Transport: tr}}
+	if _, err := c.Get(t.Context(), "/v1/status", nil); err == nil || tr.calls != 0 {
+		t.Fatal("sent plaintext credential")
+	}
+	c.Addrs[0] = "https://cluster"
+	if err := c.Do(t.Context(), "POST", "/v1/apply-checked?dry=1", struct{}{}, nil); err == nil || tr.calls != 1 {
+		t.Fatal("followed redirect")
+	}
+}
 func TestDoWithinSkipsHungServer(t *testing.T) {
 	c := &Client{Addrs: []string{"http://hung", "http://good"}, HTTP: &http.Client{Transport: hostTransport("good")}}
 	var out struct{ OK bool }

@@ -37,6 +37,10 @@ var Kinds = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow,
 // rest.
 var Applied = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool}
 
+// GitKinds is the inventory both drift and checked apply compare. Never
+// import credentials, start one-off jobs or provision machines from Git.
+var GitKinds = []string{KindService, KindConfig, KindRoute, KindSchedule, KindWorkflow}
+
 // KnownKind returns the canonical spelling of a kind, accepting any case
 // and plurals ("services", "svc" too).
 func KnownKind(s string) (string, bool) {

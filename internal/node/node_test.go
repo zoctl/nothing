@@ -24,6 +24,33 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestHeartbeatVersions(t *testing.T) {
+	a := &Agent{cfg: Config{Version: "v1"}}
+	check := func(control, installed string) {
+		t.Helper()
+		s := a.heartbeat().Status
+		if s.Version != control || s.SupervisorVersion != "v1" || s.InstalledVersion != installed {
+			t.Fatalf("versions = %q, %q, %q; want %q, v1, %q", s.Version, s.SupervisorVersion, s.InstalledVersion, control, installed)
+		}
+	}
+	check("v1", "")
+	a.cfg.ControlVersion = filepath.Join(t.TempDir(), "version")
+	a.cfg.InstalledVersion = func(control string) string {
+		if control == "v2" {
+			return "v2"
+		}
+		return ""
+	}
+	if err := os.WriteFile(a.cfg.ControlVersion, []byte("v2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("v2", "v2")
+	if err := os.Truncate(a.cfg.ControlVersion, 0); err != nil {
+		t.Fatal(err)
+	}
+	check("supervisor-only", "")
+}
+
 // fakeAPI is the servers as an agent sees them.
 type fakeAPI struct {
 	mu      sync.Mutex
