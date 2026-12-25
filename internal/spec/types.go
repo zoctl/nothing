@@ -246,11 +246,12 @@ type ServiceStatus struct {
 // each matching node.
 type JobSpec struct {
 	Template
-	Retries  *int     `json:"retries,omitempty"`
-	Backoff  Duration `json:"backoff,omitempty"`
-	Deadline Duration `json:"deadline,omitempty"`
-	Every    bool     `json:"every,omitempty"`
-	Parallel int      `json:"parallel,omitempty"`
+	Retries     *int         `json:"retries,omitempty"`
+	Backoff     Duration     `json:"backoff,omitempty"`
+	Deadline    Duration     `json:"deadline,omitempty"`
+	Every       bool         `json:"every,omitempty"`
+	Parallel    int          `json:"parallel,omitempty"`
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 	// Priority places the job before pending ones with less.
 	Priority int `json:"priority,omitempty"`
 	// Cancel stops the job's tries and starts no more; it ends
@@ -274,12 +275,13 @@ const (
 )
 
 type JobStatus struct {
-	Generation uint64    `json:"generation,omitempty"` // of the spec this status is about
-	Phase      string    `json:"phase,omitempty"`
-	Attempts   int       `json:"attempts,omitempty"`
-	Started    time.Time `json:"started,omitzero"`
-	Finished   time.Time `json:"finished,omitzero"`
-	Message    string    `json:"message,omitempty"`
+	Generation  uint64             `json:"generation,omitempty"` // of the spec this status is about
+	Phase       string             `json:"phase,omitempty"`
+	Attempts    int                `json:"attempts,omitempty"`
+	Started     time.Time          `json:"started,omitzero"`
+	Finished    time.Time          `json:"finished,omitzero"`
+	Message     string             `json:"message,omitempty"`
+	Maintenance *MaintenanceStatus `json:"maintenance,omitempty"`
 }
 
 func (s *JobStatus) Done() bool {

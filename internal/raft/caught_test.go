@@ -7,6 +7,22 @@ import (
 	"time"
 )
 
+func TestHealthyVoters(t *testing.T) {
+	n := &Node{role: Leader, caught: true, commit: 42, peers: []string{"a", "b", "c"}, match: map[string]uint64{"b": 42, "c": 41}, lastAck: map[string]time.Time{"b": time.Now(), "c": time.Now()}}
+	n.cfg.ID = "a"
+	if n.HealthyVoters(time.Minute) != 0 {
+		t.Fatal("lagging voter")
+	}
+	n.match["c"] = 42
+	if n.HealthyVoters(time.Minute) != 3 {
+		t.Fatal("ready")
+	}
+	n.lastAck["b"] = time.Now().Add(-time.Hour)
+	if n.HealthyVoters(time.Minute) != 0 {
+		t.Fatal("silent voter")
+	}
+}
+
 // caughtUp waits for id to say it has caught up and returns what its state
 // machine held when it did.
 func (c *cluster) caughtUp(id string) []string {

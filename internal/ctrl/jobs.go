@@ -17,10 +17,19 @@ func jobs(v *View) {
 	names := sorted(v.Jobs)
 	// The highest priority first, to take the room there is.
 	sort.SliceStable(names, func(a, b int) bool { return v.Jobs[names[a]].Spec.Priority > v.Jobs[names[b]].Spec.Priority })
+	// Place ordinary jobs first so the maintenance gate sees all their assignments.
+	sort.SliceStable(names, func(a, b int) bool {
+		return v.Jobs[names[a]].Spec.Maintenance == nil && v.Jobs[names[b]].Spec.Maintenance != nil
+	})
+	busy := maintenanceOwner(v, names)
 	for _, name := range names {
 		j := v.Jobs[name]
 		if j.Spec.Cancel {
 			v.cancelJob(j)
+			continue
+		}
+		if j.Spec.Maintenance != nil {
+			v.maintain(j, busy)
 			continue
 		}
 		st := j.Status
@@ -55,6 +64,13 @@ func jobs(v *View) {
 
 // cancelJob stops j's tries; it ends cancelled unless it had ended.
 func (v *View) cancelJob(j *spec.Job) {
+	if p := j.Status.Maintenance; p != nil && !j.Status.Done() {
+		// Don't interrupt a package transaction. Cancellation prevents the next step.
+		if in := v.Instances[p.Instance]; p.Stage == "update" && in != nil && in.Owner == j.Ref() && running(in) && v.Now.Sub(in.Created) < in.Spec.Deadline.D()+v.TTL {
+			return
+		}
+		v.Atomic = true
+	}
 	for _, in := range v.owned(j.Ref()) {
 		if live(in) {
 			v.stop(in, "job cancelled")
@@ -328,6 +344,11 @@ func (v *View) fire(s *spec.Schedule, made []*spec.Job) string {
 		return ""
 	}
 	j.Status = spec.JobStatus{Phase: spec.JobPending}
+	if m := j.Spec.Maintenance; m != nil && !s.Status.Next.IsZero() {
+		v.Atomic = true
+		// A late tick must not move maintenance into business hours.
+		j.Status.Maintenance = &spec.MaintenanceStatus{Until: s.Status.Next.Add(m.Window.D())}
+	}
 	v.Jobs[j.Name] = j
 	save(v, j)
 	return ""

@@ -429,6 +429,24 @@ func (n *Node) Silent() map[string]time.Duration {
 	return out
 }
 
+// HealthyVoters returns zero unless every voter has copied the committed log
+// and answered recently. Election grace isn't evidence of a live peer: a
+// new leader seeds lastAck before hearing from anyone.
+func (n *Node) HealthyVoters(maxSilence time.Duration) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.role != Leader || !n.caught || n.commit == 0 || len(n.learners) != 0 {
+		return 0
+	}
+	now := time.Now()
+	for _, p := range n.peers {
+		if p != n.cfg.ID && (n.match[p] < n.commit || now.Sub(n.lastAck[p]) >= maxSilence) {
+			return 0
+		}
+	}
+	return len(n.peers)
+}
+
 // Peers is the current configuration: every voting member.
 func (n *Node) Peers() []string {
 	n.mu.Lock()

@@ -107,6 +107,64 @@ can't run an extra one, never move this way. Like placement, it counts
 instances, not cpu or memory, and it leaves `every` and `stable`
 services alone.
 
+## Rolling maintenance
+
+For a command that can reboot its host, use a standalone Job or a
+Schedule's `job` with `concurrency: forbid`. Upgrade all servers before
+applying one. A plain `every` Job can't distinguish a lost process from a
+successful reboot.
+
+```yaml
+kind: Job
+name: patch-preview
+spec:
+  every: true
+  parallel: 1
+  retries: 0
+  deadline: 20m
+  maintenance:
+    nodes: [node2, node1, node3]
+    voters: 3
+    primaryService: database
+    window: 2h
+    recovery: 10m
+    dryRun: true
+  run: {exec: /usr/local/libexec/patch-host}
+```
+
+Provide the exec on every listed node. The first is the canary. Then
+nothing prefers non-primaries and, within each group, Raft followers.
+`primaryService` is optional. When set, exactly one instance must have the
+`primary` role and be in the inventory. Before each step all listed nodes
+must fit, all Services must be settled, all `voters` must have answered
+recently and copied the committed log, and no other Job may be running
+on those nodes. This doesn't block unrelated Jobs from starting later.
+
+The command gets `NOTHING_TARGET`, `NOTHING_MAINTENANCE` (the step),
+`NOTHING_BOOT_ID` (from update), `NOTHING_DRY_RUN` (`true` or `false`)
+and `NOTHING_START_BY` (UTC RFC3339). Fail closed on missing or expired
+instructions. In order:
+
+1. `preflight` checks dependencies on the primary, or target if none configured.
+2. `update` on the target writes `bootID=<lowercase UUID>` and
+   `reboot=true` or `reboot=false`, one per line, to `NOTHING_OUTPUT`.
+3. If requested, `pre-reboot` repeats preflight and `reboot` on the target
+   checks the boot ID before requesting a restart. `dryRun` skips these
+   two steps. The command itself must simulate updates in dry runs.
+4. `verify` on the target writes `bootID` again. It must change if and
+   only if a reboot was requested and not simulated. Even a lost reboot
+   report needs this proof. `postflight` repeats the dependency checks
+   before the controller records the target as complete.
+
+The cursor and assignment commit together in Raft. `status.maintenance`
+shows progress. A concurrent maintenance run fails. `window` starts at
+scheduled time or manual creation, not when a late leader gets to it.
+Allow room for `deadline` per update and `recovery` for health gates
+(longer than a heartbeat TTL). A failed step stops the run. Cancel to
+stop after an in-flight update, not to retract a reboot already issued.
+Inspect the host before starting a fresh Job. Don't edit or delete active
+runs or their Schedule. This isn't fencing: guard destructive steps against
+replay locally, even with retries off.
 ## Offline services
 
 `offline: true` opts a host-local Service into startup without a server.

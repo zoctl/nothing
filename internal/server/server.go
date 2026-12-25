@@ -68,12 +68,13 @@ type Server struct {
 	store *store.Store
 	seal  *sealer
 
-	mu      sync.Mutex
-	beats   map[string]time.Time
-	leases  map[int64]time.Time  // KV leases' last keepalive, on the leader
-	gone    map[string]time.Time // nodes whose machines a pool ended, on the leader
-	leading bool
-	watched map[string]*watched // each kind's objects as the agents' watch sends them
+	mu          sync.Mutex
+	beats       map[string]time.Time
+	leases      map[int64]time.Time  // KV leases' last keepalive, on the leader
+	gone        map[string]time.Time // nodes whose machines a pool ended, on the leader
+	leading     bool
+	leaderSince time.Time
+	watched     map[string]*watched // each kind's objects as the agents' watch sends them
 
 	views ctrl.Cache // the controllers' decoded objects; loop's alone
 
@@ -337,6 +338,7 @@ func (s *Server) loop() {
 			for _, o := range objs {
 				s.beats[o.Name] = now
 			}
+			s.leaderSince = now
 			s.leading = true
 		}
 		s.mu.Unlock()
@@ -355,14 +357,23 @@ func (s *Server) tick(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	v.Seen = maps.Clone(s.beats)
+	v.LeaderSince = s.leaderSince
 	s.mu.Unlock()
 	v.Now, v.NewID, v.Leader = time.Now().UTC(), newID, s.cfg.ID
 	v.TTL, v.GCAge, v.NodeGC = s.cfg.HeartbeatTTL, s.cfg.GCAge, s.cfg.NodeGC
+	for _, j := range v.Jobs {
+		if j.Spec.Maintenance != nil && !j.Status.Done() {
+			if len(errs) == 0 {
+				v.HealthyVoters = s.raft.HealthyVoters(min(v.TTL, 5*time.Second))
+			}
+			break
+		}
+	}
 	ops := ctrl.Run(v)
 	if len(ops) == 0 {
 		return nil
 	}
-	r, err := s.apply(ctx, &store.Batch{Ops: ops})
+	r, err := s.apply(ctx, &store.Batch{Ops: ops, Atomic: v.Atomic})
 	if err != nil {
 		return err
 	}

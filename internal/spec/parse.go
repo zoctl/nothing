@@ -485,6 +485,9 @@ func (j *JobSpec) validate() error {
 	if j.Backoff == 0 {
 		j.Backoff = Duration(10 * time.Second)
 	}
+	if j.Maintenance != nil {
+		return j.validateMaintenance()
+	}
 	return nil
 }
 
@@ -521,6 +524,9 @@ func (s *ScheduleSpec) validate() error {
 	}
 	if s.KeepCount() < 0 {
 		return errors.New("keep can't be negative")
+	}
+	if s.Job.Maintenance != nil && s.Concurrency != "forbid" {
+		return errors.New("maintenance requires concurrency forbid")
 	}
 	return s.Job.validate()
 }

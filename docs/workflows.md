@@ -35,8 +35,8 @@ spec:
       run: {exec: ./tell}
 ```
 
-A job is a Job's spec (`run`, `retries`, `backoff`, `deadline`,
-`placement`, `files`, `volumes`, ...) plus:
+A job is a Job's spec (except `maintenance`, which runs outside workflows)
+with `run`, `retries`, `backoff`, `deadline`, `placement`, `files`, `volumes`, ... plus:
 
 | Field | |
 | --- | --- |

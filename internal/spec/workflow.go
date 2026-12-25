@@ -330,6 +330,9 @@ func (j *WorkflowJob) validate(all map[string]WorkflowJob) error {
 	if j.Cancel {
 		return errors.New("cancel: set on a Job, not in a workflow")
 	}
+	if j.Maintenance != nil {
+		return errors.New("maintenance requires a standalone Job or Schedule")
+	}
 	if err := j.JobSpec.validate(); err != nil {
 		return err
 	}

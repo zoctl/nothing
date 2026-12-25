@@ -28,7 +28,12 @@ type View struct {
 	NewID  func() string
 	// Leader is the leading server's address: a pool never picks its node to
 	// remove.
-	Leader string
+	Leader      string
+	LeaderSince time.Time // heartbeats seeded at election don't prove liveness
+	// The leader supplies a recent response from every voter before maintenance.
+	HealthyVoters int
+	// Atomic couples maintenance assignments to the job cursor that issued them.
+	Atomic bool
 
 	Services  map[string]*spec.Service
 	Jobs      map[string]*spec.Job
@@ -196,6 +201,7 @@ func hex5(n int) string {
 // conditional on the version it was read at.
 func Run(v *View) []store.Op {
 	v.defaults()
+	v.Atomic = false
 	v.w = writer{at: map[string]int{}}
 	v.byOwner, v.wrote, v.bal = nil, 0, nil
 	if !v.namesHold() {
