@@ -31,11 +31,12 @@ import (
 )
 
 type Config struct {
-	ID      string   // this server's advertised host:port; its Raft ID
-	Peers   []string // every server's host:port, this one included
-	Dir     string   // Raft's directory
-	Token   string   // cluster token; also keys the secrets
-	Workers Workers  // static enrollments, identical on every server
+	ID                string   // this server's advertised host:port; its Raft ID
+	Peers             []string // every server's host:port, this one included
+	Dir               string   // Raft's directory
+	Token             string   // cluster token; also keys the secrets
+	Workers           Workers  // static enrollments, identical on every server
+	BackupTokenSHA256 string   // optional, only for TLS checkpoint export
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
 	// Scheme is http or https.
@@ -88,6 +89,9 @@ type Server struct {
 }
 
 func New(cfg Config) (*Server, error) {
+	if err := ValidateBackup(cfg.Token, cfg.BackupTokenSHA256, cfg.Scheme == "https"); err != nil {
+		return nil, err
+	}
 	if len(cfg.Workers) > 0 {
 		if cfg.Scheme != "https" || cfg.Token == "" || IsWorkerToken(cfg.Token) {
 			return nil, errors.New("static workers need HTTPS and a cluster token")
@@ -232,13 +236,13 @@ func ScrapeToken(token string) string {
 
 // Auth accepts the cluster token, a scrape token for metrics and targets,
 // a workflow's run token to start its runs, or a named observer for three
-// TLS reads. WithWorkers handles worker credentials before this wrapper.
+// TLS reads. WithWorkers and WithBackup handle their own credentials first.
 func Auth(token string, h http.Handler) http.Handler {
 	want := []byte("Bearer " + token)
 	scrape := []byte("Bearer " + ScrapeToken(token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
-		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) {
+		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) {
 			writeErr(w, http.StatusUnauthorized, errors.New("invalid credentials"))
 			return
 		}

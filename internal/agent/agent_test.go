@@ -68,6 +68,23 @@ labels: {zone: a}
 	}
 }
 
+func TestBackupConfig(t *testing.T) {
+	base := "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\n"
+	digest := "backupTokenSHA256: " + strings.Repeat("ab", 32) + "\n"
+	tls := "tls: {ca: ca, cert: cert, key: key}\n"
+	for _, bad := range []string{
+		base + digest + tls,
+		base + digest + "server: true",
+		base + digest + "server: true\ntls: {ca: ca, cert: cert, key: key, plain: true}",
+		base + tls + "server: true\nbackupTokenSHA256: invalid",
+		base + "tokenFile: " + write(t, "backup", "backup-v1."+strings.Repeat("ab", 32)),
+	} {
+		if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "backup") {
+			t.Fatal("unsafe configuration not rejected by backup validation")
+		}
+	}
+}
+
 // The config zgap deploys must load once its vars are filled.
 func TestDeployConfig(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/agent.yaml")
@@ -77,19 +94,20 @@ func TestDeployConfig(t *testing.T) {
 	tok := write(t, "token", "x")
 	// zgap.yaml's defaults, then an SSD and exec only.
 	for i, etcd := range []string{"null", `{"users":"etcd-users"}`} {
-		data, runtimes, tls := "/var/lib/nothing", "[]", "null"
+		data, runtimes, tls, backup := "/var/lib/nothing", "[]", "null", ""
 		if i == 1 {
+			backup = strings.Repeat("ab", 32)
 			data, runtimes = "/srv/ssd/nothing", `["exec"]`
 			tls = `{"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}`
 		}
-		r := strings.NewReplacer("${WORKERS_FILE}", "", "${NAME}", "node1", "${ADVERTISE}", "10.0.0.3:4650",
+		r := strings.NewReplacer("${BACKUP_TOKEN_SHA256}", backup, "${WORKERS_FILE}", "", "${NAME}", "node1", "${ADVERTISE}", "10.0.0.3:4650",
 			"${SERVERS}", `["10.0.0.3:4650"]`, "${SERVER}", "true", "${VOLUMES}", `{"data":"/srv"}`, "${INGRESS}", ":8080",
 			"${LABELS}", `{"zone":"a"}`, "${ETCD}", etcd, "${DATA_DIR}", data, "${RUNTIMES}", runtimes, "${TLS}", tls, "/etc/nothing/token", tok)
 		c, err := Load(write(t, "agent.yaml", r.Replace(string(b))))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !c.Server || c.Ingress == nil || c.Volumes["data"] != "/srv" || c.Labels["zone"] != "a" {
+		if !c.Server || c.BackupTokenSHA256 != backup || c.Ingress == nil || c.Volumes["data"] != "/srv" || c.Labels["zone"] != "a" {
 			t.Fatalf("%+v", c)
 		}
 		if c.DataDir != data || len(c.Runtimes) != i || i == 1 && c.Runtimes[0] != "exec" {

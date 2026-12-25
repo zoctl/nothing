@@ -21,7 +21,7 @@ const (
 
 // ObserverToken signs a short-lived credential locally with the cluster token.
 func ObserverToken(token, name string, ttl time.Duration) (string, error) {
-	if !observerKey(token) {
+	if !clusterKey(token) {
 		return "", errors.New("observer mint requires the cluster token")
 	}
 	if spec.ValidName(name, 63) != nil {
@@ -34,8 +34,8 @@ func ObserverToken(token, name string, ttl time.Duration) (string, error) {
 	return signObserver(token, name, now.Unix(), now.Add(ttl).Unix()), nil
 }
 
-func observerKey(token string) bool {
-	return token != "" && strings.TrimSpace(token) == token && !IsWorkerToken(token) &&
+func clusterKey(token string) bool {
+	return token != "" && strings.TrimSpace(token) == token && !IsWorkerToken(token) && !strings.HasPrefix(token, BackupPrefix) &&
 		!strings.HasPrefix(token, "callback-v1.") && !strings.HasPrefix(token, observerPrefix)
 }
 
@@ -55,7 +55,7 @@ func observerName(r *http.Request, token, credential string, now int64) string {
 	default:
 		return ""
 	}
-	if !observerKey(token) || len(credential) > 192 {
+	if !clusterKey(token) || len(credential) > 192 {
 		return ""
 	}
 	fields := strings.Split(credential, ".")

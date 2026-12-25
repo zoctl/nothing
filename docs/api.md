@@ -24,7 +24,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET /v1/status` | Raft |
 | `GET /v1/metrics` | Prometheus text: `nothing_raft_*` (leader, peers, failure tolerance on the leader), `nothing_node_ready`, `nothing_instances` by owner and phase, `nothing_instance_restarts` per instance, `nothing_service_replicas`, `nothing_unplaced`, `nothing_job_phase` and `nothing_job_finished_timestamp_seconds` (by `name`, `schedule` and `phase`, and `workflow` and `run` for a run's), `nothing_run_phase` and `nothing_run_duration_seconds` (by `workflow`, `run` and `phase`), `nothing_workflow_last_success_timestamp_seconds`, `nothing_schedule_last_run_timestamp_seconds`, `nothing_pool_machines`, and with `tls` `nothing_tls_certificate_not_after_seconds`; scrape with the scrape token (`nothing token -scrape`) as a bearer token |
 | `GET /v1/targets` | Prometheus HTTP service discovery: each server's `/v1/metrics` (job `nothing`, with `__scheme__` `https` when the cluster has `tls`, so the scraper needs the CA), and each ready instance of a service labelled `metrics: PORT` (plus `metricsPath: some/path` when it isn't `/metrics`), with `job` the service, `instance` the node and `role_ROLE` for its roles; `?nodes=PORT` adds every ready node as job `node` at `IP:PORT`, for node_exporter, with its labels as `label_KEY`, only those `nodeSelector=a=b,!c` matches when given |
-| `POST /v1/snapshot` | Leader only, over TLS with the full cluster bearer token. No request body. Returns a sensitive Raft checkpoint (see below). |
+| `POST /v1/snapshot` | Leader only, over TLS with the cluster or backup bearer token. No request body. Returns a sensitive Raft checkpoint (see below). |
 | `POST /v1/raft/join`, `/v1/raft/remove` | `{"id":"host:port"}`, on the leader |
 | `POST /v1/certificates` | `{"request":"PEM","days":N}`: a node's request signed by the CA in the Secret `cluster-ca` (`nothing cert issue`) |
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
@@ -116,10 +116,14 @@ labels, Secret values, outputs or status messages.
 
 ## Online snapshot
 
-`POST /v1/snapshot` requires a TLS cluster and a TLS connection. It rejects
-unauthenticated clusters, worker credentials, scrape tokens and run tokens.
-Followers return 503 rather than proxying or redirecting. Try another
-configured HTTPS server, never a redirect target.
+`POST /v1/snapshot` requires a TLS cluster, a TLS connection and one
+`Authorization: Bearer <token>` header. Use the cluster token or a
+[backup credential](cli.md#scheduled-backups). The latter works only on
+this literal path without a query, on a TLS-only server configured with
+its SHA-256 digest. The server hashes the whole token including its
+`backup-v1.` prefix, not the `Bearer ` or a trailing newline. It never
+forwards this credential. Followers return 503 rather than proxying or
+redirecting. Try another configured HTTPS server, never a redirect target.
 
 The leader commits a no-op to confirm quorum, then captures the applied
 index, its term, the voters at that index and the corresponding store.

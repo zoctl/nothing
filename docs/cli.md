@@ -275,8 +275,8 @@ the same version of `nothing` as the server. The reported Raft index is
 the recovery point. Both modes back up replicated state, not volumes,
 agent files or workload data on disk.
 
-- `-online` uses the CLI's normal server addresses, CA and full cluster
-  token. All addresses must be HTTPS and the list must include the leader.
+- `-online` uses the CLI's normal server addresses, CA and token (cluster
+  or [backup](#scheduled-backups)). Use HTTPS URLs including the leader.
   Followers don't forward this request and the CLI won't follow redirects.
   The leader commits a no-op with a quorum, then captures the applied state
   and membership at one index. The checkpoint travels over TLS. The CLI
@@ -316,6 +316,74 @@ leases. Keep it outside all agent directories. It is for offline recovery
 and inspection only, not a bootable Raft directory or an `apply` manifest.
 The command never starts a server, changes membership or restores into a
 running cluster.
+
+### Scheduled backups
+
+Run this on a trusted backup host outside the cluster. It needs the
+archive key and permission to export the whole store, not permission to
+change objects or reveal Secrets. Make a separate export credential there:
+
+```sh
+nothing snapshot credential -out backup.token
+```
+
+This creates a new `0600` file and prints only a `backupTokenSHA256` line.
+Put that line in every server's agent config (with zgap, set
+`BACKUP_TOKEN_SHA256` to the digest). Use TLS without `tls.plain`. Roll
+out the config one server at a time, keeping quorum. The credential is
+independent of the cluster token. To rotate or revoke it, replace or
+remove the digest on **all** servers and restart their control processes.
+It doesn't expire. Protect it like the data: only Secret values are sealed
+inside the checkpoint.
+
+Use a dedicated private directory per cluster and archive key. Don't reuse
+it for a replacement cluster. Use a trusted local filesystem with hard
+links, directory locks and space for the retained copies plus one more.
+`-drill` is required: each run also writes temporary plaintext for three
+voters. Set `TMPDIR` to a private directory on encrypted storage. See
+[isolated recovery](#isolated-recovery) for cleanup after a crash.
+
+```sh
+mkdir -m 700 archives scratch
+export TMPDIR="$PWD/scratch" NOTHING_CACERT=ca.pem
+export NOTHING_ADDR=https://10.0.0.11:4650,https://10.0.0.12:4650,https://10.0.0.13:4650
+nothing snapshot backup -online -drill -token-file backup.token \
+  -key-file recovery.key -dir archives -keep 24 -every 1h
+```
+
+- `backup` ignores agent config and `NOTHING_TOKEN`. It reads the private
+  token and key files on each run. Use only trusted HTTPS servers in
+  `NOTHING_ADDR` and include the leader.
+- Run once by omitting `-every`, or run now and wait that long after each
+  success (at least `1m`). Supervise the process: a failure, including a
+  competing writer, exits nonzero. Allow time for verification as well as
+  the interval when setting a recovery point target.
+- Each run authenticates and verifies the retained archives before export.
+  The Raft index must advance. Before publishing, the CLI syncs the new
+  encrypted file, reopens it, compares it to the download and runs the
+  isolated drill. A failed drill leaves the previous backups in place.
+- Only after publication does the CLI remove older files by Raft index,
+  leaving the newest `-keep` copies (at least one). It manages names like
+  `nothing-auto-00000000000000000008-20260101T120000Z.enc`. Don't rename
+  archives or put anything else under that naming scheme. A damaged or
+  mismatched archive stops the next run. Investigate it separately.
+- The report includes the gap between request starts and the time for the
+  isolated drill. Keep independent offsite copies and the original cluster
+  token for recovery. This command doesn't upload backups.
+
+Check the recovery point offline, for example from a monitor:
+
+```sh
+nothing snapshot status -dir archives -key-file recovery.key -max-age 90m -o json
+```
+
+`status` verifies all managed archives without running the drill again.
+It prints the count, latest index, request start and age. A positive
+`-max-age` makes a stale result exit nonzero after printing. An empty
+set, invalid archive or future latest timestamp also fails. Retry if a
+concurrent prune removes a file during the check. The index comes from
+the authenticated checkpoint. Age uses the UTC request start in the
+filename and the local clock. It's an estimate, not proof of freshness.
 
 ### Isolated recovery
 

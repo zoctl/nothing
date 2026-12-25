@@ -63,13 +63,54 @@ func (w snapshotWriter) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
+func TestBackupScope(t *testing.T) {
+	const base = "https://example.com"
+	credential := BackupPrefix + strings.Repeat("cd", 32)
+	digest := tokenHash(credential)
+	if _, err := ObserverToken(credential, "backup", time.Minute); err == nil {
+		t.Fatal("backup token accepted as signing key")
+	}
+	if _, err := RecoveryBatch(store.New(), credential, strings.Repeat("ab", 32), false); err == nil {
+		t.Fatal("backup token accepted as recovery key")
+	}
+	check := func(method, url, hash string, tokens ...string) {
+		t.Helper()
+		s := &Server{cfg: Config{Scheme: "https", Token: tok, BackupTokenSHA256: hash}}
+		h := s.WithBackup(Auth(tok, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Fatal("reached general API") })))
+		r := httptest.NewRequest(method, url, nil)
+		for _, v := range tokens {
+			r.Header.Add("Authorization", "Bearer "+v)
+		}
+		r.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if (w.Code != 401 && w.Code != 403) || strings.Contains(w.Body.String(), credential) || w.Header().Get("Location") != "" {
+			t.Errorf("%s %s: %d", method, url, w.Code)
+		}
+	}
+	const path = "/v1/snapshot"
+	for _, other := range []string{"/v1/status", "/v1/events", "/v1/metrics", "/v1/objects/Secret/db?reveal=1", "/v1/agent/top", "/v1/raft/join", "/v1/apply", "/v1/watch", "/v1/%73napshot", path + "?", path + "?x=1", path + "/", "/v1/../v1/snapshot"} {
+		check("POST", base+other, digest, credential)
+		check("GET", base+other, digest, credential)
+	}
+	check("GET", base+path, digest, credential)
+	check("POST", "http://example.com"+path, digest, credential)
+	check("POST", base+path, "", credential)
+	check("POST", base+path, digest, credential, tok)
+	check("POST", base+path, digest, tok, credential)
+	check("POST", base+path, digest, BackupPrefix+strings.Repeat("ab", 32))
+	check("POST", base+path, tokenHash(BackupPrefix+"bad"), BackupPrefix+"bad")
+	check("POST", base+path, digest, digest)
+}
+
 func TestOnlineSnapshotLeader(t *testing.T) {
+	credential := BackupPrefix + strings.Repeat("cd", 32)
 	peers := []string{"s1:4650", "s2:4650", "s3:4650"}
 	m := &mem{h: map[string]http.Handler{}}
 	ss := map[string]*Server{}
 	for _, id := range peers {
 		s, err := New(Config{ID: id, Peers: peers, Dir: t.TempDir(), Token: tok, Scheme: "https", HTTP: &http.Client{Transport: m},
-			RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
+			BackupTokenSHA256: tokenHash(credential), RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,5 +154,19 @@ func TestOnlineSnapshotLeader(t *testing.T) {
 	}
 	if s.Store().Get(spec.KindConfig, "after") == nil || restored.Get(spec.KindConfig, "after") != nil {
 		t.Fatal("write during download should be in the live store only")
+	}
+	r.Header.Set("Authorization", "Bearer "+credential)
+	for node, status := range map[*Server]int{s: 200, f: 503} {
+		w := httptest.NewRecorder()
+		node.WithBackup(Auth(tok, node.Handler())).ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Location") != "" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("backup export: got %d, want %d and no redirect", w.Code, status)
+		}
+		if status == 200 {
+			idx, data, err := raft.DecodeCheckpoint(w.Body.Bytes())
+			if err != nil || idx <= index || restored.Restore(data) != nil || restored.Get(spec.KindConfig, "after") == nil {
+				t.Fatal("backup token did not export a fresh checkpoint")
+			}
+		}
 	}
 }

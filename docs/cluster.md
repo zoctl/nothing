@@ -20,6 +20,7 @@ ingress: {listen: ":8080"}
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
+| `backupTokenSHA256` | TLS servers only, without `tls.plain`: optional digest from [`nothing snapshot credential`](cli.md#scheduled-backups) for checkpoint export |
 | `ip` | where instances' ports are; the host of `advertise` when empty |
 | `bind` | `:4650` |
 | `dataDir` | `/var/lib/nothing`: Raft's log and snapshots, instance directories |

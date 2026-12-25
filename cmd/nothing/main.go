@@ -96,6 +96,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing raft                           Raft status of the server answering
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
   nothing snapshot save|verify|restore   save, verify or export the store
+  nothing snapshot credential            create a checkpoint export credential
+  nothing snapshot backup|status         run verified backups or check their age offline
   nothing snapshot drill|recover         test recovery or prepare new voters offline
   nothing token                          print a new random cluster token
   nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets

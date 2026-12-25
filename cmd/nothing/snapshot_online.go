@@ -14,7 +14,10 @@ import (
 )
 
 func snapshotClient() (*api.Client, error) {
-	f := cliSettings()
+	return snapshotHTTP(cliSettings())
+}
+
+func snapshotHTTP(f found) (*api.Client, error) {
 	pool, err := f.roots()
 	if err != nil {
 		return nil, errors.New("online snapshot cannot load the configured CA")
@@ -26,7 +29,7 @@ func snapshotClient() (*api.Client, error) {
 // redirects, error bodies or streaming retries.
 func onlineSnapshot(ctx context.Context, c *api.Client) ([]byte, error) {
 	if strings.TrimSpace(c.Token) == "" || server.IsWorkerToken(c.Token) {
-		return nil, errors.New("online snapshot requires the cluster token")
+		return nil, errors.New("online snapshot requires a cluster or backup token")
 	}
 	if tr, ok := c.HTTP.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify {
 		return nil, errors.New("online snapshot requires TLS verification")

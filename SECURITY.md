@@ -21,6 +21,11 @@ one before anything is made public. Only the latest release is fixed.
   metrics and scrape targets over TLS for up to an hour. Those responses
   include workload names and network addresses. Anyone with the bearer
   token can use that name until expiry. There's no per-token revocation.
+- An optional [backup credential](docs/cli.md#scheduled-backups) can export
+  the whole Raft checkpoint over TLS. Secret values stay sealed, but KV,
+  specs, outputs and other data can contain credentials in plaintext. Give
+  it only to a trusted backup host. It has no expiry. Remove or replace its
+  digest on every server to revoke it, even if the cluster token changes.
 - [Scoped workers](docs/cluster.md#scoped-workers) can see their assigned
   workloads and referenced keys and can report arbitrary results for them.
   Trust the host with those workloads. Unscoped agents still have root

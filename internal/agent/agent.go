@@ -45,16 +45,17 @@ type Config struct {
 	Servers []string `json:"servers"`
 	// Server makes this agent a server. One whose advertise address isn't
 	// in Servers joins the running cluster through them.
-	Server      bool              `json:"server"`
-	WorkersFile string            `json:"workersFile,omitempty"`
-	Workers     server.Workers    `json:"-"`
-	Token       string            `json:"token,omitempty"`
-	TokenFile   string            `json:"tokenFile,omitempty"`
-	TLS         *TLS              `json:"tls,omitempty"`
-	Labels      map[string]string `json:"labels,omitempty"`
-	Volumes     map[string]string `json:"volumes,omitempty"`
-	CPU         int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
-	Memory      int               `json:"memory,omitempty"` // MiB to offer; all when 0
+	Server            bool              `json:"server"`
+	WorkersFile       string            `json:"workersFile,omitempty"`
+	Workers           server.Workers    `json:"-"`
+	BackupTokenSHA256 string            `json:"backupTokenSHA256,omitempty"`
+	Token             string            `json:"token,omitempty"`
+	TokenFile         string            `json:"tokenFile,omitempty"`
+	TLS               *TLS              `json:"tls,omitempty"`
+	Labels            map[string]string `json:"labels,omitempty"`
+	Volumes           map[string]string `json:"volumes,omitempty"`
+	CPU               int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
+	Memory            int               `json:"memory,omitempty"` // MiB to offer; all when 0
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
 	Cgroup string `json:"cgroup,omitempty"`
@@ -202,6 +203,9 @@ func (c *Config) fill() error {
 	}
 	if c.Token == "" {
 		return errors.New("token or tokenFile is required")
+	}
+	if err := server.ValidateBackup(c.Token, c.BackupTokenSHA256, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
+		return err
 	}
 	if c.WorkersFile != "" {
 		b, err := os.ReadFile(c.WorkersFile)
@@ -394,7 +398,7 @@ func (c *Config) handler(srv *server.Server, local, api http.Handler) http.Handl
 	top.Handle("/", api)
 	h := server.Auth(c.Token, top)
 	if srv != nil {
-		h = srv.WithWorkers(h)
+		h = srv.WithBackup(srv.WithWorkers(h))
 	}
 	if c.TLS == nil {
 		return h
@@ -451,6 +455,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
 			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers,
+			BackupTokenSHA256: c.BackupTokenSHA256,
 		}
 		if tc != nil {
 			cfg.CertEnds = func() time.Time { return certEnds(tc) }

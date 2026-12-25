@@ -20,6 +20,9 @@ import (
 )
 
 const snapshotUsage = `usage:
+  nothing snapshot credential -out TOKEN_FILE
+  nothing snapshot backup -online -drill -token-file TOKEN_FILE -key-file KEY -dir DIR -keep N [-every DURATION]
+  nothing snapshot status -key-file KEY -dir DIR [-max-age DURATION] [-o json]
   nothing snapshot save -key-file KEY -in PATH/raft/snapshot.json -out FILE
   nothing snapshot save -online -key-file KEY -out FILE
   nothing snapshot verify -key-file KEY -in FILE
@@ -29,7 +32,8 @@ const snapshotUsage = `usage:
       -old-token-file OLD -new-token-file NEW [-omit-pools]
       -peer IP:PORT (repeat for 3 or 5 voters)
 KEY is a private file of 32 random bytes, not the cluster token.
-Offline save reads only the compacted checkpoint. Online save needs HTTPS and the cluster token.
+Offline save reads only the compacted checkpoint. Online save needs HTTPS and a cluster or backup token.
+Backup needs HTTPS NOTHING_ADDR and a backup token. It drills each archive in plaintext on temporary disk.
 Restore exports plaintext store data, not a server.`
 
 // v1: authenticated header, random nonce, encrypted Raft snapshot.json and tag.
@@ -45,6 +49,14 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		return errors.New(snapshotUsage)
 	}
 	op := args[0]
+	switch op {
+	case "credential":
+		return backupCredential(ctx, out, args[1:])
+	case "backup":
+		return scheduledBackup(ctx, out, args[1:], backupClient)
+	case "status":
+		return backupStatus(ctx, out, args[1:])
+	}
 	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	key := fs.String("key-file", "", "")
@@ -80,10 +92,6 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	if err != nil {
 		return err
 	}
-	limit := maxCheckpoint
-	if op != "save" {
-		limit += len(snapshotHeader) + aead.Overhead()
-	}
 	var raw []byte
 	if online {
 		if err := ctx.Err(); err != nil {
@@ -99,28 +107,18 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		if op != "drill" && op != "recover" {
 			ctx = context.WithoutCancel(ctx)
 		}
-		raw, err = readSnapshotFile(*in, limit, false)
+		if op == "save" {
+			raw, err = readSnapshotFile(*in, maxCheckpoint, false)
+		} else {
+			raw, err = openArchive(*in, aead, false)
+		}
 	}
 	if err != nil {
 		return err
 	}
-	header := []byte(snapshotHeader)
-	if op != "save" {
-		body, ok := bytes.CutPrefix(raw, header)
-		if !ok {
-			return errors.New("not a v1 encrypted snapshot")
-		}
-		raw, err = aead.Open(body[:0], nil, body, header)
-		if err != nil {
-			return errors.New("snapshot authentication failed: wrong key or damaged file")
-		}
-	}
-	index, data, err := raft.DecodeCheckpoint(raw)
+	index, data, err := checkedCheckpoint(raw)
 	if err != nil {
 		return err
-	}
-	if !validSnapshotStore(index, data) {
-		return errors.New("invalid or incompatible store snapshot")
 	}
 
 	var result string
@@ -129,7 +127,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		archive := aead.Seal([]byte(snapshotHeader), nil, raw, header)
+		archive := sealArchive(aead, raw)
 		if err := publishSnapshot(ctx, dest, archive); err != nil {
 			return err
 		}
@@ -154,6 +152,38 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	}
 	_, err = fmt.Fprintf(out, "%s at Raft index %d\n", result, index)
 	return err
+}
+
+func checkedCheckpoint(raw []byte) (uint64, []byte, error) {
+	index, data, err := raft.DecodeCheckpoint(raw)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !validSnapshotStore(index, data) {
+		return 0, nil, errors.New("invalid or incompatible store snapshot")
+	}
+	return index, data, nil
+}
+
+func sealArchive(aead cipher.AEAD, raw []byte) []byte {
+	return aead.Seal([]byte(snapshotHeader), nil, raw, []byte(snapshotHeader))
+}
+
+func openArchive(path string, aead cipher.AEAD, private bool) ([]byte, error) {
+	header := []byte(snapshotHeader)
+	raw, err := readSnapshotFile(path, maxCheckpoint+len(header)+aead.Overhead(), private)
+	if err != nil {
+		return nil, err
+	}
+	body, ok := bytes.CutPrefix(raw, header)
+	if !ok {
+		return nil, errors.New("not a v1 encrypted snapshot")
+	}
+	plain, err := aead.Open(body[:0], nil, body, header)
+	if err != nil {
+		return nil, errors.New("snapshot authentication failed: wrong key or damaged file")
+	}
+	return plain, nil
 }
 
 // No-ops and membership entries advance Raft without a store write. Check
@@ -251,6 +281,10 @@ func readSnapshotFile(path string, limit int, private bool) ([]byte, error) {
 
 // Link, not rename: the destination must still be absent when we publish.
 func publishSnapshot(ctx context.Context, path string, data []byte) error {
+	return publishChecked(ctx, path, data, nil)
+}
+
+func publishChecked(ctx context.Context, path string, data []byte, check func(string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -272,6 +306,11 @@ func publishSnapshot(ctx context.Context, path string, data []byte) error {
 	}
 	if err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(f.Name()); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

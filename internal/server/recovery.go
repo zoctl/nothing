@@ -14,7 +14,7 @@ import (
 // RecoveryBatch is only for an isolated copy. Authenticate every Secret
 // before proposing any changes. Neither plaintext nor tokens enter Raft.
 func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (*store.Batch, error) {
-	if !observerKey(oldToken) || !hex256(newToken) || oldToken == newToken || strings.Trim(newToken, newToken[:1]) == "" {
+	if !clusterKey(oldToken) || !hex256(newToken) || oldToken == newToken || strings.Trim(newToken, newToken[:1]) == "" {
 		return nil, errors.New("recovery requires distinct cluster tokens")
 	}
 	old, next := Server{seal: newSealer(oldToken)}, Server{seal: newSealer(newToken)}
