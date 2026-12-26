@@ -51,6 +51,7 @@ type backupOptions struct {
 	dir, keyFile, tokenFile string
 	keep                    int
 	format                  string
+	authenticateTime        bool
 }
 
 func scheduledBackup(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
@@ -62,6 +63,7 @@ func scheduledBackup(ctx context.Context, out io.Writer, args []string, client f
 	fs.StringVar(&b.tokenFile, "token-file", "", "")
 	fs.StringVar(&b.format, "o", "", "")
 	fs.IntVar(&b.keep, "keep", 0, "")
+	fs.BoolVar(&b.authenticateTime, "authenticate-time", false, "")
 	online := fs.Bool("online", false, "")
 	drill := fs.Bool("drill", false, "")
 	every := fs.Duration("every", 0, "")
@@ -94,12 +96,20 @@ func backupLoop(ctx context.Context, every time.Duration, run func() error) erro
 
 const backupTime = "20060102T150405Z"
 
+func backupTimeSource(authenticated bool) string {
+	if authenticated {
+		return "authenticated"
+	}
+	return "filename only"
+}
+
 var backupName = regexp.MustCompile(`^nothing-auto-([0-9]{20})-([0-9]{8}T[0-9]{6}Z)\.enc$`)
 
 type backupPoint struct {
-	path    string
-	index   uint64
-	started time.Time
+	path          string
+	index         uint64
+	started       time.Time
+	authenticated bool
 }
 
 // ReadDir sorts by name, so fixed-width Raft indexes order the points
@@ -120,16 +130,19 @@ func (b backupOptions) history(ctx context.Context, aead cipher.AEAD) ([]backupP
 			return nil, err
 		}
 		path := filepath.Join(b.dir, e.Name())
-		raw, err := openArchive(path, aead, true)
+		raw, stamp, err := openArchive(path, aead, true)
 		if err != nil {
 			return nil, fmt.Errorf("checking retained %s: %w", e.Name(), err)
+		}
+		if stamp != "" && stamp != m[2] {
+			return nil, fmt.Errorf("retained checkpoint %s does not match authenticated start time", e.Name())
 		}
 		index, _, err := checkedCheckpoint(raw)
 		started, timeErr := time.Parse(backupTime, m[2])
 		if err != nil || timeErr != nil || fmt.Sprintf("%020d", index) != m[1] || (len(points) > 0 && index <= points[len(points)-1].index) {
 			return nil, fmt.Errorf("invalid or duplicate retained checkpoint %s", e.Name())
 		}
-		points = append(points, backupPoint{path, index, started})
+		points = append(points, backupPoint{path: path, index: index, started: started, authenticated: stamp != ""})
 	}
 	return points, nil
 }
@@ -147,6 +160,7 @@ func backupStatus(ctx context.Context, out io.Writer, args []string) error {
 	fs.StringVar(&b.dir, "dir", "", "")
 	fs.StringVar(&b.keyFile, "key-file", "", "")
 	limit := fs.Duration("max-age", 0, "")
+	strict := fs.Bool("require-authenticated-time", false, "")
 	format := fs.String("o", "", "")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || b.dir == "" || filepath.Clean(b.dir) != b.dir || b.keyFile == "" || *limit < 0 || (*format != "" && *format != "json") {
 		return errors.New(snapshotUsage)
@@ -166,6 +180,9 @@ func backupStatus(ctx context.Context, out io.Writer, args []string) error {
 		return errors.New("no scheduled backups found")
 	}
 	latest := points[len(points)-1]
+	if *strict && !latest.authenticated {
+		return errors.New("latest backup has no authenticated start time")
+	}
 	age := time.Since(latest.started)
 	if age < 0 {
 		return errors.New("latest backup time is in the future")
@@ -173,14 +190,16 @@ func backupStatus(ctx context.Context, out io.Writer, args []string) error {
 	stale := *limit > 0 && age > *limit
 	if *format == "json" {
 		err = printJSON(out, struct {
-			Count      int       `json:"count"`
-			Index      uint64    `json:"index"`
-			Started    time.Time `json:"started"`
-			AgeSeconds float64   `json:"ageSeconds"`
-			Stale      bool      `json:"stale"`
-		}{len(points), latest.index, latest.started, age.Seconds(), stale})
+			Count             int       `json:"count"`
+			Index             uint64    `json:"index"`
+			Started           time.Time `json:"started"`
+			TimeAuthenticated bool      `json:"timeAuthenticated"`
+			AgeSeconds        float64   `json:"ageSeconds"`
+			Stale             bool      `json:"stale"`
+		}{len(points), latest.index, latest.started, latest.authenticated, age.Seconds(), stale})
 	} else {
-		_, err = fmt.Fprintf(out, "verified %d backups; latest Raft index %d; checkpoint start %s; age %s\n", len(points), latest.index, latest.started.Format(time.RFC3339), age.Round(time.Second))
+		_, err = fmt.Fprintf(out, "verified %d backups; latest Raft index %d; checkpoint start %s (%s); age %s\n",
+			len(points), latest.index, latest.started.Format(time.RFC3339), backupTimeSource(latest.authenticated), age.Round(time.Second))
 	}
 	if err != nil {
 		return err
@@ -215,7 +234,14 @@ func (b backupOptions) run(ctx context.Context, out io.Writer, client func(strin
 	if err != nil {
 		return err
 	}
+	if !b.authenticateTime && len(points) > 0 && points[len(points)-1].authenticated {
+		return errors.New("latest backup has authenticated time; keep -authenticate-time enabled")
+	}
 	start := time.Now().UTC()
+	if b.authenticateTime {
+		// Report exactly the time the archive authenticates.
+		start = start.Truncate(time.Second)
+	}
 	raw, err := onlineSnapshot(ctx, c)
 	if err != nil {
 		return err
@@ -224,7 +250,7 @@ func (b backupOptions) run(ctx context.Context, out io.Writer, client func(strin
 	if err != nil {
 		return err
 	}
-	backup := &backupReport{Started: start}
+	backup := &backupReport{Started: start, TimeAuthenticated: b.authenticateTime}
 	if len(points) > 0 {
 		prev := points[len(points)-1]
 		if index <= prev.index {
@@ -234,13 +260,17 @@ func (b backupOptions) run(ctx context.Context, out io.Writer, client func(strin
 		backup.GapSeconds = &gap
 	}
 	name := fmt.Sprintf("nothing-auto-%020d-%s.enc", index, start.Format(backupTime))
+	var stamp string
+	if b.authenticateTime {
+		stamp = start.Format(backupTime)
+	}
 	var report *recoveryReport
-	err = publishChecked(ctx, filepath.Join(b.dir, name), sealArchive(aead, raw), func(tmp string) error {
-		reopened, err := openArchive(tmp, aead, true)
+	err = publishChecked(ctx, filepath.Join(b.dir, name), sealArchive(aead, raw, stamp), func(tmp string) error {
+		reopened, savedStamp, err := openArchive(tmp, aead, true)
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(raw, reopened) {
+		if savedStamp != stamp || !bytes.Equal(raw, reopened) {
 			return errors.New("checkpoint changed on disk")
 		}
 		_, data, err := checkedCheckpoint(reopened)

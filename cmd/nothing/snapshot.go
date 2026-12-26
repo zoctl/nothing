@@ -22,8 +22,8 @@ import (
 
 const snapshotUsage = `usage:
   nothing snapshot credential -out TOKEN_FILE
-  nothing snapshot backup -online -drill -token-file TOKEN_FILE -key-file KEY -dir DIR -keep N [-every DURATION] [-o json]
-  nothing snapshot status -key-file KEY -dir DIR [-max-age DURATION] [-o json]
+  nothing snapshot backup -online -drill -token-file TOKEN_FILE -key-file KEY -dir DIR -keep N [-every DURATION] [-authenticate-time] [-o json]
+  nothing snapshot status -key-file KEY -dir DIR [-max-age DURATION] [-require-authenticated-time] [-o json]
   nothing snapshot save -key-file KEY -in PATH/raft/snapshot.json -out FILE
   nothing snapshot save -online -key-file KEY -out FILE
   nothing snapshot verify -key-file KEY -in FILE
@@ -39,6 +39,9 @@ Restore exports plaintext store data, not a server.`
 
 // v1: authenticated header, random nonce, encrypted Raft snapshot.json and tag.
 const snapshotHeader = "nothing snapshot v1\n"
+
+// v2 adds the fixed-width UTC request start to the authenticated header.
+const timedSnapshotHeader = "nothing snapshot v2\n"
 const maxCheckpoint = raft.MaxCheckpoint
 
 func snapshotCmd(ctx context.Context, out io.Writer, args []string) error {
@@ -118,7 +121,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		if op == "save" {
 			raw, err = readSnapshotFile(*in, maxCheckpoint, false)
 		} else {
-			raw, err = openArchive(*in, aead, false)
+			raw, _, err = openArchive(*in, aead, false)
 		}
 	}
 	if err != nil {
@@ -135,7 +138,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		archive := sealArchive(aead, raw)
+		archive := sealArchive(aead, raw, "")
 		if err := publishSnapshot(ctx, dest, archive); err != nil {
 			return err
 		}
@@ -177,25 +180,47 @@ func checkedCheckpoint(raw []byte) (uint64, []byte, error) {
 	return index, data, nil
 }
 
-func sealArchive(aead cipher.AEAD, raw []byte) []byte {
-	return aead.Seal([]byte(snapshotHeader), nil, raw, []byte(snapshotHeader))
+func sealArchive(aead cipher.AEAD, raw []byte, stamp string) []byte {
+	header := snapshotHeader
+	if stamp != "" {
+		header = timedSnapshotHeader + stamp
+	}
+	return aead.Seal([]byte(header), nil, raw, []byte(header))
 }
 
-func openArchive(path string, aead cipher.AEAD, private bool) ([]byte, error) {
-	header := []byte(snapshotHeader)
-	raw, err := readSnapshotFile(path, maxCheckpoint+len(header)+aead.Overhead(), private)
+// A v1 archive has no authenticated request time. The name is never
+// needed to verify or recover an individual archive, including offsite.
+func openArchive(path string, aead cipher.AEAD, private bool) ([]byte, string, error) {
+	const timedSize = len(timedSnapshotHeader) + len(backupTime)
+	raw, err := readSnapshotFile(path, maxCheckpoint+timedSize+aead.Overhead(), private)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	body, ok := bytes.CutPrefix(raw, header)
-	if !ok {
-		return nil, errors.New("not a v1 encrypted snapshot")
+	var size int
+	switch {
+	case bytes.HasPrefix(raw, []byte(snapshotHeader)):
+		size = len(snapshotHeader)
+	case bytes.HasPrefix(raw, []byte(timedSnapshotHeader)) && len(raw) >= timedSize:
+		size = timedSize
+	default:
+		return nil, "", errors.New("unknown or incomplete encrypted snapshot header")
+	}
+	header, body := raw[:size], raw[size:]
+	if len(body) > maxCheckpoint+aead.Overhead() {
+		return nil, "", errors.New("snapshot input too large")
 	}
 	plain, err := aead.Open(body[:0], nil, body, header)
 	if err != nil {
-		return nil, errors.New("snapshot authentication failed: wrong key or damaged file")
+		return nil, "", errors.New("snapshot authentication failed: wrong key or damaged file")
 	}
-	return plain, nil
+	var stamp string
+	if size == timedSize {
+		stamp = string(header[len(timedSnapshotHeader):])
+		if _, err := time.Parse(backupTime, stamp); err != nil {
+			return nil, "", errors.New("invalid backup start time")
+		}
+	}
+	return plain, stamp, nil
 }
 
 // No-ops and membership entries advance Raft without a store write. Check

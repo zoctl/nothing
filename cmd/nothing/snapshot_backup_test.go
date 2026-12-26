@@ -69,6 +69,9 @@ func TestBackupStatus(t *testing.T) {
 	if err := status(); err != nil || !strings.Contains(out.String(), "latest Raft index 8") {
 		t.Fatalf("could not read backup history: %v", err)
 	}
+	if status("-require-authenticated-time") == nil || out.Len() != 0 {
+		t.Fatal("strict check trusted a v1 filename")
+	}
 	var report struct {
 		Count, Index int
 		Stale        bool
@@ -89,6 +92,54 @@ func TestBackupStatus(t *testing.T) {
 	}
 	if _, err := lockBackups(dir); err == nil {
 		t.Fatal("public directory accepted")
+	}
+}
+
+func TestBackupAuthenticatedTime(t *testing.T) {
+	key, src, offsite, _ := snapshotFixture(t)
+	aead, err := snapshotCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const stamp = "20000101T000000Z"
+	raw := snapshotRead(t, src)
+	enc := sealArchive(aead, raw, stamp)
+	archive := filepath.Join(dir, "nothing-auto-00000000000000000008-"+stamp+".enc")
+	snapshotWrite(t, archive, enc)
+	var out bytes.Buffer
+	status := func() error {
+		out.Reset()
+		return backupStatus(t.Context(), &out, []string{"-key-file", key, "-dir", dir, "-max-age", "1h", "-require-authenticated-time", "-o", "json"})
+	}
+	var report struct{ Stale, TimeAuthenticated bool }
+	if status() == nil || json.Unmarshal(out.Bytes(), &report) != nil || !report.Stale || !report.TimeAuthenticated {
+		t.Fatal("missing authenticated stale report")
+	}
+	// A new filename cannot make an old backup fresh, but individual
+	// archives still verify after copying to an unrelated offsite path.
+	fresh := time.Now().UTC().Format(backupTime)
+	renamed := strings.Replace(archive, stamp, fresh, 1)
+	if err := os.Rename(archive, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if status() == nil || out.Len() != 0 {
+		t.Fatal("accepted renamed point")
+	}
+	runSnapshot(t, true, "verify", "-key-file", key, "-in", renamed)
+	runSnapshot(t, true, "restore", "-key-file", key, "-in", renamed, "-isolated", "-dir", filepath.Join(t.TempDir(), "export"))
+	for _, invalid := range [][]byte{
+		bytes.Replace(enc, []byte(stamp), []byte(fresh), 1),
+		append([]byte(snapshotHeader), enc[len(timedSnapshotHeader)+len(stamp):]...),
+		enc[:len(timedSnapshotHeader)+1],
+		enc[:len(enc)-1],
+		sealArchive(aead, raw, "20001301T000000Z"),
+	} {
+		snapshotWrite(t, offsite, invalid)
+		runSnapshot(t, false, "verify", "-key-file", key, "-in", offsite)
 	}
 }
 
@@ -248,6 +299,8 @@ func TestSnapshotBackup(t *testing.T) {
 		t.Fatal("pruned wrong file")
 	}
 	var out bytes.Buffer
+	legacyArgs := args
+	args = append(args, "-authenticate-time")
 	for _, n := range []uint64{11, 12} {
 		index = n
 		if err := scheduledBackup(t.Context(), &out, append(args, "-o", "json"), client); err != nil {
@@ -264,11 +317,21 @@ func TestSnapshotBackup(t *testing.T) {
 			t.Fatal("bad backup drill report")
 		}
 		b := r.Backup
-		if b.Kept != 2 || b.Pruned != 1 || b.GapSeconds == nil || b.Started.IsZero() || !backupName.MatchString(b.Archive) {
+		if !b.TimeAuthenticated || b.Kept != 2 || b.Pruned != 1 || b.GapSeconds == nil || b.Started.IsZero() || !backupName.MatchString(b.Archive) {
 			t.Fatal("missing publication details")
 		}
 		if _, err := os.Stat(filepath.Join(dir, b.Archive)); err != nil {
 			t.Fatal("reported archive missing")
 		}
+	}
+	out.Reset()
+	if err := backupStatus(t.Context(), &out, []string{"-dir", dir, "-key-file", key, "-require-authenticated-time", "-max-age", "1h"}); err != nil || !strings.Contains(out.String(), "(authenticated)") {
+		t.Fatalf("strict status: %v", err)
+	}
+	args = legacyArgs
+	before = calls
+	run(13, false)
+	if calls != before {
+		t.Fatal("contacted cluster on downgrade")
 	}
 }

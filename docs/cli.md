@@ -635,9 +635,10 @@ nothing snapshot backup -online -drill -token-file backup.token \
 - The report includes the gap between request starts and the time for the
   isolated drill. With `-o json` each completed backup prints one line
   with the [recovery report](#isolated-recovery) and a `backup` object:
-  `archive`, `started`, `gapSeconds` (null on the first run), `kept` and
-  `pruned`. Keep independent offsite copies and the original cluster token
-  for recovery. This command doesn't upload backups.
+  `archive`, `started`, `timeAuthenticated`, `gapSeconds` (null on the
+  first run), `kept` and `pruned`. Keep independent offsite copies and
+  the original cluster token for recovery. This command doesn't upload
+  backups.
 
 Check the recovery point offline, for example from a monitor:
 
@@ -650,8 +651,35 @@ It prints the count, latest index, request start and age. A positive
 `-max-age` makes a stale result exit nonzero after printing. An empty
 set, invalid archive or future latest timestamp also fails. Retry if a
 concurrent prune removes a file during the check. The index comes from
-the authenticated checkpoint. Age uses the UTC request start in the
-filename and the local clock. It's an estimate, not proof of freshness.
+the authenticated checkpoint. By default, `backup` writes v1 archives:
+the UTC request start used for age comes only from the filename. A rename
+can change it.
+
+To authenticate the time, upgrade the backup, monitoring and recovery
+CLIs first. Older versions can't read v2. Then use:
+
+```sh
+nothing snapshot backup -online -drill -token-file backup.token \
+  -key-file recovery.key -dir archives -keep 24 -authenticate-time
+nothing snapshot status -dir archives -key-file recovery.key \
+  -require-authenticated-time -max-age 90m -o json
+```
+
+`-authenticate-time` writes v2 archives. The backup host's UTC request
+start, rounded down to the second, is visible in the header and covered
+by the same authentication tag as the checkpoint. `backup` and `status`
+reject managed v2 archives whose filenames disagree with that time.
+Keep `-authenticate-time` on subsequent runs, including `-every`: a
+writer won't follow a v2 backup with a v1 backup. Older v1 points can
+age out under normal retention. `save` still writes v1. Both formats
+can be verified, drilled and recovered by file regardless of its name.
+
+`status -require-authenticated-time` fails without a report if the
+highest-index archive is v1. Otherwise `status` reports the time source
+(`timeAuthenticated` in JSON) for that archive. Use `-max-age` to set
+the age limit. This checks the backup host's time against the monitor's
+clock, not a server timestamp. It can't detect missing newer backups,
+a bad clock or a dishonest archive key holder.
 
 ### Isolated recovery
 

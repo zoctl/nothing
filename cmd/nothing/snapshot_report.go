@@ -48,11 +48,12 @@ type recoveryActions struct {
 }
 
 type backupReport struct {
-	Archive    string    `json:"archive"`
-	Started    time.Time `json:"started"`
-	GapSeconds *float64  `json:"gapSeconds"`
-	Kept       int       `json:"kept"`
-	Pruned     int       `json:"pruned"`
+	Archive           string    `json:"archive"`
+	Started           time.Time `json:"started"`
+	TimeAuthenticated bool      `json:"timeAuthenticated"`
+	GapSeconds        *float64  `json:"gapSeconds"`
+	Kept              int       `json:"kept"`
+	Pruned            int       `json:"pruned"`
 }
 
 func (r *recoveryReport) recordActions(batch *store.Batch) {
@@ -105,8 +106,8 @@ func (r *recoveryReport) text(out io.Writer) error {
 		if b.GapSeconds != nil {
 			gap = time.Duration(*b.GapSeconds * float64(time.Second)).Round(time.Second).String()
 		}
-		if _, err := fmt.Fprintf(out, "saved %s; checkpoint start %s; gap %s; kept %d; pruned %d\n",
-			b.Archive, b.Started.Format(time.RFC3339), gap, b.Kept, b.Pruned); err != nil {
+		if _, err := fmt.Fprintf(out, "saved %s; checkpoint start %s (%s); gap %s; kept %d; pruned %d\n",
+			b.Archive, b.Started.Format(time.RFC3339), backupTimeSource(b.TimeAuthenticated), gap, b.Kept, b.Pruned); err != nil {
 			return err
 		}
 	}
