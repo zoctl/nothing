@@ -87,7 +87,13 @@ func drillReport(data []byte) *recoveryReport {
 	if r.SourceIndex == 0 || r.RecoveredIndex <= r.SourceIndex || r.SeedWritten || r.OverBudget ||
 		r.Objects < 0 || r.Keys < 0 || r.Leases < 0 || !slices.Equal(r.Excluded, recoveryExclusions) ||
 		p.Prepare < 0 || p.Restore <= 0 || p.Election <= 0 || p.Replicate <= 0 || p.Verify < 0 || p.Seed != 0 ||
-		p.Prepare+p.Restore+p.Election+p.Replicate+p.Verify > r.IsolatedSeconds+1e-6 || r.IsolatedSeconds <= 0 {
+		p.Prepare+p.Restore+p.Election+p.Replicate+p.Verify+p.SeedBoot > r.IsolatedSeconds+1e-6 || r.IsolatedSeconds <= 0 {
+		return nil
+	}
+	// Older replacement reports predate the second election. Accept
+	// them without claiming that the final seed booted.
+	if (r.SeedBootIndex != 0 || p.SeedBoot != 0) &&
+		(!r.ReplacementDrill || r.SeedBootIndex <= r.RecoveredIndex || p.SeedBoot <= 0) {
 		return nil
 	}
 	return &r
@@ -139,6 +145,7 @@ func (m backupMonitor) checkReplacement(s *diagnostic.BackupStatus, data []byte,
 	p.Replacement = &diagnostic.ReplacementPoint{
 		Index: r.SourceIndex, Started: started, AgeSeconds: age.Seconds(), MaxAgeSeconds: m.replacementAge.Seconds(),
 		DrillSeconds: r.IsolatedSeconds, Voters: r.Voters, SecretsResealed: r.Actions.SecretsResealed,
+		SeedBootSeconds: r.Phases.SeedBoot,
 	}
 	if !r.SecretsTested && r.Actions.ClusterCAOmitted {
 		s.Findings = append(s.Findings, "replacement drill omitted the cluster CA and had no other Secrets to reseal")

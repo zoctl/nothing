@@ -57,7 +57,7 @@ func TestSnapshotDrill(t *testing.T) {
 		t.Fatal("wrong drill scope")
 	}
 	p := report.Phases
-	if !report.OverBudget || report.LimitSeconds != 1e-9 || p.Seed != 0 || p.Restore <= 0 || p.Election <= 0 ||
+	if report.SeedBootIndex != 0 || p.SeedBoot != 0 || !report.OverBudget || report.LimitSeconds != 1e-9 || p.Seed != 0 || p.Restore <= 0 || p.Election <= 0 ||
 		p.Replicate <= 0 || report.IsolatedSeconds < p.Restore+p.Election+p.Replicate {
 		t.Fatal("wrong drill timing")
 	}
@@ -148,6 +148,9 @@ func TestSnapshotReplacementDrill(t *testing.T) {
 	if !strings.Contains(out.String(), "replacement drill passed; no seed saved; Secrets resealed: 1") || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
 		t.Fatal("bad replacement drill text")
 	}
+	if !strings.Contains(out.String(), "temporary voters booted seed at index") {
+		t.Fatal("missing seed boot result")
+	}
 	// A renamed v2 archive carries its own time. The monitor needs only
 	// the report, not the filename, tokens or archive key.
 	aead, err := snapshotCipher(key)
@@ -162,7 +165,8 @@ func TestSnapshotReplacementDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := drillReport(out.Bytes())
-	if d == nil || !validReplacement(d) || d.ArchiveStarted.Format(backupTime) != stamp || !d.SecretsTested || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
+	if d == nil || !validReplacement(d) || d.SeedBootIndex <= d.RecoveredIndex || d.Phases.SeedBoot <= 0 ||
+		d.ArchiveStarted.Format(backupTime) != stamp || !d.SecretsTested || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
 		t.Fatal("monitor rejected timed replacement")
 	}
 	out.Reset()
@@ -172,6 +176,7 @@ func TestSnapshotReplacementDrill(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds -max-duration") || json.Unmarshal(out.Bytes(), &r) != nil ||
 		!r.OverBudget || !r.ReplacementDrill || !r.SecretsTested || r.SeedWritten || r.Phases.Seed != 0 || r.Backup != nil || r.ArchiveStarted != nil ||
 		r.Voters != 5 || r.RecoveredIndex <= r.SourceIndex || r.Actions.SecretsResealed != 1 ||
+		r.SeedBootIndex <= r.RecoveredIndex || r.Phases.SeedBoot <= 0 || r.IsolatedSeconds < r.Phases.SeedBoot+r.Phases.Election ||
 		strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) || strings.Contains(out.String(), "10.1.0.") {
 		t.Fatal("bad replacement drill report")
 	}
@@ -305,7 +310,7 @@ func TestSnapshotRecover(t *testing.T) {
 	}
 	var report recoveryReport
 	if json.Unmarshal(out.Bytes(), &report) != nil || !report.SeedWritten || !report.SecretsTested ||
-		report.Actions.SecretsResealed != 1 || report.Voters != 5 || report.Phases.Seed <= 0 ||
+		report.Actions.SecretsResealed != 1 || report.Voters != 5 || report.Phases.Seed <= 0 || report.Phases.SeedBoot != 0 || report.SeedBootIndex != 0 ||
 		strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) || strings.Contains(out.String(), peers[0]) {
 		t.Fatal("wrong replacement report or leaked data")
 	}

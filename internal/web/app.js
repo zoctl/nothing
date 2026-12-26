@@ -427,7 +427,8 @@ function backupView(report) {
     (d
       ? `<div class="row"><span>Replacement drill ${seconds(d.drillSeconds)}</span>` +
         `<span>Raft index ${esc(d.index)}</span><span>Archive age ${seconds(d.ageSeconds)} (limit ${seconds(d.maxAgeSeconds)})</span>` +
-        `<span>${esc(d.voters)} voters</span><span>${esc(d.secretsResealed)} Secrets resealed</span></div>`
+        `<span>${esc(d.voters)} voters</span><span>${esc(d.secretsResealed)} Secrets resealed</span>` +
+        (d.seedBootSeconds > 0 ? `<span>Seed boot and replication ${seconds(d.seedBootSeconds)}</span>` : "") + "</div>"
       : "") +
     "<small>Last reports only. No archive check here. Only a replacement drill can test Secret decryption. Neither drill tests volumes or workload startup.</small></section>"
   );

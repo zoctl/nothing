@@ -76,14 +76,23 @@ func TestReplacementMonitor(t *testing.T) {
 	r.SecretsTested = true
 	r.Actions.SecretsResealed = 1
 	r.IsolatedSeconds = 3
+	legacy, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SeedBootIndex, r.Phases.SeedBoot = 11, .5
 	var line bytes.Buffer
 	if err := r.write(&line, "json", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	m := backupMonitor{maxAge: time.Hour, maxDrill: 3 * time.Second, replacementAge: 2 * time.Hour}
 	status := m.check([]byte(backup), now)
+	m.checkReplacement(&status, legacy, now)
+	if len(status.Findings) != 0 || status.Point.Replacement == nil || status.Point.Replacement.SeedBootSeconds != 0 {
+		t.Fatal("invalid legacy drill result", status)
+	}
 	m.checkReplacement(&status, line.Bytes(), now)
-	if len(status.Findings) != 0 || status.Point.Replacement == nil || status.Point.Replacement.Index != 6 {
+	if len(status.Findings) != 0 || status.Point.Replacement == nil || status.Point.Replacement.Index != 6 || status.Point.Replacement.SeedBootSeconds != .5 {
 		t.Fatal(status)
 	}
 	path := write(t, "backup", backup)
@@ -91,7 +100,7 @@ func TestReplacementMonitor(t *testing.T) {
 	base := []string{"-backup-report", path, "-backup-max-age", "1h"}
 	args := append(base, "-replacement-report", other, "-replacement-max-age", "3h")
 	text, err := runDoctor(t, doctorCluster(), args...)
-	if err != nil || !strings.Contains(text, "replacement drill: index 6") || !strings.Contains(text, "5 voters, 1 Secrets resealed") {
+	if err != nil || !strings.Contains(text, "replacement drill: index 6") || !strings.Contains(text, "5 voters, 1 Secrets resealed") || !strings.Contains(text, "seed boot and replication: 0.500s") {
 		t.Fatal(text, err)
 	}
 	for _, bad := range [][]string{args[:6], args[4:], append(args, "-replacement-max-age", "0"), append(args, "-replacement-report", path), append(args, "-replacement-report", "relative")} {
@@ -106,6 +115,8 @@ func TestReplacementMonitor(t *testing.T) {
 	}
 	for _, change := range [][2]string{
 		{`"sourceIndex":6`, `"sourceIndex":8`}, {`"sourceIndex":6`, `"sourceIndex":7`},
+		{`"seedBootIndex":11,`, ``}, {`"seedBootIndex":11`, `"seedBootIndex":9`},
+		{`,"seedBoot":0.5`, ``}, {`"seedBoot":0.5`, `"seedBoot":-1`}, {`"seedBoot":0.5`, `"seedBoot":2.5`},
 		{`"voters":5`, `"voters":4`}, {`"limitSeconds":60`, `"limitSeconds":1`},
 		{`"objects":1`, `"objects":0`}, {`"secretsTested":true`, `"secretsTested":false`},
 		{`"overBudget":false`, `"overBudget":true`}, {`"poolsOmitted":0`, `"poolsOmitted":-1`},

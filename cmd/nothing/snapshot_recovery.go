@@ -91,16 +91,24 @@ func (r recoveryOptions) run(ctx context.Context, dest string, index uint64, dat
 	if json.Unmarshal(state, &summary) != nil || !validSnapshotStore(applied, state) {
 		return nil, errors.New("invalid recovered store")
 	}
+	report.Phases.Verify = time.Since(verifyStart).Seconds()
 	if r.replacementDrill {
-		if err := raft.CheckRecoverySeed(applied, state, r.peers); err != nil {
-			return nil, err
+		// The first voters booted the source, not the replacement. Start
+		// fresh from the state recover would publish. Never replay the
+		// recovery batch or count this probe as part of the seed.
+		startBoot := time.Now()
+		var boot recoveryReport
+		rev, _, err := boot.rehearse(ctx, applied, state, r.peers, &store.Batch{Atomic: true})
+		if err != nil {
+			return nil, fmt.Errorf("boot replacement seed: %w", err)
 		}
+		report.Phases.SeedBoot = time.Since(startBoot).Seconds()
+		report.SeedBootIndex = rev
 		report.ReplacementDrill = true
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	report.Phases.Verify = time.Since(verifyStart).Seconds()
 	report.RecoveredIndex = applied
 	report.Objects, report.Keys, report.Leases = len(summary.Objects), len(summary.KV), len(summary.Leases)
 	if dest != "" {

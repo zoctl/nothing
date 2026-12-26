@@ -54,7 +54,10 @@ worker certificate against the new CA.
 The test runs real exec processes but doesn't open ports or test disks
 failing mid-write, volumes or fencing.
 Unlike this test, [snapshot drill and recover](cli.md#isolated-recovery)
-never start workloads from a backup.
+never start workloads from a backup. `go test -race ./cmd/nothing -run
+'^TestSnapshotReplacementDrill$'` tests the final seed on three and five
+fresh Raft voters with in-memory transport. It checks replication past the
+seed index, the drill budget and removal of temporary directories.
 
 `go test -race ./internal/node ./internal/agent ./cmd/nothing -run Handoff`
 checks the [supervisor handoff](cluster.md#hand-off-one-running-service).

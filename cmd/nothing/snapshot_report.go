@@ -16,6 +16,7 @@ import (
 type recoveryReport struct {
 	SourceIndex      uint64          `json:"sourceIndex"`
 	RecoveredIndex   uint64          `json:"recoveredIndex"`
+	SeedBootIndex    uint64          `json:"seedBootIndex,omitempty"`
 	Voters           int             `json:"voters"`
 	Objects          int             `json:"objects"`
 	Keys             int             `json:"keys"`
@@ -32,6 +33,7 @@ type recoveryReport struct {
 		Replicate float64 `json:"replicate"`
 		Verify    float64 `json:"verify"`
 		Seed      float64 `json:"seed"`
+		SeedBoot  float64 `json:"seedBoot,omitempty"`
 	} `json:"phaseSeconds"`
 	LimitSeconds   float64       `json:"limitSeconds,omitempty"`
 	OverBudget     bool          `json:"overBudget"`
@@ -139,6 +141,9 @@ func (r *recoveryReport) text(out io.Writer) error {
 			}
 		} else if !r.SecretsTested {
 			result += "; no Secrets to verify the original token"
+		}
+		if r.SeedBootIndex != 0 {
+			result += fmt.Sprintf("; temporary voters booted seed at index %d and replicated to %d in %.3fs", r.RecoveredIndex, r.SeedBootIndex, r.Phases.SeedBoot)
 		}
 		if r.SeedWritten {
 			result += "\nKeep isolated. Starting agents can run workloads and retry Jobs."

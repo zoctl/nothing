@@ -1631,6 +1631,10 @@ equal times. These checks can't establish that two reports came from the
 same cluster. The duration limit applies to each drill separately.
 `backup.replacement` in JSON gives the tested `index`, `started`,
 `ageSeconds`, `maxAgeSeconds`, `drillSeconds`, `voters` and `secretsResealed`.
+Reports that tested the final seed also give `seedBootSeconds`, part of
+`drillSeconds`. Upgrade `doctor` and `web` before the replacement drill
+writer. Older readers reject the new fields. New readers accept older
+reports without claiming a seed boot.
 A missing or invalid replacement report adds a finding without hiding a
 valid backup report.
 
@@ -1676,15 +1680,22 @@ nothing snapshot drill -replacement -isolated -in backup.enc -key-file recovery.
 as `recover` does. It commits the recovery changes on the temporary voters,
 including Secret resealing and status resets. If the archive contains Pools,
 add `-omit-pools` to remove them from the copy. Use `-omit-cluster-ca` to
-rehearse leaving the old signer out too. The drill checks the final
-checkpoint's encoding and size in memory. It doesn't accept `-dir`, publish
-a seed, contact the addresses or change the archive. A pass without Secrets
-can't confirm the original token. The ordinary scheduled drill is unchanged.
+rehearse leaving the old signer out too. A pass without Secrets can't
+confirm the original token.
+
+The drill shuts down the first voters and boots fresh temporary voters
+from the final replacement checkpoint. Each must load that exact store
+and membership. They elect a leader, commit an empty batch and compare
+stores again. The drill doesn't accept `-dir`, publish a seed, contact the
+addresses or change the archive. The ordinary scheduled drill and `recover`
+don't run this second election.
 
 `drill` and `recover` accept `-o json` for the same report as `backup`:
 
 - `sourceIndex` is the checkpoint's Raft index. `recoveredIndex` includes
-  the isolated write, not newer data from the source. `voters`, `objects`,
+  the isolated write, not newer data from the source. In a replacement drill,
+  `seedBootIndex` is the later index after the empty test write. It isn't
+  part of the replacement seed. `voters`, `objects`,
   `keys` and `leases` count the recovered state.
 - `seedWritten` is true only for `recover`. Only `drill -replacement` adds
   `replacementDrill: true` and, for a v2 archive, `archiveStarted` from
@@ -1696,6 +1707,8 @@ can't confirm the original token. The ordinary scheduled drill is unchanged.
 - `isolatedSeconds` starts after archive reading, authentication and initial
   validation. `phaseSeconds` breaks out preparation, voter restore,
   election, replication and comparison, final verification and seed writing.
+  For `drill -replacement`, `phaseSeconds.seedBoot` covers the second set of
+  voters from seed creation through replication, comparison and cleanup.
   Cleanup also counts toward the total. `overBudget` compares the total
   against `limitSeconds` when set.
 

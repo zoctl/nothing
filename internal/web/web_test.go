@@ -66,6 +66,9 @@ assert.match(overview(), /Isolated drill 0.8s<\/span>/);
 assert.doesNotMatch(overview(), /Replacement drill/);
 state.backup.point.replacement = {index:"9007199254740991",ageSeconds:300,maxAgeSeconds:600,drillSeconds:1.5,voters:5,secretsResealed:2};
 assert.match(overview(), /Replacement drill 1.5s.*9007199254740991.*Archive age 300s \(limit 600s\).*5 voters.*2 Secrets resealed/);
+assert.doesNotMatch(overview(), /Seed boot/);
+state.backup.point.replacement.seedBootSeconds = 0.5;
+assert.match(overview(), /Seed boot and replication 0.5s/);
 `)
 }
 

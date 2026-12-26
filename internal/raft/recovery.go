@@ -20,13 +20,6 @@ func DecodeCheckpoint(raw []byte) (index uint64, data []byte, err error) {
 	return snap.Index, snap.Data, nil
 }
 
-// CheckRecoverySeed checks the final checkpoint, including the encoded
-// size after recovery changes, without publishing it to disk.
-func CheckRecoverySeed(index uint64, data []byte, peers []string) error {
-	_, err := encodeRecoverySeed(index, data, peers)
-	return err
-}
-
 func encodeRecoverySeed(index uint64, data []byte, peers []string) ([]byte, error) {
 	if index == 0 || index >= math.MaxInt64 || len(data) == 0 || len(peers) < 3 || len(peers)%2 == 0 {
 		return nil, errors.New("invalid recovery seed")

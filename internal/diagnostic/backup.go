@@ -29,4 +29,5 @@ type ReplacementPoint struct {
 	DrillSeconds    float64   `json:"drillSeconds"`
 	Voters          int       `json:"voters"`
 	SecretsResealed int       `json:"secretsResealed"`
+	SeedBootSeconds float64   `json:"seedBootSeconds,omitempty"`
 }
