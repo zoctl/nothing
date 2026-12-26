@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,85 @@ func TestWorkerEnroll(t *testing.T) {
 		t.Fatal("invalid or printed enrollment")
 	}
 }
+
+func TestWorkerRetire(t *testing.T) {
+	for command, name := range map[string]string{"credential": "builder", "enroll": "10.0.0.20"} {
+		t.Run(command, func(t *testing.T) {
+			dir := t.TempDir()
+			issued := filepath.Join(dir, "issued")
+			key := filepath.Join(issued, "worker.key")
+			keys := filepath.Join(dir, "worker.keys")
+			next := keys + ".new"
+			var out bytes.Buffer
+			run := func(args ...string) error {
+				return dispatch(t.Context(), &out, "worker", args)
+			}
+			if err := run(command, "-dir", issued, "-run", "build/13", name); err != nil {
+				t.Fatal(err)
+			}
+			record := string(snapshotRead(t, key))
+			policy, want := strings.TrimSpace(record), ""
+			if command == "credential" {
+				before := fmt.Sprintf("\r\n  keep\t%x  2000-01-01T00:00:00Z \r\n", sha256.Sum256([]byte("a")))
+				after := fmt.Sprintf(" \t\nother %x 2099-02-01T00:00:00Z build/14", sha256.Sum256([]byte("b")))
+				policy = before + "\t" + strings.ReplaceAll(policy, " ", "\t") + " \r\n" + after
+				want = before + after
+			}
+			snapshotWrite(t, keys, []byte(policy))
+			retire := func(dst string) error {
+				return run("retire", "-key", key, "-keys", keys, "-out", dst)
+			}
+			if err := retire(next); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := os.Stat(next); err != nil || st.Mode().Perm() != 0600 || string(snapshotRead(t, next)) != want {
+				t.Fatal("wrong replacement contents or permissions")
+			}
+			for _, dst := range []string{next, key, keys} {
+				if retire(dst) == nil {
+					t.Fatal("accepted existing output")
+				}
+			}
+			if out.Len() != 0 || string(snapshotRead(t, key)) != record || string(snapshotRead(t, keys)) != policy || string(snapshotRead(t, next)) != want {
+				t.Fatal("printed credentials or changed an existing file")
+			}
+		})
+	}
+}
+
+func TestWorkerRetireErrors(t *testing.T) {
+	dir := t.TempDir()
+	key, keys := filepath.Join(dir, "worker.key"), filepath.Join(dir, "worker.keys")
+	next := keys + ".new"
+	token, record, err := server.WorkerCredential("builder", time.Hour, "build/13")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Fields(record)[1]
+	snapshotWrite(t, key, []byte(record))
+	snapshotWrite(t, keys, []byte(record))
+	args := []string{"retire", "-key", key, "-keys", keys, "-out", next}
+	reject := func(args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := dispatch(t.Context(), &out, "worker", args)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error(), digest) || strings.Contains(err.Error(), token) {
+			t.Fatal("accepted invalid retirement or leaked a credential")
+		}
+		if _, err := os.Lstat(next); !os.IsNotExist(err) {
+			t.Fatal("published invalid replacement")
+		}
+	}
+	reject(args[:5]...)
+	reject(append(args, "-key", key)...)
+	reject(append(args, token)...)
+	snapshotWrite(t, keys, []byte(record+record))
+	reject(args...)
+	snapshotWrite(t, key, []byte(token))
+	snapshotWrite(t, keys, []byte(record))
+	reject(args...)
+}
+
 func TestWorkspaceCredential(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "worker")
 	var out bytes.Buffer

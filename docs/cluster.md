@@ -96,8 +96,8 @@ On Linux, set `requireEmptyCgroup: true` in `agent.yaml` to require a
 working cgroup v2 setup. Don't combine it with `cgroup: off`. Upgrade
 both parts before adding the key: older versions reject unknown fields.
 
-Except during a [trial](#try-a-supervisor-once) or an incoming
-[handoff](#hand-off-one-running-service), the supervisor still tries to
+Except during a [trial](#try-a-supervisor-once) or in
+[handoff mode](#hand-off-one-running-service), the supervisor still tries to
 stop leftover runs on startup. After that
 sweep it requires `populated 0` in the node's `cgroup.events` before the
 first heartbeat, assignment watch or offline start. If the subtree is
@@ -254,14 +254,26 @@ A refusal before exec leaves the old supervisor in charge. After exec
 there's no automatic rollback. A changed assignment, child exit or lost
 leader can make the new supervisor exit before it reports or sweeps. The
 child may survive outside the systemd unit or lose its output reader.
-`Restart=always` then starts a **cold** supervisor, which can kill the
-child in the startup sweep and relaunch it. In containerd handoff mode,
-a cold startup refuses to sweep if it can't confirm the namespace has
-no containers. A fresh handoff launch also waits for an empty namespace.
-Neither adopts an orphan by name. Keep the node cordoned on failure.
-Check the journal, `ctr -n web-only tasks ls`, containers and cgroup
-before intervening. Don't start a second copy or assume the old process
-is fenced.
+`Restart=always` then starts a cold supervisor. With `-handoff` it won't
+kill or adopt surviving processes. It checks for `populated 0` in the
+node's `cgroup.events` before and after removing empty cgroup directories.
+A failed check or removal stops startup before the first heartbeat. This
+can leave a node unavailable until an operator resolves the leftovers.
+Starting without `-handoff` restores the usual startup sweep. Older
+handoff builds can also kill leftovers on restart. Check the installed
+binary before relying on these safeguards.
+
+In containerd handoff mode the supervisor also checks the private namespace
+before cold startup and each fresh launch. `ctr containers ls -q` must list nothing
+and `ctr tasks ls` must print only the `TASK PID STATUS` header. Both
+commands share a five-second timeout. A failed check or even a stopped
+task without a container blocks startup or launch. These checks don't
+lock the namespace or fence processes that `ctr` can't see. Neither path
+adopts or signals an unknown task by name.
+
+Keep the node cordoned on failure. Check the journal,
+`ctr -n web-only tasks ls`, containers and cgroup before intervening.
+Don't start a second copy or assume the old process is fenced.
 
 ## Try a supervisor once
 
@@ -728,9 +740,11 @@ To dedicate a fresh machine to one trusted `workspace: true` Workflow Run:
    UID, not the Workflow name or Run number alone. Install the line on
    every server and provision the worker as above. Keep its clock and the
    servers' clocks in sync. Allow time for any approval waits.
-4. After completion, cancellation or expiry, remove the line everywhere,
-   stop the host and dispose of its disk. Use a new identity and key for
-   a rerun. Never retarget a digest or reuse records after recovery.
+4. After completion, cancellation or expiry, stop or isolate the host.
+   Use [nothing worker retire](cli.md#retire-a-one-run-credential) to
+   prepare a file without that line. Install it on every server and
+   dispose of the worker's disk. Use a new identity and key for a rerun.
+   Never retarget a digest or reuse records after recovery.
 
 The server sets `status.workspaceRun` on the Node. Only matching workspace
 Jobs can land there, not every-node work or maintenance. Once the Run

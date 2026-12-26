@@ -146,6 +146,44 @@ func TestCgroupStartupCheck(t *testing.T) {
 	})
 }
 
+func TestHandoffColdCgroup(t *testing.T) {
+	for _, runtime := range []string{"exec", "containerd"} {
+		t.Run(runtime, func(t *testing.T) {
+			dir := t.TempDir()
+			a := handoffAgent(t, dir, &Watch{})
+			if runtime == "containerd" {
+				a.cfg.Runtimes = []Runtime{fakeAttached(t, dir)}
+			}
+			root := filepath.Join(a.cg.mount, a.cg.base)
+			kill := filepath.Join(root, "leftover", "cgroup.kill")
+			handoffFile(t, kill, "untouched")
+			for _, data := range []string{"populated 1\n", "populated unknown\n", "populated 0\n"} {
+				// The ordinary file in leftover also simulates a failed
+				// rmdir after an empty check. Never fall back to killing.
+				handoffFile(t, filepath.Join(root, "cgroup.events"), data)
+				if err := a.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "handoff: cold startup") {
+					t.Fatal("expected refusal before heartbeat", err)
+				}
+				if got, err := os.ReadFile(kill); err != nil || string(got) != "untouched" {
+					t.Fatal("swept an unknown process")
+				}
+			}
+			if err := os.Remove(kill); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(root, "leftover", "leaf"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.cg.prepareHandoff(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "leftover")); !os.IsNotExist(err) {
+				t.Fatal("stale group not removed")
+			}
+		})
+	}
+}
+
 // A run an agent that crashed left in its cgroup is ended by the next.
 func TestCgroupSweepEndsLeftovers(t *testing.T) {
 	mount := fakeCgroups(t, "cpu memory")

@@ -78,6 +78,90 @@ func TestWorkerKeys(t *testing.T) {
 	}
 }
 
+func TestRetireExpiredWorkerKey(t *testing.T) {
+	dir := t.TempDir()
+	key, keys := dir+"/worker.key", dir+"/worker.keys"
+	expired := "alice " + tokenHash("a") + " 2000-01-01T00:00:00Z build/13\n"
+	keep := "bob " + tokenHash("b") + " " + futureExpiry + " build/14\n"
+	replaceWorkerKeys(t, key, expired)
+	replaceWorkerKeys(t, keys, expired+keep)
+	got, err := RetireWorkerKey(key, keys)
+	if err != nil || string(got) != keep {
+		t.Fatal("failed to remove expired record")
+	}
+}
+
+func TestRetireWorkerKeyRejectsInvalidRecords(t *testing.T) {
+	dir := t.TempDir()
+	key, keys := filepath.Join(dir, "worker.key"), filepath.Join(dir, "worker.keys")
+	digest := tokenHash("a")
+	ordinary := "alice " + digest + " " + futureExpiry + "\n"
+	line := strings.TrimSpace(ordinary) + " build/13\n"
+	other := "bob " + tokenHash("b") + " " + futureExpiry + " build/14\n"
+	for name, tc := range map[string]struct{ key, policy string }{
+		"empty key":        {"", line},
+		"multiple keys":    {line + other, line + other},
+		"ordinary":         {ordinary, ordinary},
+		"missing":          {line, other},
+		"shortened":        {line, strings.Replace(line, futureExpiry, "2000-01-01T00:00:00Z", 1)},
+		"changed name":     {line, strings.Replace(line, "alice", "other", 1)},
+		"rotated":          {line, strings.Replace(line, digest, tokenHash("new"), 1)},
+		"renewed":          {line, strings.Replace(line, "2099", "2100", 1)},
+		"changed run":      {line, strings.Replace(line, "build", "test", 1)},
+		"stale UID":        {line, strings.Replace(line, "build/13", "build/14", 1)},
+		"missing pin":      {line, ordinary},
+		"duplicate match":  {line, line + line},
+		"duplicate name":   {line, line + other + strings.Replace(other, tokenHash("b"), tokenHash("c"), 1)},
+		"duplicate digest": {line, line + other + strings.Replace(other, "bob", "carol", 1)},
+		"invalid name":     {line, line + strings.Replace(other, "bob", "bad.name", 1)},
+		"invalid digest":   {line, line + strings.Replace(other, tokenHash("b"), "bad", 1)},
+		"invalid expiry":   {line, line + strings.Replace(other, "Z", "+00:00", 1)},
+		"invalid pin":      {line, line + strings.Replace(other, "build/14", "build/01", 1)},
+		"extra field":      {line, line + strings.TrimSpace(other) + " extra"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			replaceWorkerKeys(t, key, tc.key)
+			replaceWorkerKeys(t, keys, tc.policy)
+			if got, err := RetireWorkerKey(key, keys); err == nil || got != nil || strings.Contains(err.Error(), digest) {
+				t.Fatal("accepted invalid retirement or disclosed a digest")
+			}
+		})
+	}
+}
+
+func TestRetireWorkerKeyRejectsUnsafeFiles(t *testing.T) {
+	dir := t.TempDir()
+	key, keys := filepath.Join(dir, "worker.key"), filepath.Join(dir, "worker.keys")
+	line := "alice " + tokenHash("a") + " " + futureExpiry + " build/13\n"
+	reject := func(a, b string) {
+		t.Helper()
+		if got, err := RetireWorkerKey(a, b); err == nil || got != nil {
+			t.Fatal("accepted unsafe input")
+		}
+	}
+	replaceWorkerKeys(t, key, line)
+	replaceWorkerKeys(t, keys, line)
+	reject(key, key)
+	for _, path := range []string{key, keys} {
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		reject(key, keys)
+		replaceWorkerKeys(t, path, line+strings.Repeat(" ", maxPolicyBytes))
+		reject(key, keys)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		reject(key, keys)
+		if err := os.Symlink("original", path); err != nil {
+			t.Fatal(err)
+		}
+		replaceWorkerKeys(t, filepath.Join(dir, "original"), line)
+		reject(key, keys)
+		replaceWorkerKeys(t, path, line)
+	}
+}
+
 func TestWorkerPlacementKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys")
 	s := &Server{store: store.New(), beats: map[string]time.Time{}, workerBeats: map[string]string{},

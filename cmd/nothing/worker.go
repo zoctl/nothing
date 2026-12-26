@@ -13,6 +13,9 @@ import (
 )
 
 func workerCredential(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "retire" {
+		return workerRetire(ctx, args[1:])
+	}
 	fs := flag.NewFlagSet("worker credential", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "")
@@ -29,7 +32,7 @@ func workerCredential(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "enroll" {
 		mint = server.EnrollmentCredential
 	} else if len(args) == 0 || args[0] != "credential" {
-		return errors.New("expected worker credential or worker enroll")
+		return errors.New("expected worker credential, worker enroll or worker retire")
 	}
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 1 || *dir == "" || filepath.Clean(*dir) != *dir {
 		return errors.New("usage: nothing worker credential|enroll -dir NEW [-ttl 24h] [-run NAME/UID] NAME|IP")
@@ -48,4 +51,31 @@ func workerCredential(ctx context.Context, args []string) error {
 		return err
 	}
 	return publishSnapshot(ctx, filepath.Join(*dir, "worker.key"), []byte(record))
+}
+
+func workerRetire(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("worker retire", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	usage := errors.New("usage: nothing worker retire -key worker.key -keys worker.keys -out NEW")
+	paths := map[string]string{}
+	for _, name := range []string{"key", "keys", "out"} {
+		fs.Func(name, "", func(path string) error {
+			if path == "" || filepath.Clean(path) != path || paths[name] != "" {
+				return usage
+			}
+			paths[name] = path
+			return nil
+		})
+	}
+	if fs.Parse(args) != nil || fs.NArg() != 0 || len(paths) != 3 {
+		return usage
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	policy, err := server.RetireWorkerKey(paths["key"], paths["keys"])
+	if err != nil {
+		return err
+	}
+	return publishSnapshot(ctx, paths["out"], policy)
 }

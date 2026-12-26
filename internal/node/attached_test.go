@@ -1,11 +1,13 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 )
@@ -50,7 +52,12 @@ case "$1 $2" in
  'containers info')
   test "$3" = "$(cat id)"
   printf '{"ID":"%s","Image":"%s","Labels":{"nothing.id":"%s"}}\n' "$3" "$(cat image)" "$(cat label)";;
- 'tasks ls') echo 'TASK PID STATUS'; echo "$(cat id) 999999 RUNNING";;
+ 'tasks ls')
+  if test -f block-tasks; then exec sleep 10; fi
+  if test -f tasks; then cat tasks; exit 0; fi
+  printf 'TASK\tPID    STATUS\n'
+  if test -f fail-tasks; then exit 1; fi
+  if test -f id; then echo "$(cat id) 999999 RUNNING"; fi;;
  'tasks kill') test "$5" = "$(cat id)"; case "$4" in SIGUSR1|SIGTERM) kill -"${4#SIG}" "$(cat pid)";; esac;;
  'tasks rm') :;;
  'containers rm') test "$3" = "$(cat id)"; rm id;;
@@ -80,18 +87,71 @@ func TestHandoffContainerRestrictions(t *testing.T) {
 			t.Fatal("accepted", r)
 		}
 	}
+}
+
+func TestHandoffNamespace(t *testing.T) {
+	for _, tc := range []struct{ name, file, value string }{
+		{"container", "id", "earlier"},
+		{"running", "tasks", "TASK PID STATUS\norphan 123 RUNNING\n"},
+		{"stopped", "tasks", "TASK PID STATUS\norphan 0 STOPPED\n"},
+		{"bad header", "tasks", "TASK PID STATE\n"},
+		{"split header", "tasks", "TASK PID\nSTATUS\n"},
+		{"empty output", "tasks", ""},
+		{"failed inspection", "fail-tasks", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			c := fakeAttached(t, dir)
+			handoffFile(t, filepath.Join(dir, tc.file), tc.value)
+			l := &launch{Cgroup: &cgroup{}, User: attachedRun().User, Dir: dir}
+			if err := c.prepareAttached(l); err == nil || !strings.Contains(err.Error(), "empty namespace") || l.attached != nil {
+				t.Fatal("fresh launch should refuse", err)
+			}
+			a := handoffAgent(t, dir, &Watch{})
+			a.cfg.Runtimes = []Runtime{c}
+			kill := filepath.Join(a.cg.mount, a.cg.base, "leftover", "cgroup.kill")
+			handoffFile(t, kill, "untouched")
+			if err := a.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "empty namespace") {
+				t.Fatal("cold startup should refuse before sweep", err)
+			}
+			if got, err := os.ReadFile(kill); err != nil || string(got) != "untouched" {
+				t.Fatal("swept unknown task")
+			}
+			want := "containers ls -q\n"
+			if tc.file != "id" {
+				want += "tasks ls\n"
+			}
+			if calls, err := os.ReadFile(filepath.Join(dir, "calls")); err != nil || string(calls) != want+want {
+				t.Fatalf("unexpected ctr calls: %q (%v)", calls, err)
+			}
+		})
+	}
+}
+
+func TestHandoffTaskInspectionCanceled(t *testing.T) {
 	dir := t.TempDir()
 	c := fakeAttached(t, dir)
-	handoffFile(t, filepath.Join(dir, "id"), "earlier")
-	if c.prepareAttached(&launch{Cgroup: &cgroup{}, User: attachedRun().User, Dir: dir}) == nil {
-		t.Fatal("ignored existing container")
-	}
+	handoffFile(t, filepath.Join(dir, "block-tasks"), "")
 	a := handoffAgent(t, dir, &Watch{})
 	a.cfg.Runtimes = []Runtime{c}
 	kill := filepath.Join(a.cg.mount, a.cg.base, "leftover", "cgroup.kill")
 	handoffFile(t, kill, "untouched")
-	if err := a.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "empty namespace") {
-		t.Fatal("cold startup should refuse before sweep", err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	waitFor(t, "task inspection", func() bool {
+		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		return strings.Contains(string(calls), "tasks ls\n")
+	})
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "empty namespace") {
+			t.Fatal("canceled inspection should refuse startup", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task inspection ignored cancellation")
 	}
 	if got, err := os.ReadFile(kill); err != nil || string(got) != "untouched" {
 		t.Fatal("swept unknown task")

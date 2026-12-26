@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,13 +48,20 @@ func transferRun(r spec.Run) bool {
 
 const attachedPrefix = "nothing-handoff-"
 
-// A lost ctr can leave a running task. Fail before the cold startup
-// sweep and check again before every fresh launch, including restarts.
+var emptyTaskList = regexp.MustCompile(`^TASK[ \t]+PID[ \t]+STATUS$`)
+
+// An empty container list alone doesn't confirm the task list is empty.
+// Check both on cold startup and every fresh launch, including restarts.
 func (c containerd) requireEmpty(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	bad := errors.New("containerd handoff needs a confirmed empty namespace")
 	if out, err := c.ctl(ctx, "containers", "ls", "-q"); err != nil || out != "" {
-		return errors.New("containerd handoff needs a confirmed empty namespace")
+		return bad
+	}
+	tasks, err := c.ctl(ctx, "tasks", "ls")
+	if err != nil || ctx.Err() != nil || !emptyTaskList.MatchString(tasks) {
+		return bad
 	}
 	return nil
 }

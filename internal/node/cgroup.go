@@ -22,8 +22,8 @@ import (
 //
 // The tree sits beside systemd's, as containerd's own /k8s.io does, not
 // inside the agent's service: systemd leaves it alone, and an agent that
-// stops ends its runs itself. One that crashed leaves them, and the next
-// agent's sweep ends them.
+// stops ends its runs itself. After a crash the next agent normally
+// ends them, except in handoff mode.
 type cgroups struct {
 	mount       string // where cgroup2 is mounted
 	base        string // the node's, from mount: /<parent>/<node>
@@ -174,6 +174,38 @@ func (c *cgroups) instance(name string, l cgLimits) (*cgroup, error) {
 		cgwrite(g.dir, "memory.swap.max", swap)
 	}
 	return g, nil
+}
+
+// Empty directories from an old assignment would prevent a later handoff.
+// Only rmdir them: if a process races the check, the kernel refuses removal.
+func (c *cgroups) prepareHandoff() error {
+	if err := c.checkEmpty(); err != nil {
+		return err
+	}
+	if err := pruneEmptyGroups(filepath.Join(c.mount, c.base)); err != nil {
+		return err
+	}
+	return c.checkEmpty()
+}
+
+func pruneEmptyGroups(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		child := filepath.Join(dir, entry.Name())
+		if err := pruneEmptyGroups(child); err != nil {
+			return err
+		}
+		if err := syscall.Rmdir(child); err != nil {
+			return &os.PathError{Op: "rmdir", Path: child, Err: err}
+		}
+	}
+	return nil
 }
 
 // sweep ends every instance an earlier agent left in the node's cgroup.

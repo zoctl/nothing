@@ -371,12 +371,17 @@ func (a *Agent) Run(ctx context.Context) error {
 					}
 				}
 			}
-		}
-		// Nothing runs here yet: what's in the cgroups is an earlier agent's.
-		a.cg.sweep()
-		if a.cfg.RequireEmptyCgroup {
-			if err := a.cg.checkEmpty(); err != nil {
-				return fmt.Errorf("requireEmptyCgroup: startup sweep: %w", err)
+			// A failed exec handoff can leave the old workload alive even
+			// though this cold supervisor has no handle to it.
+			if err := a.cg.prepareHandoff(); err != nil {
+				return fmt.Errorf("supervisor handoff: cold startup: %w", err)
+			}
+		} else {
+			a.cg.sweep()
+			if a.cfg.RequireEmptyCgroup {
+				if err := a.cg.checkEmpty(); err != nil {
+					return fmt.Errorf("requireEmptyCgroup: startup sweep: %w", err)
+				}
 			}
 		}
 	}

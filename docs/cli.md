@@ -470,6 +470,32 @@ the servers' file, not encoded in the worker token. Don't copy the digest
 into a fixed enrollment if you need it to expire. If the command fails,
 discard any partial output and use a new directory.
 
+### Retire a one-run credential
+
+```sh
+nothing worker retire -key build-7-key/worker.key -keys worker.keys -out worker.keys.new
+```
+
+Run offline as the trusted provisioner. Use the saved `worker.key` from
+`credential` or `enroll` with `-run`, not the token, and the current complete
+policy. Use separate private regular files (at most 1 MiB each) in a trusted
+directory. The command prints neither file and creates a new `0600` file.
+It never overwrites a file or edits the live policy.
+
+The name, digest, UTC expiry and Run name/UID must all match, even after
+expiry. Missing, rotated, renewed or ordinary credentials fail, as do
+malformed records and duplicate names or digests. All other lines stay
+byte-for-byte unchanged.
+Removing the only line leaves an empty policy, which disables all scoped
+workers. The command checks record syntax, not server placement, enrollment
+addresses, Run status or whether the policy is current.
+
+Serialize all policy changes from reading the current file through installing
+and verifying the replacement on **every server**, including followers. Use
+atomic rename on each server. A stale copy can restore revoked access. The
+command doesn't distribute the file, fence the worker or destroy the machine.
+Stop or isolate the host and dispose of its disk separately.
+
 ## Promote a Route
 
 ```sh

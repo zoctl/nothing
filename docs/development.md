@@ -59,8 +59,10 @@ exec and cleanup on failure with files in place of systemd listeners. The
 socket tests use fake listeners, not a live systemd unit.
 `TestContainerdHandoff` uses a fake attached `ctr`, simulated
 process records and cgroups. It checks refusal on identity changes,
-resumed signals, cleanup and the image GC hold. It doesn't exercise a
-real daemon or shim. Test those separately on a disposable Linux node
+resumed signals, cleanup and the image GC hold. `TestHandoffNamespace`
+and `TestHandoffColdCgroup` check that a cold supervisor won't kill
+leftovers, including a simulated task with no container. The tests don't
+exercise a real daemon or shim. Test those on a disposable Linux node
 before relying on a particular version of `ctr`.
 
 For exec, to use real placement and a user change instead of a simulated

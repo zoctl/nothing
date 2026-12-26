@@ -172,4 +172,14 @@ spec:
 	if len(watch(w.Index).Objects) != 0 || serve(h, "POST", beat, token, hb).Code != 403 || serve(h, "POST", status, token, []node.StatusUpdate{update(first)}).Code != 403 {
 		t.Fatal("workspace access survived cancellation")
 	}
+	key := dir + "/worker.key"
+	replaceWorkerKeys(t, key, newLine)
+	policy, err := RetireWorkerKey(key, keys)
+	if err != nil || len(policy) != 0 {
+		t.Fatal("could not retire last key", err)
+	}
+	replaceWorkerKeys(t, keys, string(policy))
+	if serve(h, "GET", base+"watch", token, nil).Code != 401 || serve(h, "POST", beat, token, hb).Code != 401 {
+		t.Fatal("accepted retired credential")
+	}
 }

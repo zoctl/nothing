@@ -101,54 +101,113 @@ func parseWorkerKeys(data []byte, placements Workers) Workers {
 	return (*WorkerNetwork)(nil).parse(data, placements)
 }
 
-func (n *WorkerNetwork) parse(data []byte, placements Workers) Workers {
-	addresses := map[string]bool{}
-	active := Workers{}
-	hashes := map[string]bool{}
+type workerKeyRecord struct {
+	name, digest, run string
+	expires           time.Time
+}
+
+// scanWorkerKeys checks the file format and uniqueness independently of
+// placement. The byte range includes the line ending, if any.
+func scanWorkerKeys(data []byte, visit func(workerKeyRecord, int, int) bool) bool {
+	names, hashes := map[string]bool{}, map[string]bool{}
 	const utc = "2006-01-02T15:04:05Z"
+	end := 0
 	for line := range strings.Lines(string(data)) {
+		start := end
+		end += len(line)
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
 		if len(fields) < 3 || len(fields) > 4 {
-			return nil
+			return false
 		}
-		name, hash := fields[0], fields[1]
-		worker, known := placements[name]
-		if n != nil {
-			worker, known = n.placement(name)
-			if !known || addresses[worker.Address] {
-				return nil
+		key := workerKeyRecord{name: fields[0], digest: fields[1]}
+		if spec.ValidName(key.name, 63) != nil || names[key.name] || !hex256(key.digest) || hashes[key.digest] {
+			return false
+		}
+		names[key.name], hashes[key.digest] = true, true
+		if len(fields) == 4 {
+			key.run = fields[3]
+			if !validWorkspaceRun(key.run) {
+				return false
 			}
-			addresses[worker.Address] = true
-		}
-		_, duplicate := active[name]
-		if !known || duplicate || !hex256(hash) || hashes[hash] {
-			return nil
-		}
-		if worker.WorkspaceOnly != (len(fields) == 4) {
-			return nil
-		}
-		if worker.WorkspaceOnly {
-			if !validWorkspaceRun(fields[3]) {
-				return nil
-			}
-			worker.workspaceRun = fields[3]
-		}
-		if n != nil && name != enrollmentName(worker.IP, hash, worker.workspaceRun) {
-			return nil
 		}
 		expires, err := time.Parse(utc, fields[2])
 		if err != nil || expires.Format(utc) != fields[2] || expires.IsZero() {
-			return nil
+			return false
 		}
-		worker.TokenSHA256 = hash
-		worker.expires = expires
-		active[name] = worker
-		hashes[hash] = true
+		key.expires = expires
+		if !visit(key, start, end) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *WorkerNetwork) parse(data []byte, placements Workers) Workers {
+	addresses := map[string]bool{}
+	active := Workers{}
+	ok := scanWorkerKeys(data, func(key workerKeyRecord, _, _ int) bool {
+		worker, known := placements[key.name]
+		if n != nil {
+			worker, known = n.placement(key.name)
+			if !known || addresses[worker.Address] || key.name != enrollmentName(worker.IP, key.digest, key.run) {
+				return false
+			}
+			addresses[worker.Address] = true
+		}
+		if !known || worker.WorkspaceOnly != (key.run != "") {
+			return false
+		}
+		worker.TokenSHA256 = key.digest
+		worker.expires = key.expires
+		worker.workspaceRun = key.run
+		active[key.name] = worker
+		return true
+	})
+	if !ok {
+		return nil
 	}
 	return active
+}
+
+// RetireWorkerKey prepares a replacement policy offline. It does not check
+// placements or install the result.
+func RetireWorkerKey(keyPath, keysPath string) ([]byte, error) {
+	keyInfo, keyErr := os.Lstat(keyPath)
+	keysInfo, keysErr := os.Lstat(keysPath)
+	if keyErr != nil || keysErr != nil || !keyInfo.Mode().IsRegular() || !keysInfo.Mode().IsRegular() ||
+		os.SameFile(keyInfo, keysInfo) {
+		return nil, errors.New("need separate regular worker.key and worker.keys files")
+	}
+	data, ok := readPrivatePolicy(keyPath)
+	var target workerKeyRecord
+	valid := ok && scanWorkerKeys(data, func(key workerKeyRecord, _, _ int) bool {
+		if target.name != "" {
+			return false
+		}
+		target = key
+		return true
+	})
+	if !valid || target.run == "" {
+		return nil, errors.New("worker.key must be a private file with one Run-pinned credential")
+	}
+	policy, ok := readPrivatePolicy(keysPath)
+	var start, end int
+	valid = ok && scanWorkerKeys(policy, func(key workerKeyRecord, lo, hi int) bool {
+		if key == target {
+			start, end = lo, hi
+		}
+		return true // Validate the rest of the policy even after a match.
+	})
+	if !valid {
+		return nil, errWorkerKeys
+	}
+	if end == 0 {
+		return nil, errors.New("no exact one-run credential match in worker.keys")
+	}
+	return append(policy[:start], policy[end:]...), nil
 }
 
 func (s *Server) activeWorkers() Workers {
