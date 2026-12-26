@@ -29,7 +29,10 @@ one before anything is made public. Only the latest release is fixed.
 - [Scoped workers](docs/cluster.md#scoped-workers) can see their assigned
   workloads and referenced keys and can report arbitrary results for them.
   Trust the host with those workloads. Unscoped agents still have root
-  access to the cluster. Protect the enrollment file like a credential.
+  access to the cluster. Protect both enrollment files like credentials.
+  [Expiry and live revocation](docs/cluster.md#expiring-worker-credentials)
+  apply on each server separately. They don't stop running work, erase
+  local data or change the callback credential accepted by the worker.
 - Without `tls` everything is plain HTTP, the token in every request with
   it (`docs/tls.md`).
 - The ingress is HTTP. What terminates TLS for the outside goes in front

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zoctl/nothing/internal/node"
 	"github.com/zoctl/nothing/internal/spec"
@@ -23,7 +24,8 @@ import (
 type Workers map[string]Worker
 
 type Worker struct {
-	TokenSHA256 string            `json:"tokenSHA256"`
+	TokenSHA256 string `json:"tokenSHA256,omitempty"`
+	expires     time.Time
 	Address     string            `json:"address"`
 	IP          string            `json:"ip"`
 	Labels      map[string]string `json:"labels,omitempty"`
@@ -35,16 +37,23 @@ type Worker struct {
 	Memory      int               `json:"memory"`
 }
 
-func (ws Workers) Validate(id string, peers []string) error {
+func (ws Workers) Validate(id string, peers []string, keysFile string) error {
+	if keysFile != "" && len(ws) == 0 {
+		return errors.New("workerKeysFile requires workersFile")
+	}
 	hashes, addresses := map[string]bool{}, map[string]bool{}
 	for name, w := range ws {
 		if err := spec.ValidName(name, 63); err != nil {
 			return fmt.Errorf("workers: %w", err)
 		}
-		if !hex256(w.TokenSHA256) || hashes[w.TokenSHA256] {
-			return fmt.Errorf("workers.%s: need a unique lower-case tokenSHA256", name)
+		if keysFile == "" {
+			if !hex256(w.TokenSHA256) || hashes[w.TokenSHA256] {
+				return fmt.Errorf("workers.%s: need a unique lower-case tokenSHA256", name)
+			}
+			hashes[w.TokenSHA256] = true
+		} else if w.TokenSHA256 != "" {
+			return errors.New("omit tokenSHA256 in workersFile when using workerKeysFile")
 		}
-		hashes[w.TokenSHA256] = true
 		addr, err := netip.ParseAddrPort(w.Address)
 		ip, ipErr := netip.ParseAddr(w.IP)
 		if err != nil || addr.Port() == 0 || addr.String() != w.Address || addr.Addr().IsUnspecified() ||
@@ -61,6 +70,12 @@ func (ws Workers) Validate(id string, peers []string) error {
 			default:
 				return fmt.Errorf("workers.%s: invalid runtime", name)
 			}
+		}
+	}
+	if keysFile != "" {
+		var keys workerKeyCache
+		if keys.load(keysFile, ws) == nil {
+			return errWorkerKeys
 		}
 	}
 	return nil
@@ -104,8 +119,10 @@ func (s *Server) WithWorkers(other http.Handler) http.Handler {
 		name := ""
 		if r.TLS != nil && ValidWorkerToken(token) && len(r.Header.Values("Authorization")) == 1 {
 			hash := tokenHash(token)
-			for n, worker := range s.cfg.Workers {
-				if subtle.ConstantTimeCompare([]byte(hash), []byte(worker.TokenSHA256)) == 1 {
+			active := s.activeWorkers()
+			now := time.Now()
+			for n, worker := range active {
+				if subtle.ConstantTimeCompare([]byte(hash), []byte(worker.TokenSHA256)) == 1 && worker.validAt(now) {
 					name = n
 				}
 			}
@@ -157,14 +174,18 @@ func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		index := s.store.KindIndex(kinds...)
-		if index != 0 && asked == index && r.URL.Query().Get("unchanged") != "" {
-			writeJSON(w, index, node.Watch{Index: index, Unchanged: true})
+		out := node.Watch{Index: index, Unchanged: index != 0 && asked == index && r.URL.Query().Get("unchanged") != ""}
+		if !out.Unchanged {
+			out.Objects = s.workerObjects(r.PathValue("name"))
+		}
+		// A long poll can outlive the key. Check it again before returning
+		// even an unchanged response, which extends the agent's lease.
+		if !s.workerStillActive(w, r) {
 			return
 		}
-		objects := s.workerObjects(r.PathValue("name"))
 		// Don't mix an old grant with new data from a later write.
 		if index == s.store.KindIndex(kinds...) && s.raft.Ready() {
-			writeJSON(w, index, node.Watch{Index: index, Objects: objects})
+			writeJSON(w, index, out)
 			return
 		}
 	}
@@ -249,7 +270,11 @@ func (s *Server) callback(req *http.Request, name string) (*http.Response, error
 			if worker.Address != req.URL.Host {
 				return nil, errors.New("worker address changed")
 			}
-			token = callbackToken(worker.TokenSHA256, name)
+			active := s.activeWorkers()[name]
+			if !active.validAt(time.Now()) {
+				return nil, errors.New("worker credential unavailable")
+			}
+			token = callbackToken(active.TokenSHA256, name)
 		} else {
 			token = CallbackToken(token, name)
 		}

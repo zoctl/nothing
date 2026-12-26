@@ -15,7 +15,10 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-func TestStaticWorkers(t *testing.T) {
+func TestStaticWorkers(t *testing.T)     { testWorkers(t, false) }
+func TestWorkerKeyRotation(t *testing.T) { testWorkers(t, true) }
+
+func testWorkers(t *testing.T, rotate bool) {
 	a, b := workerPrefix+strings.Repeat("a", 64), workerPrefix+strings.Repeat("b", 64)
 	ws := Workers{}
 	for name, token := range map[string]string{"alice": a, "bob": b} {
@@ -25,11 +28,22 @@ func TestStaticWorkers(t *testing.T) {
 		}
 		ws[name] = Worker{TokenSHA256: tokenHash(token), Address: ip + ":4650", IP: ip, Labels: map[string]string{"pool": name}, OS: "linux", Arch: "arm64", Runtimes: []string{"exec"}, CPU: 1000, Memory: 512}
 	}
+	if rotate {
+		for name, worker := range ws {
+			worker.TokenSHA256 = ""
+			ws[name] = worker
+		}
+	}
 	peers := []string{"s1:4650", "s2:4650", "s3:4650"}
 	m := &mem{h: map[string]http.Handler{}}
 	ss := map[string]*Server{}
 	for _, id := range peers {
-		s, err := New(Config{ID: id, Peers: peers, Dir: t.TempDir(), Token: tok, HTTP: &http.Client{Transport: m}, Scheme: "https", Workers: ws, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
+		cfg := Config{ID: id, Peers: peers, Dir: t.TempDir(), Token: tok, HTTP: &http.Client{Transport: m}, Scheme: "https", Workers: ws, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond}
+		if rotate {
+			cfg.WorkerKeysFile = cfg.Dir + "/keys"
+			replaceWorkerKeys(t, cfg.WorkerKeysFile, "")
+		}
+		s, err := New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,13 +78,22 @@ func TestStaticWorkers(t *testing.T) {
 		}
 		return rec
 	}
+	if rotate {
+		request(a, "GET", "/v1/watch", nil, 401)
+		// A follower cannot authorize a key the leader doesn't know.
+		replaceWorkerKeys(t, f.cfg.WorkerKeysFile, workerLines(a, b))
+		request(a, "GET", "/v1/watch", nil, 401)
+		for _, peer := range ss {
+			replaceWorkerKeys(t, peer.cfg.WorkerKeysFile, workerLines(a, b))
+		}
+	}
 	for _, path := range []string{"/v1/watch/../status", "/v1/objects/Secret/db?reveal=1", "/v1/status", "/v1/metrics", "/v1/targets", "/v1/agent/top", "/v1/top", "/v1/instances/x/logs"} {
 		request(a, "GET", path, nil, 403)
 	}
 	for _, path := range []string{"/v1/nodes/bob/heartbeat", "/v1/nodes/bob/status", "/v1/nodes/alice/spec", "/v1/nodes/alice/gc", "/v1/agent/gc", "/v1/watch", "/v1/apply", "/v1/workflows/w/run", "/v1/certificates", "/v1/raft/join", "/v1/raft/vote", "/v1/kv", "/v1/kv/keepalive"} {
 		request(a, "POST", path, nil, 403)
 	}
-	for _, bad := range []string{workerPrefix + strings.Repeat("0", 64), ws["alice"].TokenSHA256, CallbackToken(a, "alice")} {
+	for _, bad := range []string{workerPrefix + strings.Repeat("0", 64), tokenHash(a), CallbackToken(a, "alice")} {
 		request(bad, "GET", "/v1/watch?kinds=Secret", nil, 401)
 	}
 	plain := httptest.NewRequest("GET", "/v1/watch", nil)
@@ -225,6 +248,9 @@ spec:
 	}
 	if len(seen) != 3 {
 		t.Fatal("missing callbacks")
+	}
+	if rotate {
+		testWorkerRevocation(t, s, f, m, a, b, watch(0).Index)
 	}
 	if status(node.StatusUpdate{Name: one.Name, UID: one.UID, Status: spec.InstanceStatus{Phase: spec.PhaseSucceeded}}) != 1 || status(live) != 0 {
 		t.Fatal("terminal status not protected")

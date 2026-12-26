@@ -35,7 +35,8 @@ type Config struct {
 	Peers             []string // every server's host:port, this one included
 	Dir               string   // Raft's directory
 	Token             string   // cluster token; also keys the secrets
-	Workers           Workers  // static enrollments, identical on every server
+	Workers           Workers  // trusted placements, identical on every server
+	WorkerKeysFile    string   // optional, active credentials for those workers
 	BackupTokenSHA256 string   // optional, only for TLS checkpoint export
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
@@ -64,11 +65,12 @@ type Config struct {
 }
 
 type Server struct {
-	cfg    Config
-	raft   *raft.Node
-	store  *store.Store
-	seal   *sealer
-	export sync.Mutex // at most one checkpoint in memory for download
+	cfg        Config
+	raft       *raft.Node
+	store      *store.Store
+	seal       *sealer
+	export     sync.Mutex // at most one checkpoint in memory for download
+	workerKeys workerKeyCache
 
 	mu          sync.Mutex
 	beats       map[string]time.Time
@@ -92,11 +94,11 @@ func New(cfg Config) (*Server, error) {
 	if err := ValidateBackup(cfg.Token, cfg.BackupTokenSHA256, cfg.Scheme == "https"); err != nil {
 		return nil, err
 	}
-	if len(cfg.Workers) > 0 {
-		if cfg.Scheme != "https" || cfg.Token == "" || IsWorkerToken(cfg.Token) {
+	if len(cfg.Workers) > 0 || cfg.WorkerKeysFile != "" {
+		if cfg.Scheme != "https" || !clusterKey(cfg.Token) {
 			return nil, errors.New("static workers need HTTPS and a cluster token")
 		}
-		if err := cfg.Workers.Validate(cfg.ID, cfg.Peers); err != nil {
+		if err := cfg.Workers.Validate(cfg.ID, cfg.Peers, cfg.WorkerKeysFile); err != nil {
 			return nil, err
 		}
 	}
@@ -130,7 +132,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	if len(cfg.Workers) > 0 {
 		// The membership recovered from disk can differ from the seeds.
-		if err := cfg.Workers.Validate(cfg.ID, n.Peers()); err != nil {
+		if err := cfg.Workers.Validate(cfg.ID, n.Peers(), cfg.WorkerKeysFile); err != nil {
 			n.Close()
 			return nil, err
 		}

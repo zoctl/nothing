@@ -10,6 +10,23 @@ import (
 	"github.com/zoctl/nothing/internal/server"
 )
 
+func TestWorkerKeysFile(t *testing.T) {
+	base := "name: voter\nadvertise: 10.0.0.11:4650\nservers: [10.0.0.11:4650]\ntoken: test\nserver: true\ntls: {ca: ca, cert: cert, key: key}\n"
+	placement := `{"worker1":{"address":"10.0.0.21:4650","ip":"10.0.0.21","os":"linux","arch":"arm64","runtimes":["exec"],"cpu":2000,"memory":4096}}`
+	workers := "workersFile: " + write(t, "workers", placement) + "\n"
+	keys := "workerKeysFile: " + write(t, "keys", "") + "\n"
+	mixed := "workersFile: " + write(t, "workers", strings.Replace(placement, `"address"`, `"tokenSHA256":"`+strings.Repeat("a", 64)+`","address"`, 1)) + "\n"
+	for _, bad := range []string{keys, workers, mixed + keys, workers + "workerKeysFile: missing", workers + "workerKeysFile: " + write(t, "bad", "bad-record")} {
+		if _, err := Parse([]byte(base + bad)); err == nil || strings.Contains(err.Error(), "bad-record") {
+			t.Fatal("accepted invalid key config or disclosed input")
+		}
+	}
+	c, err := Parse([]byte(base + workers + keys))
+	if err != nil || len(c.Workers) != 1 || c.WorkerKeysFile == "" {
+		t.Fatalf("preapproval: %v", err)
+	}
+}
+
 func TestScopedWorker(t *testing.T) {
 	token := "worker-v1." + strings.Repeat("b", 64)
 	base := "name: worker1\nadvertise: 10.0.0.21:4650\nservers: [10.0.0.11:4650]\ntokenFile: " + write(t, "token", token) + "\n"

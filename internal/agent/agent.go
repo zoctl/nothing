@@ -47,6 +47,7 @@ type Config struct {
 	// in Servers joins the running cluster through them.
 	Server            bool              `json:"server"`
 	WorkersFile       string            `json:"workersFile,omitempty"`
+	WorkerKeysFile    string            `json:"workerKeysFile,omitempty"`
 	Workers           server.Workers    `json:"-"`
 	BackupTokenSHA256 string            `json:"backupTokenSHA256,omitempty"`
 	Token             string            `json:"token,omitempty"`
@@ -217,6 +218,9 @@ func (c *Config) fill() error {
 			return errors.New("workersFile needs a nonempty JSON map of worker enrollments")
 		}
 	}
+	if c.WorkerKeysFile != "" && len(c.Workers) == 0 {
+		return errors.New("workerKeysFile requires workersFile")
+	}
 	if len(c.Workers) != 0 {
 		if !c.Server || c.TLS == nil || c.TLS.Plain {
 			return errors.New("workers needs server: true and TLS without plain")
@@ -227,7 +231,7 @@ func (c *Config) fill() error {
 		if c.Etcd != nil && c.Etcd.Users == "" {
 			return errors.New("workers needs authentication on the etcd gateway")
 		}
-		if err := c.Workers.Validate(c.Advertise, c.Servers); err != nil {
+		if err := c.Workers.Validate(c.Advertise, c.Servers, c.WorkerKeysFile); err != nil {
 			return err
 		}
 	}
@@ -465,7 +469,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 	if control && c.Server {
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
-			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers,
+			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers, WorkerKeysFile: c.WorkerKeysFile,
 			BackupTokenSHA256: c.BackupTokenSHA256,
 		}
 		if tc != nil {

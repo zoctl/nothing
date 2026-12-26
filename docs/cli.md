@@ -96,6 +96,27 @@ Instances and nodes have CPU and memory columns from `/v1/top`;
 It needs no module past the standard library: the terminal is set raw
 and drawn with escape codes.
 
+## Worker credentials
+
+```sh
+nothing worker credential -dir worker1-new -ttl 24h worker1
+```
+
+Run offline in a trusted directory. `-dir` must not exist. `-ttl` defaults
+to `24h` and accepts `1m` through `720h`. The command creates a private
+directory (`0700`) with two files (`0600`) and prints neither:
+
+- `token` goes to this worker alone as its `tokenFile`.
+- `worker.key` is one line for the servers' `workerKeysFile`. Protect it
+  like the token: the digest authorizes callbacks.
+
+Nothing is enrolled until the servers accept the record. See
+[expiring worker credentials](cluster.md#expiring-worker-credentials) for
+TLS, placement, activation, renewal and revocation. Expiry is enforced by
+the servers' file, not encoded in the worker token. Don't copy the digest
+into a fixed enrollment if you need it to expire. If the command fails,
+discard any partial output and use a new directory.
+
 ## Promote a Route
 
 ```sh

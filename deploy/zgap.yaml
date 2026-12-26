@@ -21,6 +21,7 @@ vars:
   SERVER: {default: "false", description: true on the three servers}
   TOKEN: {description: cluster token or this node's scoped worker token}
   WORKERS_FILE: {default: "", description: servers only - protected JSON enrollment file already on the host}
+  WORKER_KEYS_FILE: {default: "", description: TLS servers only - private file of expiring credentials for the workers in WORKERS_FILE}
   BACKUP_TOKEN_SHA256: {default: "", description: TLS servers only - digest from nothing snapshot credential}
   TLS: {default: "null", description: 'JSON of the CA and this node''s certificate and key, there already (nothing cert): {"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}'}
   LABELS: {default: "{}", description: 'JSON map of node labels, for placement'}

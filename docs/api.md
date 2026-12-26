@@ -1,7 +1,7 @@
 # The API
 
-Everything the CLI does is HTTP on port 4650 with `Authorization: Bearer
-<token>`. Writes go to any server and are passed to the leader. Lists take
+The CLI talks to the cluster over HTTP on port 4650 with `Authorization:
+Bearer <token>`. Writes go to any server and are passed to the leader. Lists take
 `?index=N&wait=30s` to block until something of that kind changes past N;
 the answer's `X-Nothing-Index` is the next N.
 
@@ -30,6 +30,13 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/certificates` | `{"request":"PEM","days":N}`: a node's request signed by the CA in the Secret `cluster-ca` (`nothing cert issue`) |
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
 | `/v1/nodes/{name}/heartbeat`, `/status`, `/v1/watch` | the agents' side |
+
+[Scoped workers](cluster.md#scoped-workers) can only POST their own
+heartbeat and status and GET their assignment watch over TLS. A follower
+forwards the original credential for the leader to check. With
+[expiring credentials](cluster.md#expiring-worker-credentials), the leader
+checks again after reading the body or waiting for a watch. A revoked or
+expired key returns 401, including for an unchanged watch.
 
 A supervisor considering an [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
 adds `?idle=1` to its own heartbeat. The leader commits a Raft no-op before

@@ -105,7 +105,8 @@ func TestDeployConfig(t *testing.T) {
 			data, runtimes = "/srv/ssd/nothing", `["exec"]`
 			tls = `{"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}`
 		}
-		r := strings.NewReplacer("${BACKUP_TOKEN_SHA256}", backup, "${WORKERS_FILE}", "", "${NAME}", "node1", "${ADVERTISE}", "10.0.0.3:4650",
+		r := strings.NewReplacer("${BACKUP_TOKEN_SHA256}", backup, "${WORKERS_FILE}", "", "${WORKER_KEYS_FILE}", "",
+			"${NAME}", "node1", "${ADVERTISE}", "10.0.0.3:4650",
 			"${SERVERS}", `["10.0.0.3:4650"]`, "${SERVER}", "true", "${VOLUMES}", `{"data":"/srv"}`, "${INGRESS}", ":8080",
 			"${LABELS}", `{"zone":"a"}`, "${ETCD}", etcd, "${DATA_DIR}", data, "${RUNTIMES}", runtimes, "${TLS}", tls, "/etc/nothing/token", tok)
 		c, err := Load(write(t, "agent.yaml", r.Replace(string(b))))

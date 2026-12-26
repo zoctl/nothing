@@ -20,6 +20,7 @@ ingress: {listen: ":8080"}
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
+| `workerKeysFile` | optional, TLS servers only: [expiring credentials](#expiring-worker-credentials) for names in `workersFile`, reread without a restart |
 | `backupTokenSHA256` | TLS servers only, without `tls.plain`: optional digest from [`nothing snapshot credential`](cli.md#scheduled-backups) for checkpoint export |
 | `ip` | where instances' ports are; the host of `advertise` when empty |
 | `bind` | `:4650` |
@@ -254,10 +255,12 @@ only after a minute with nothing newer.
 
 ## Scoped workers
 
-For a static non-server, generate a unique bearer credential: `worker-v1.`
-followed by 32 cryptographically random bytes in lowercase hex. Provision
-it only to that worker's root-only `tokenFile`. On every server set
-`workersFile` (`WORKERS_FILE` with zgap) to a root-only JSON file like this:
+For a static non-server, choose [expiring credentials](#expiring-worker-credentials)
+for rotation without server restarts or a fixed credential as follows.
+Generate a unique bearer credential: `worker-v1.` followed by 32
+cryptographically random bytes in lowercase hex. Provision it only to that
+worker's root-only `tokenFile`. On every server set `workersFile`
+(`WORKERS_FILE` with zgap) to a root-only JSON file like this:
 
 ```json
 {"worker1":{"tokenSHA256":"<sha256 of the full credential without a newline, lowercase hex>","address":"10.0.0.21:4650","ip":"10.0.0.21","os":"linux","arch":"arm64","labels":{"pool":"compute"},"runtimes":["exec"],"cpu":2000,"memory":4096}}
@@ -280,3 +283,40 @@ signing Secret. It cannot serve ingress or DNS, even with the package
 defaults. Don't use it for dynamic Pool membership. A previously shared
 cluster token is still privileged: replacing a worker file is not rotation
 of the key that seals existing Secrets.
+
+### Expiring worker credentials
+
+Set `workerKeysFile` (`WORKER_KEYS_FILE` with zgap) on each TLS server.
+Keep `workersFile` as above, but omit `tokenSHA256` from every entry.
+Those entries reserve the names, addresses and placement settings even
+when no keys are active. Changing them still requires a rolling restart.
+Upgrade both agent parts before adding the new setting. Install both files
+on each server before restarting it. Keep the files identical across
+servers and the clocks in sync.
+
+Use [nothing worker credential](cli.md#worker-credentials) to make the
+worker's `tokenFile` and a line for `workerKeysFile`. Keep that file in a
+protected directory on local disk, mode `0600`, at most 1 MiB. Each
+nonblank line has three whitespace-separated fields: the worker name,
+the same lowercase digest as above and an exclusive UTC expiry like
+`2030-01-02T15:04:05Z`. No comments, duplicate names or duplicate digests.
+An empty file disables all scoped workers. An unreadable, too permissive or
+malformed file, including an unknown name, prevents startup. At runtime it
+denies all scoped workers until fixed, not just the bad entry.
+
+Replace the whole file by atomic rename on every server, including
+followers. Don't edit it in place. Servers read it at authentication, after
+waiting for a watch or write body and before starting an agent callback.
+A follower and the leader both authenticate forwarded requests. Updates
+aren't atomic across servers. A stale server can become leader. Requests
+past the last check and open streams can finish.
+
+- Activate a preapproved worker by adding its line. To renew, replace the
+  expiry before it passes. To rotate, replace the whole line with a fresh
+  one, install the matching token on the worker and restart both worker
+  parts. Drain first if needed. Never reuse a key for another name.
+- To revoke, remove the line. No server restart is needed. The worker
+  loses access to new assignments and can be marked down after heartbeat
+  timeout. Stop or isolate the host too. Server-side expiry doesn't stop
+  processes, erase cached Secrets or invalidate the callback credential
+  at the worker itself. Rotate that worker's token to change what it accepts.

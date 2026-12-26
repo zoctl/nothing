@@ -711,6 +711,9 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	if worker, ok := s.cfg.Workers[name]; ok {
+		if !s.workerStillActive(w, r) {
+			return
+		}
 		hb.Labels = worker.Labels
 		hb.Status = spec.NodeStatus{
 			Address: worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
@@ -766,6 +769,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeName := r.PathValue("name")
 	_, enrolled := s.cfg.Workers[nodeName]
+	if enrolled && !s.workerStillActive(w, r) {
+		return
+	}
 	var ops []store.Op
 	for _, u := range ups {
 		o := s.store.Get(spec.KindInstance, u.Name)

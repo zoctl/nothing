@@ -88,6 +88,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          but their logs; -older for another age
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing observer mint [-ttl 15m] NAME  issue a read-only monitoring token
+  nothing worker credential -dir NEW [-ttl 24h] NAME  make a worker token and server record offline
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   nothing upgrade status [-o json]       show node versions and upgrade waits
   nothing doctor [-o json]               check cluster health, exit 1 on findings or read failure
@@ -295,6 +296,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return events(ctx, out, cli(), args)
 	case "observer":
 		return observer(ctx, out, cli(), args)
+	case "worker":
+		return workerCredential(ctx, args)
 	case "drift":
 		return drift(ctx, out, cli(), args)
 	case "dns-check":
