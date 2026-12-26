@@ -165,6 +165,23 @@ whether each worker has sent a heartbeat with its current key.
   changes show the term and member ID instead of an object lifetime.
   The console needs the cluster token for this read. This isn't an audit log.
 
+## Mutation audit
+
+After enabling [auditing](api.md#mutation-audit) on all servers, add
+`-audit` to `nothing web` only if every console user should see names and
+activity across the cluster. Without it the console has no audit endpoint.
+The flag doesn't turn on recording.
+
+Open Mutation audit on Overview for the retained window (up to 4096 writes)
+or on an object for its name across all lifetimes. Compare UIDs before
+following links to current objects. Filter by actor, action or object and
+use Show more for the next 100 matches. Filtering happens in the browser.
+Refresh reads from the leader again and clears the filter.
+
+`admin` includes the console, not an individual login. A warning marks
+the last index that might have missing records, including a partial batch.
+Use [audit export](cli.md#export-the-audit-trail) to track a cursor.
+
 ## Backup drill report
 
 To show the last reported backup on Overview, give the UI read-only

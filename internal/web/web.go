@@ -31,6 +31,7 @@ type Sources struct {
 	Metrics string
 	Git     *GitSource
 	Backup  func() diagnostic.BackupStatus
+	Audit   bool
 }
 
 func Serve(ctx context.Context, c *api.Client, socket, origin string, sources Sources) error {
@@ -122,6 +123,7 @@ func handler(c *api.Client, origin string, sources Sources) http.Handler {
 		}
 		out["errors"] = failures
 		out["history"] = sources.Metrics != ""
+		out["audit"] = sources.Audit
 		if sources.Git != nil {
 			out["gitset"] = sources.Git.Set
 			if sources.Git.GitHub != nil {
@@ -138,6 +140,9 @@ func handler(c *api.Client, origin string, sources Sources) http.Handler {
 	}
 	m.HandleFunc("GET /report/{cmd}", report(c))
 	m.HandleFunc("GET /report/{cmd}/{kind}/{name}", report(c))
+	if sources.Audit {
+		m.HandleFunc("GET /audit", audit(c))
+	}
 	m.HandleFunc("GET /events", events(c))
 	m.HandleFunc("GET /events/{kind}/{name}", events(c))
 	m.HandleFunc("GET /history", history(sources.Metrics))

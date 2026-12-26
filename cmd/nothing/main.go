@@ -70,7 +70,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          every node's CPU, memory and load, and its
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
-  nothing web -socket PATH -origin URL [-metrics URL]
+  nothing web -socket PATH -origin URL [-metrics URL] [-audit]
               [-git-repo PATH -git-dir DIR -git-set NAME [-git-github OWNER/REPO:BASE]]
               [` + monitorUsage + `]
                                          private browser UI
@@ -292,6 +292,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		socket := fs.String("socket", "", "Unix socket in a private directory")
 		origin := fs.String("origin", "", "HTTPS origin of the authenticating proxy")
 		metrics := fs.String("metrics", "", "Prometheus base URL for node history")
+		showAudit := fs.Bool("audit", false, "show committed mutations to console users")
 		var monitor backupMonitor
 		monitor.flags(fs)
 		repo := fs.String("git-repo", "", "absolute path of a trusted local checkout")
@@ -309,7 +310,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		if err != nil {
 			return err
 		}
-		return web.Serve(ctx, cli(), *socket, *origin, web.Sources{Metrics: *metrics, Git: git, Backup: backup})
+		return web.Serve(ctx, cli(), *socket, *origin, web.Sources{Metrics: *metrics, Git: git, Backup: backup, Audit: *showAudit})
 	case "ui":
 		return runUI(ctx, out, cli(), args)
 	case "top":

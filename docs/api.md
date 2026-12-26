@@ -241,6 +241,7 @@ Each record includes `index`, `time`, `actor`, `action` and `object`:
 This covers replicated mutations, not failed attempts, local operations,
 external side effects or reads. It excludes request bodies, tokens, object
 contents and free-form messages. It isn't a tamper-proof archive.
+
 ## Cluster events
 
 `GET /v1/events` requires the full cluster token or a [named observer](#named-observers)

@@ -39,6 +39,39 @@ type eventRow struct {
 	Node       string    `json:"node,omitempty"`
 }
 
+type auditRow struct {
+	Index      uint64    `json:"index,string"`
+	Time       time.Time `json:"time"`
+	Actor      string    `json:"actor"`
+	Action     string    `json:"action"`
+	Object     string    `json:"object"`
+	UID        uint64    `json:"uid,string,omitempty"`
+	Generation uint64    `json:"generation,string,omitempty"`
+	Changes    int64     `json:"changes,string,omitempty"`
+	Term       uint64    `json:"term,string,omitempty"`
+	MemberID   int64     `json:"memberID,string,omitempty"`
+}
+
+func audit(c *api.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var page store.AuditPage
+		index, err := c.Get(r.Context(), "/v1/audit", &page)
+		if err != nil || page.Check(index, nil) != nil {
+			http.Error(w, "Audit unavailable. Check leader quorum, tuning.audit and the console's cluster credential.", http.StatusBadGateway)
+			return
+		}
+		rows := make([]auditRow, len(page.Records))
+		for i, e := range page.Records {
+			rows[i] = auditRow(e)
+		}
+		respond(w, struct {
+			Index              uint64     `json:"index,string"`
+			UnavailableThrough uint64     `json:"unavailableThrough,string"`
+			Records            []auditRow `json:"records"`
+		}{index, page.UnavailableThrough, rows}, nil)
+	}
+}
+
 func events(c *api.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		path := "/v1/events"

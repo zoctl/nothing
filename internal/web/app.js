@@ -424,7 +424,7 @@ function overview() {
     ready = nodes().filter((n) => n.status?.ready).length,
     svc = list("Service"),
     lead = nodes().find(leader)?.name || raft.leader;
-  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${btn("events", "Cluster events")}${btn("why-pending", "Pending work")}${btn("capacity", "Capacity")}${state.gitset ? btn("git-drift", "Git drift") : ""}${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
+  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${btn("events", "Cluster events")}${state.audit ? btn("audit", "Mutation audit") : ""}${btn("why-pending", "Pending work")}${btn("capacity", "Capacity")}${state.gitset ? btn("git-drift", "Git drift") : ""}${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
 ${backupView(state.backup)}${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
 }
 const btn = (action, label, cls = "") =>
@@ -544,6 +544,7 @@ function detail(o) {
   if (["Node", "Service", "Route", "Secret", "Config"].includes(k))
     actions += `<a class="pill" href="#Topology/${esc(ref(o))}">Topology</a>`;
   actions += btn("events", "Events");
+  if (state.audit) actions += btn("audit", "Mutation audit");
   if (["Schedule", "Workflow"].includes(k)) actions += btn("start", "Run now");
   if (
     ["Job", "Run"].includes(k) &&
@@ -1271,23 +1272,53 @@ function eventView(rows) {
       .join("") || "No matching events retained.")
   );
 }
+function auditRow(e) {
+  const detail = e.term ? `Term ${e.term} · Member ${e.memberID || "0"}` :
+    e.changes ? `Changes ${e.changes}` : e.uid ? `UID ${e.uid} · g${e.generation || "unknown"}` : "";
+  return `<div class="row item"><strong>${reportLink(e.object)}</strong>` +
+    `<span>${esc(e.actor)} · ${esc(e.action)}</span><small>${esc(date(e.time))}</small>` +
+    `<small class="sub">Index ${esc(e.index)}${detail ? " · " + esc(detail) : ""}</small></div>`;
+}
+function auditView({ index, unavailableThrough }) {
+  return `<p>Index ${esc(index)} · Retained writes, newest first. ` +
+    `Admin is a shared credential. Links open current objects, including reused names.</p>` +
+    (unavailableThrough !== "0" ? `<p class="warn">History may be incomplete through index ${esc(unavailableThrough)}.</p>` : "") +
+    `<label>Filter by actor, action or object <input type="search" id="audit-filter"></label>` +
+    `<p id="audit-count" role="status"></p><div id="audit-rows"></div><button id="audit-more">Show more</button>`;
+}
+function filterAudit(records, key) {
+  const input = $("#audit-filter"), rows = $("#audit-rows"), more = $("#audit-more");
+  const retained = records.filter((e) => !key || e.object === key).reverse();
+  input.oninput = () => {
+    const query = input.value.toLowerCase().trim();
+    const matches = retained.filter((e) => [e.actor, e.action, e.object].some((v) => v.toLowerCase().includes(query)));
+    rows.replaceChildren();
+    let offset = 0;
+    more.onclick = () => {
+      rows.insertAdjacentHTML("beforeend", matches.slice(offset, offset + 100).map(auditRow).join(""));
+      offset += 100;
+      more.hidden = offset >= matches.length;
+      $("#audit-count").textContent = matches.length ?
+        `Showing ${Math.min(offset, matches.length)} of ${matches.length} matching writes` : "No matching writes retained.";
+    };
+    more.onclick();
+  };
+  input.oninput();
+}
 // Reports have their own reads. Keep them off the six-second refresh path.
-async function showReport(title, path, render) {
+async function showReport(title, path, render, bind) {
   modal(title, "Loading...");
   const id = revision;
   try {
     const data = await api(path);
     if (id !== revision) return;
     $("#fields").innerHTML = render(data);
-    if (render === driftView && data.github) {
-      const input = $("#topic"), result = $("#compare");
-      input.oninput = () => { result.innerHTML = proposalLink(data.github, input.value); };
-    }
+    bind?.(data);
   } catch (e) {
     if (id !== revision) return;
     $("#fields").textContent = e.message;
   }
-  button("Refresh", () => showReport(title, path, render));
+  button("Refresh", () => showReport(title, path, render, bind));
 }
 const gitManaged = (o) => o.labels?.gitset && ["Service", "Route", "Config", "Schedule", "Workflow"].includes(o.kind);
 const deployment = (o) => o.kind === "Service" || o.kind === "Route";
@@ -1367,10 +1398,19 @@ async function revisions(o) {
 }
 async function action(a) {
   if (a === "simulate") return simulator();
-  if (a === "git-drift") return showReport("Git drift", "git-drift", driftView);
+  if (a === "git-drift") return showReport("Git drift", "git-drift", driftView, (data) => {
+    if (!data.github) return;
+    const input = $("#topic"), result = $("#compare");
+    input.oninput = () => { result.innerHTML = proposalLink(data.github, input.value); };
+  });
   if (a === "capacity") return showReport("Capacity", "report/capacity", capacityView);
   if (a === "why-pending") return showReport("Pending work", "report/why-pending", pendingView);
   const o = obj();
+  if (a === "audit" && state.audit) {
+    const key = o && ref(o);
+    return showReport(key ? "Mutation audit · " + key : "Mutation audit", "audit",
+      auditView, (page) => filterAudit(page.records, key));
+  }
   if (a === "events") return showReport(o ? "Events · " + ref(o) : "Cluster events", o ? "events/" + ref(o) : "events", eventView);
   if (!o) return;
   const target = { kind: o.kind, name: o.name },

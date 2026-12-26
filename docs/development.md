@@ -10,6 +10,16 @@ make release      # what a release carries, in dist/
 
 The drift tests use Git 2.45 or newer (`--no-lazy-fetch`).
 
+To check the [console](web.md) in headless Chrome or Chromium, set
+`NOTHING_TEST_CHROME` to the executable. The test uses fresh profiles,
+wide and narrow windows, a local page and synthetic responses. It checks
+navigation, reports, filters and the incident timeline, not the HTTPS
+proxy, sign-in or live changes.
+
+```sh
+NOTHING_TEST_CHROME=chromium go test -race ./internal/web -run '^TestBrowser$' -count=1
+```
+
 To run [the CI example](workflows.md#build-and-package) end to end,
 install `everything` and `zgap` on `PATH`. The test needs `sha256sum`
 and permission to start everything's OS sandbox. It uses a temporary

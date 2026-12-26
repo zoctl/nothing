@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func TestAuditPageCheck(t *testing.T) {
+	e := AuditRecord{Index: 2, Actor: "admin", Action: "create", Object: "Service/web", UID: 2, Generation: 1}
+	later := e
+	later.Index = 3
+	p := AuditPage{Index: 3, UnavailableThrough: 1, Records: []AuditRecord{e, e, later}}
+	if err := p.Check(3, &p.UnavailableThrough); err != nil {
+		t.Fatal(err)
+	}
+	for _, since := range []uint64{0, 2, 3, 4} {
+		if p.Check(3, &since) == nil {
+			t.Errorf("accepted cursor %d", since)
+		}
+	}
+	p.UnavailableThrough = 2 // A partial batch is visible without a cursor.
+	if err := p.Check(3, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, records := range [][]AuditRecord{nil, {later, e}, slices.Repeat([]AuditRecord{e}, keepAudit+1)} {
+		p.Records = records
+		if p.Check(3, nil) == nil {
+			t.Errorf("accepted invalid page of %d records", len(records))
+		}
+	}
+}
+
 func TestAuditObjects(t *testing.T) {
 	s := New()
 	apply(t, s, 1, &Batch{})

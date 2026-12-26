@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,23 @@ type AuditPage struct {
 	Index              uint64        `json:"index"`
 	UnavailableThrough uint64        `json:"unavailableThrough"`
 	Records            []AuditRecord `json:"records"`
+}
+
+// Check rejects a truncated or inconsistent export before a client displays
+// it or advances its cursor. A nil cursor requests the retained window.
+func (p *AuditPage) Check(index uint64, since *uint64) error {
+	if index == 0 || index != p.Index || p.Records == nil || len(p.Records) > keepAudit || p.UnavailableThrough > index ||
+		since != nil && (*since > index || *since < p.UnavailableThrough) {
+		return errors.New("invalid or incomplete audit page")
+	}
+	var last uint64
+	for _, e := range p.Records {
+		if e.Index == 0 || e.Index < last || e.Index > index || since != nil && e.Index <= *since || !e.valid() {
+			return errors.New("inconsistent audit record")
+		}
+		last = e.Index
+	}
+	return nil
 }
 
 const keepAudit = 4096
