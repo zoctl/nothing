@@ -22,14 +22,27 @@ Compare a role on the local agent with a recursive resolver after a switch:
 nothing dns-check -resolver 10.0.0.53:53 primary.pg.nothing
 ```
 
-`-authority` defaults to `127.0.0.1:5354`. Give two different IP:port
-addresses. The probe sends A and AAAA queries over TCP directly to each,
-with a five-second budget per endpoint. It requires authoritative answers
-from the agent and asks for recursion only on the resolver. Exit 0 means
-the same nonempty set of addresses, ignoring order, duplicates and TTL.
-An error, alias, missing name or mismatch exits 1. The reads are sequential:
-a switch between reads can look like a stale cache. Agreement doesn't prove
-the agent has seen the latest role change or that the role has one holder.
+`-authority` defaults to `127.0.0.1:5354`. Give one to eight distinct
+`-resolver` addresses, different from the authority. The probe sends A and
+AAAA queries over TCP directly to each endpoint with a five-second budget
+per read of both families. It requires authoritative answers from the agent
+and asks for recursion only on the resolvers. Exit 0 means the same nonempty
+set of addresses everywhere, ignoring order, duplicates and TTL. An error,
+alias, missing name or mismatch exits 1.
+
+If you know the new primary's address, check it too. Otherwise even the
+agent and all caches agreeing on the old address would pass:
+
+```sh
+nothing dns-check -expect 10.0.0.12 -resolver 10.0.0.53:53 \
+  -resolver 10.0.0.54:53 primary.pg.nothing
+```
+
+Repeat `-expect` for the exact set of IPv4 and IPv6 addresses. Missing or
+extra addresses fail. With `-expect` or multiple resolvers, the probe reads
+the authority again at the end and fails if its answer changed. The reads
+are sequential, not a snapshot. A switch and switch back between reads can
+go unnoticed. Matching IPs don't prove the role has one holder.
 
 ### Single-holder roles
 

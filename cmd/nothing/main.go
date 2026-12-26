@@ -123,7 +123,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing why-pending [-o json]          list placement and startup waits
   nothing explain service|job|instance NAME [-o json]  inspect placement or assignment
   nothing dependencies service NAME [-o json]  list referenced inputs and incoming routes
-  nothing dns-check [-authority IP:PORT] -resolver IP:PORT NAME  compare DNS answers
+  nothing dns-check [-authority IP:PORT] -resolver IP:PORT ... [-expect IP ...] NAME  compare DNS answers
   nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE]
                      [--fail] [--require-quorum] [--minimum-spare N%]
                      [--minimum-spare-disk N%] [--minimum-spare-iops N%]  simulate node losses
