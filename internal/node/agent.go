@@ -1119,24 +1119,31 @@ func (a *Agent) logs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := filepath.Join(a.cfg.DataDir, "instances", name, ".logs", run+".log")
+	log, err := openLog(p)
+	if err != nil {
+		http.Error(w, `{"error":"no logs for that instance here"}`, http.StatusNotFound)
+		return
+	}
+	defer log.close()
 	n, _ := strconv.ParseInt(r.URL.Query().Get("tail"), 10, 64)
 	if n <= 0 {
 		n = 64 << 10
 	}
 	var data []byte
 	var pos logPos
-	var err error
 	if k, perr := strconv.Atoi(r.URL.Query().Get("lines")); perr == nil && k >= 0 {
-		data, pos, err = tailLines(p, k)
+		data, pos, err = log.tailLines(k)
 	} else {
-		data, pos, err = tail(p, n)
+		data, pos, err = log.tail(n)
 	}
 	if err != nil {
 		http.Error(w, `{"error":"no logs for that instance here"}`, http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write(data)
+	if _, err := w.Write(data); err != nil {
+		return
+	}
 	if r.URL.Query().Get("follow") == "" {
 		return
 	}
@@ -1144,39 +1151,21 @@ func (a *Agent) logs(w http.ResponseWriter, r *http.Request) {
 	if flusher != nil {
 		flusher.Flush()
 	}
-	follow(r.Context(), p, pos, w, flusher)
+	log.follow(r.Context(), pos, w, flusher)
 }
 
 // follow copies what's written to the log after pos, where the tail before
-// it ended, across a rotation, until ctx ends.
-func follow(ctx context.Context, p string, pos logPos, w io.Writer, flusher http.Flusher) {
-	f, err := os.Open(p)
-	if err != nil {
+// it ended. Keep the original descriptor even if it has already rotated.
+func (l *logReader) follow(ctx context.Context, pos logPos, w io.Writer, flusher http.Flusher) {
+	if _, err := l.f.Seek(pos.end, io.SeekStart); err != nil {
 		return
 	}
-	defer func() { f.Close() }()
-	switch st, err := f.Stat(); {
-	case err != nil || pos.fi == nil:
-		f.Seek(0, io.SeekEnd)
-	case os.SameFile(st, pos.fi):
-		f.Seek(pos.end, io.SeekStart)
-	default:
-		// Rotated since the tail: the rest of the file it read, then the
-		// new one from its start.
-		if old, err := os.Open(p + ".1"); err == nil {
-			if ost, err := old.Stat(); err == nil && os.SameFile(ost, pos.fi) {
-				old.Seek(pos.end, io.SeekStart)
-				if _, err := io.Copy(w, old); err != nil {
-					old.Close()
-					return
-				}
-			}
-			old.Close()
-		}
-	}
 	buf := make([]byte, 32<<10)
-	for {
-		n, _ := f.Read(buf)
+	for ctx.Err() == nil {
+		n, err := l.f.Read(buf)
+		if err != nil && err != io.EOF {
+			return
+		}
 		if n > 0 {
 			if _, err := w.Write(buf[:n]); err != nil {
 				return
@@ -1186,20 +1175,35 @@ func follow(ctx context.Context, p string, pos logPos, w io.Writer, flusher http
 			}
 			continue
 		}
-		// Rotated: the name now points at a new file.
-		if st, err := os.Stat(p); err == nil {
-			if cur, err := f.Stat(); err == nil && !os.SameFile(st, cur) {
-				if nf, err := os.Open(p); err == nil {
-					// What was written to the old one since the last read.
-					if _, err := io.Copy(w, f); err != nil {
-						nf.Close()
-						return
-					}
-					f.Close()
-					f = nf
-					continue
-				}
+		st, err := l.root.Lstat(l.name)
+		if errors.Is(err, os.ErrNotExist) {
+			// A rotation briefly leaves only .1. Removal of the whole
+			// directory ends this stream, even if the name is reused.
+			if _, err := l.root.Lstat(l.name + ".1"); err != nil {
+				return
 			}
+		} else if err != nil {
+			return
+		} else if !os.SameFile(st, pos.fi) {
+			next, err := l.open(l.name)
+			if err != nil {
+				return
+			}
+			// Drain anything appended between EOF and the rename.
+			if _, err := io.Copy(w, l.f); err != nil {
+				next.Close()
+				return
+			}
+			l.f.Close()
+			l.f = next
+			pos.fi, err = next.Stat()
+			if err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			continue
 		}
 		select {
 		case <-ctx.Done():

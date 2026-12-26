@@ -29,12 +29,12 @@ func benchLog(b *testing.B, size int) string {
 
 // The last lines of a full log: `logs -n` with a small and a large n.
 func BenchmarkLastLines(b *testing.B) {
-	path := benchLog(b, 10<<20)
+	l := testLog(b, benchLog(b, 10<<20))
 	for _, n := range []int{100, 10000, 1 << 30} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, got, _, err := lastLines(path, n); err != nil || got == 0 {
+				if _, got, _, err := lastLines(l.f, n); err != nil || got == 0 {
 					b.Fatal(got, err)
 				}
 			}

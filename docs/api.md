@@ -22,7 +22,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
 | `POST /v1/jobs/{name}/cancel` | stops a Job's tries and keeps it |
-| `GET /v1/instances/{name}/logs` (`?run=&tail=BYTES&lines=N&follow=1`) | from the node, through the server |
+| `GET /v1/instances/{name}/logs` (`?run=&tail=BYTES&lines=N&follow=1`) | from the node, through the server. Each request resolves the name anew, then follows rotations within that log directory only. |
 | `POST /v1/nodes/{name}/spec` | cordon and drain |
 | `POST /v1/nodes/{name}/gc` (`?dry=1&older=24h`) | the node's gc now, through the server (`/v1/agent/gc`): `{"images":["containerd docker.io/library/nginx:latest"],"instances":[...],"workspaces":[...],"bytes":N,"errors":[...]}` |
 | `GET /v1/top` | each node's CPU, memory, load and per-instance use, asked of every ready agent at once (`/v1/agent/top`); a node that doesn't answer in 3s has `error`. For a managed single run, `cgroupCPU` gives `id`, `time` and `usageUsec`; optional `cgroupMemory` is `memory.current` in bytes, not the process RSS in `memory`. See [sizing](cli.md#size-a-service). |

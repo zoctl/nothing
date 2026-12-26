@@ -50,15 +50,27 @@ func checkLogDir(dir string, want logIdentity) error {
 	return nil
 }
 
-// The run can rename .logs. Keep writes and rotations relative to a
-// private directory and require the same one on both sides of exec.
-func handoffLog(dir string, max int64, want *logIdentity) (*rotator, error) {
-	p := filepath.Join(dir, ".logs")
+// The run can rename .logs. Pin the directory before looking up any file.
+func openLogDir(p string) (*os.Root, os.FileInfo, error) {
 	before, err := os.Lstat(p)
 	if err != nil || !before.IsDir() {
-		return nil, errors.New("missing private log directory")
+		return nil, nil, errors.New("missing log directory")
 	}
 	root, err := os.OpenRoot(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, fi) {
+		root.Close()
+		return nil, nil, errors.New("log directory changed")
+	}
+	return root, fi, nil
+}
+
+// Require the same private directory on both sides of exec.
+func handoffLog(dir string, max int64, want *logIdentity) (*rotator, error) {
+	root, fi, err := openLogDir(filepath.Join(dir, ".logs"))
 	if err != nil {
 		return nil, err
 	}
@@ -68,8 +80,7 @@ func handoffLog(dir string, max int64, want *logIdentity) (*rotator, error) {
 			root.Close()
 		}
 	}()
-	fi, err := root.Stat(".")
-	if err != nil || !os.SameFile(before, fi) || fi.Mode().Perm() != 0700 || int(fi.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if fi.Mode().Perm() != 0700 || int(fi.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
 		return nil, errors.New("expected supervisor-owned private log directory")
 	}
 	id := logDirID(fi)
@@ -148,6 +159,66 @@ func (r *rotator) Close() error {
 	return err
 }
 
+// One request keeps the directory and current file open from the initial
+// tail through follow. Rotation may happen while the tail is being sent.
+type logReader struct {
+	root *os.Root
+	name string
+	f    *os.File
+}
+
+func openLog(path string) (*logReader, error) {
+	root, _, err := openLogDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	l := &logReader{root: root, name: filepath.Base(path)}
+	l.f, err = l.open(l.name)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+func (l *logReader) close() {
+	l.f.Close()
+	l.root.Close()
+}
+
+func (l *logReader) open(name string) (*os.File, error) {
+	before, err := l.root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return nil, errors.New("expected a regular log")
+	}
+	// Don't block if a FIFO replaced the file between Lstat and open.
+	f, err := l.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !os.SameFile(before, st) || st.Sys().(*syscall.Stat_t).Nlink != 1 {
+		f.Close()
+		return nil, errors.New("log changed during open")
+	}
+	return f, nil
+}
+
+// A rotation since the tail can put the file just read under .1.
+func (l *logReader) previous(cur os.FileInfo) *os.File {
+	f, err := l.open(l.name + ".1")
+	if err != nil {
+		return nil
+	}
+	if st, err := f.Stat(); err != nil || os.SameFile(cur, st) {
+		f.Close()
+		return nil
+	}
+	return f
+}
+
 // logPos is where a read of the log ended, for follow to go on from.
 type logPos struct {
 	fi  os.FileInfo
@@ -156,14 +227,17 @@ type logPos struct {
 
 // tail returns up to n bytes from the end of the log, reaching into the
 // rotated file when the current one is short.
-func tail(path string, n int64) ([]byte, logPos, error) {
-	cur, pos, err := lastBytes(path, n)
+func (l *logReader) tail(n int64) ([]byte, logPos, error) {
+	cur, pos, err := lastBytes(l.f, n)
 	if err != nil {
 		return nil, pos, err
 	}
 	if int64(len(cur)) < n {
-		if old, _, err := lastBytes(path+".1", n-int64(len(cur))); err == nil {
-			cur = append(old, cur...)
+		if f := l.previous(pos.fi); f != nil {
+			defer f.Close()
+			if old, _, err := lastBytes(f, n-int64(len(cur))); err == nil {
+				cur = append(old, cur...)
+			}
 		}
 	}
 	return cur, pos, nil
@@ -172,14 +246,17 @@ func tail(path string, n int64) ([]byte, logPos, error) {
 // tailLines returns the last n lines of the log, reaching into the
 // rotated file when the current one has fewer; a last line without its
 // newline counts.
-func tailLines(path string, n int) ([]byte, logPos, error) {
-	cur, got, pos, err := lastLines(path, n)
+func (l *logReader) tailLines(n int) ([]byte, logPos, error) {
+	cur, got, pos, err := lastLines(l.f, n)
 	if err != nil {
 		return nil, pos, err
 	}
 	if got < n {
-		if old, _, _, err := lastLines(path+".1", n-got); err == nil {
-			cur = append(old, cur...)
+		if f := l.previous(pos.fi); f != nil {
+			defer f.Close()
+			if old, _, _, err := lastLines(f, n-got); err == nil {
+				cur = append(old, cur...)
+			}
 		}
 	}
 	return cur, pos, nil
@@ -191,14 +268,8 @@ var tailChunk = int64(32 << 10)
 
 var newline = []byte{'\n'}
 
-// lastLines reads path backwards until it has n lines, and says how many
-// it found.
-func lastLines(path string, n int) ([]byte, int, logPos, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, logPos{}, err
-	}
-	defer f.Close()
+// lastLines reads backwards until it has n lines, and says how many it found.
+func lastLines(f *os.File, n int) ([]byte, int, logPos, error) {
 	st, err := f.Stat()
 	if err != nil {
 		return nil, 0, logPos{}, err
@@ -263,12 +334,7 @@ func lastLines(path string, n int) ([]byte, int, logPos, error) {
 	return buf, lines, pos, nil
 }
 
-func lastBytes(path string, n int64) ([]byte, logPos, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, logPos{}, err
-	}
-	defer f.Close()
+func lastBytes(f *os.File, n int64) ([]byte, logPos, error) {
 	st, err := f.Stat()
 	if err != nil {
 		return nil, logPos{}, err

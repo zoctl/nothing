@@ -46,7 +46,8 @@ func FuzzTailLines(f *testing.F) {
 		if err := os.WriteFile(p, cur, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, _, err := tailLines(p, n)
+		l := testLog(t, p)
+		got, _, err := l.tailLines(n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,6 +63,6 @@ func FuzzTailLines(f *testing.F) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("last %d lines of %q + %q: %q, want %q", n, old, cur, got, want)
 		}
-		tail(p, int64(max(n, 0)))
+		l.tail(int64(max(n, 0)))
 	})
 }

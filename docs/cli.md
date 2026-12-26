@@ -65,11 +65,16 @@ or run, or objects the cluster writes. Use `nothing secret set` for Secrets
 so the editor never needs a copy of their values.
 
 `nothing logs` with an instance's name prints its log as it is. With a
-regexp, or nothing, it prints every live instance's whose name matches
-(`-a` finished ones too), each line after the instance's name. `-n N`
-is the last N lines of each (all of it by default), `-f` keeps
-following and takes in new instances as they start, `-run` picks a
-sidecar.
+regexp or no argument it prefixes each line with the matching instance's
+name (live instances only, or `-a` for finished ones too). `-n N` takes
+the last N lines of each, all by default. `-run` picks a sidecar.
+
+`-f` follows rotations in the directory where the request started. It
+doesn't switch to a replacement directory. With an exact name, the
+command ends when the stream closes normally. With a regexp or no
+argument, it also picks up new instances and reconnects dropped streams
+by name. Once a stream has returned data, that reconnect starts at the
+end, so it can miss lines written in between.
 
 `nothing top` shows every node's CPU and memory as meters, with a
 sparkline of its recent CPU, its load, uptime and processes, then every live instance with the CPU,
