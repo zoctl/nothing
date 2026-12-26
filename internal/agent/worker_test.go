@@ -31,7 +31,8 @@ func TestScopedWorker(t *testing.T) {
 	token := "worker-v1." + strings.Repeat("b", 64)
 	base := "name: worker1\nadvertise: 10.0.0.21:4650\nservers: [10.0.0.11:4650]\ntokenFile: " + write(t, "token", token) + "\n"
 	secure := "tls: {ca: ca, cert: cert, key: key}\n"
-	for _, bad := range []string{base, base + secure + "server: true", base + secure + "workersFile: missing"} {
+	for _, bad := range []string{base, base + secure + "server: true", base + secure + "workersFile: missing",
+		base + secure + "tcpRoutes: [{listen: '127.0.0.1:15432', service: pg, port: sql}]"} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Fatal("unsafe worker config accepted")
 		}

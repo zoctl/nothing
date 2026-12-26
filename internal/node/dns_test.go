@@ -13,6 +13,55 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestEndpointWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		calls, updates := 0, 0
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			q := r.URL.Query()
+			if q.Get("bootstrap") != "1" {
+				t.Errorf("not a leader watch: %v", r.URL)
+			}
+			switch calls {
+			case 1, 3:
+				if q.Get("index") != "0" {
+					t.Errorf("not full: %v", r.URL)
+				}
+				time.Sleep(time.Second)
+				n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "n"}}
+				in := &spec.Instance{Meta: spec.Meta{Kind: spec.KindInstance, Name: "i"}}
+				json.NewEncoder(w).Encode(Watch{Index: 10, Objects: []*spec.Object{n.Object(), in.Object()}})
+			case 2:
+				if q.Get("wait") != "5s" || q.Get("index") != "10" {
+					t.Errorf("poll: %v", r.URL)
+				}
+				time.Sleep(5 * time.Second)
+				json.NewEncoder(w).Encode(Watch{Index: 10, Unchanged: true})
+			default:
+				<-r.Context().Done()
+			}
+		})
+		a := New(Config{Name: "reader", DataDir: t.TempDir(), Runtimes: []Runtime{},
+			API: &api.Client{Addrs: []string{"http://api"}, HTTP: &http.Client{Transport: handlerTransport{h}}},
+			OnEndpoints: func(nodes []*spec.Node, ins []*spec.Instance, confirmed time.Time) {
+				if len(nodes) != 1 || len(ins) != 1 || confirmed.Sub(start) != time.Duration(updates)*6*time.Second {
+					t.Errorf("update %d: %d nodes, %d instances, confirmed at %s", updates, len(nodes), len(ins), confirmed.Sub(start))
+				}
+				updates++
+			},
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go a.watch(ctx, ctx)
+		time.Sleep(8 * time.Second)
+		synctest.Wait()
+		if calls != 4 || updates != 2 {
+			t.Fatalf("%d calls, %d updates", calls, updates)
+		}
+	})
+}
+
 func TestSingleRoleWatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		z := dns.New("", 0, "primary.pg")

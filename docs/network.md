@@ -1,7 +1,7 @@
 # DNS and the ingress
 
 On Linux, [systemd socket activation](cluster.md#keep-dns-and-ingress-sockets-open)
-can keep DNS and ingress ports bound during supervisor restarts.
+can keep DNS and HTTP ingress ports bound during supervisor restarts.
 
 ## DNS
 
@@ -62,6 +62,51 @@ This bounds the age of the watch, not of the probe result. DNS doesn't
 fence a former primary. Clients and resolvers can ignore TTLs or serve
 stale answers on error. Check the resolver with `nothing dns-check` and
 verify the role at the database before writing.
+
+## Local TCP routes
+
+For clients on the agent's host, add `tcpRoutes` to `agent.yaml` and
+restart the supervisor. This example forwards connections to the `sql`
+host port of the ready `primary` of `Service/pg`:
+
+```yaml
+tcpRoutes:
+  - listen: 127.0.0.1:15432
+    service: pg
+    port: sql
+    singleRole: primary
+    maxConnections: 64
+    maxAge: 1h
+```
+
+This isn't an HTTP `Route`. No listener opens from a cluster write. Pick
+up to 16 distinct `127.0.0.1` or `[::1]` addresses with ports above 1023
+outside 20000-31999. Keep those ports out of static workload specs too:
+the scheduler doesn't reserve local listeners. A bind error fails startup.
+Scoped workers can't serve these routes.
+
+- Omit `singleRole` to round robin new connections among ready, running
+  instances still wanted by the Service. With it, exactly one such instance
+  must report that role, even counting claims from unreachable nodes. A
+  target needs a ready Node with a unicast IP (not loopback or link-local)
+  and the named host port. Preview instances aren't targets.
+- As for [single-holder DNS](#single-holder-roles), the whole supervisor
+  uses full leader reads. New connections close without forwarding before
+  the first view, 15s after the last confirmed read started, or without
+  a target. One dial, at most 3s. The supervisor checks the endpoint again
+  after dialing and never retries or replays bytes.
+- `maxConnections` limits sessions per listener including pending dials
+  (default 64, up to 1024). Excess connections close. `maxAge` limits
+  total lifetime including dial (default 1h, 1s to 24h). Both default on
+  zero. A half-close still allows a reply. Sessions stay on their original
+  backend across watch expiry, role changes and drain. Supervisor restarts,
+  including idle upgrades, close all sessions and listeners.
+
+This passes bytes unchanged. Any local process can connect and the backend
+sees the proxy's address. Require authentication and verify the backend's
+identity in the application protocol, for example with end-to-end TLS.
+Service names can be reused. A fresh watch doesn't guarantee a fresh probe
+or fence an old primary. Verify the role before writes.
 
 ## The ingress
 

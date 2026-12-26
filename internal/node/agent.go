@@ -73,6 +73,9 @@ type Config struct {
 	// after each change, for the ingress.
 	OnSync        func(objs []*spec.Object)
 	CanaryReports func() []spec.CanaryReport
+	// OnEndpoints requires fresh leader watches. The timestamp is the
+	// request start, zero for an unconfirmed view. Inputs are read-only.
+	OnEndpoints func([]*spec.Node, []*spec.Instance, time.Time)
 
 	HeartbeatEvery time.Duration // 10s
 	// StaleFor is how long a watch that answers from before the last one
@@ -490,7 +493,7 @@ func (a *Agent) reclaim() {
 // left aside and the next server asked: taken, it would stop the
 // instances made since and start the ones stopped since. Only after
 // StaleFor of nothing newer is it believed, as a cluster that was set up
-// again. A local partition policy or single-holder DNS requires full leader
+// again. A local partition policy, single-holder DNS or TCP routing needs
 // reads instead: don't fall back to an older history, even after StaleFor.
 func (a *Agent) watch(ctx, runs context.Context) {
 	var index, high uint64 // asked from; the last sync's
@@ -498,7 +501,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	var last []*spec.Object
 	var floor uint64 // unlike high this never falls on stale fallback
 	var refresh time.Duration
-	strictDNS := a.cfg.Zone != nil && a.cfg.Zone.NeedsLeader()
+	strictRouting := a.cfg.OnEndpoints != nil || a.cfg.Zone != nil && a.cfg.Zone.NeedsLeader()
 	cached := a.loadOffline()
 	// Only reconsider an upgrade after a successful watch. A resync from
 	// cache, a failed watch or a stale fallback doesn't qualify.
@@ -516,7 +519,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	}
 	for ctx.Err() == nil {
 		var w Watch
-		confirm := refresh != 0 || strictDNS
+		confirm := refresh != 0 || strictRouting
 		leader := high == 0 || confirm
 		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d", index)
 		if leader {
@@ -524,7 +527,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		}
 		if index != 0 {
 			wait := cmp.Or(refresh, 30*time.Second)
-			if strictDNS {
+			if strictRouting {
 				wait = min(wait, 5*time.Second)
 			}
 			path += "&unchanged=1&delta=1&wait=" + wait.String()
@@ -766,6 +769,9 @@ func (a *Agent) syncFrom(ctx context.Context, objs []*spec.Object, confirmed tim
 	a.saveOffline(instances)
 	if a.cfg.Zone != nil {
 		a.cfg.Zone.UpdateFrom(nodes, instances, confirmed)
+	}
+	if a.cfg.OnEndpoints != nil {
+		a.cfg.OnEndpoints(nodes, instances, confirmed)
 	}
 	if a.cfg.OnSync != nil {
 		a.cfg.OnSync(objs)

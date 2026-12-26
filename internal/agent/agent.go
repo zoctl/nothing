@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -78,8 +79,9 @@ type Config struct {
 		// live in their login session.
 		User string `json:"user,omitempty"`
 	} `json:"container,omitempty"`
-	DNS     *Listen `json:"dns,omitempty"`     // the cluster zone; 127.0.0.1:5354 when absent
-	Ingress *Listen `json:"ingress,omitempty"` // HTTP routes; off when absent
+	DNS       *Listen    `json:"dns,omitempty"`     // the cluster zone; 127.0.0.1:5354 when absent
+	Ingress   *Listen    `json:"ingress,omitempty"` // HTTP routes; off when absent
+	TCPRoutes []TCPRoute `json:"tcpRoutes,omitempty"`
 	// Etcd serves etcd's v3 JSON API from the cluster's KV space, for
 	// Patroni and the like; servers only, off when absent.
 	Etcd   *Etcd   `json:"etcd,omitempty"`
@@ -256,10 +258,16 @@ func (c *Config) fill() error {
 		if c.TLS == nil || c.TLS.Plain {
 			return errors.New("a worker credential needs TLS without plain")
 		}
+		if len(c.TCPRoutes) > 0 {
+			return errors.New("tcpRoutes not available on scoped workers")
+		}
 		// The packaged defaults enable both listeners. A scoped watch
 		// doesn't carry routing or service discovery data.
 		c.Ingress = nil
 		c.DNS = &Listen{Listen: "off"}
+	}
+	if err := validateTCP(c.TCPRoutes); err != nil {
+		return err
 	}
 	for _, r := range c.Runtimes {
 		switch r {
@@ -546,8 +554,10 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
+	var tcpServers sync.WaitGroup
+	defer tcpServers.Wait()
 	defer cancel()
-	errc := make(chan error, 4)
+	errc := make(chan error, 4+len(c.TCPRoutes))
 	var ingressSrv *http.Server
 	var ag *node.Agent
 	var later []node.Runtime
@@ -588,6 +598,20 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 			ncfg.GCEvery, _ = gcAge(g.Every)
 			ncfg.GCImages, _ = gcAge(g.Images)
 			ncfg.GCFiles, _ = gcAge(g.Files)
+		}
+		if len(c.TCPRoutes) > 0 {
+			var proxies tcpProxies
+			for _, r := range c.TCPRoutes {
+				ln, err := net.Listen("tcp", r.Listen)
+				if err != nil {
+					return fmt.Errorf("tcpRoutes: %w", err)
+				}
+				p := &tcpProxy{route: r, dial: (&net.Dialer{}).DialContext}
+				proxies = append(proxies, p)
+				tcpServers.Go(func() { errc <- p.serve(ctx, ln) })
+				logf("TCP %s to Service/%s port %s", r.Listen, r.Service, r.Port)
+			}
+			ncfg.OnEndpoints = proxies.update
 		}
 		if router != nil {
 			ncfg.OnSync = router.Update

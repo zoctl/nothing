@@ -38,6 +38,7 @@ ingress: {listen: ":8080"}
 | `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
 | `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`), optional [`singleRoles`](network.md#single-holder-roles) for names like `primary.pg` |
 | `ingress` | `listen`, optional `h2c: true` for [cleartext HTTP/2 and gRPC](network.md#route-grpc); no ingress when absent |
+| `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, independent of `ingress`; not on scoped workers |
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
 | `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off): a server silent this long leaves Raft, as long as three stay |
@@ -146,6 +147,7 @@ its first full watch and has updated DNS and ingress. Starting offline
 workloads doesn't open the queues. Without a leader, requests can time
 out. Queues are finite and accepted connections don't transfer. This
 neither preserves workloads nor makes a restart interruption-free.
+`tcpRoutes` listeners aren't socket activated. Leave them out of the socket unit.
 
 For `dns.listen: 127.0.0.1:5354` and `ingress.listen: ":8080"`, create
 `/etc/systemd/system/nothing-supervisor.socket`:
@@ -284,9 +286,9 @@ revocation doesn't erase running processes, secrets or previous credentials.
 The worker can heartbeat, report its own instance status and watch its
 assignments with only their referenced Config and Secret keys, never the
 signing Secret. It cannot serve ingress or DNS, even with the package
-defaults. Don't use it for dynamic Pool membership. A previously shared
-cluster token is still privileged: replacing a worker file is not rotation
-of the key that seals existing Secrets.
+defaults, and rejects `tcpRoutes`. Don't use it for dynamic Pool membership.
+A previously shared cluster token is still privileged: replacing a worker
+file is not rotation of the key that seals existing Secrets.
 
 ### Expiring worker credentials
 
