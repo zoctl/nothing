@@ -64,6 +64,13 @@ or falling back to `/v1/apply` on older servers.
   carry that label. Existing objects must belong to that set and have no
   owner. Extra Services, Routes, Configs, Schedules or Workflows with the
   label block the write.
+- `gitCommit` with `gitset` records the caller's full lowercase 40- or
+  64-digit hex ID on the objects. The server doesn't access Git or verify
+  the source. Don't combine it with `members`. `sourceOnly: true` on a
+  `changed` result means just source metadata changes. A spec rollback
+  sets `gitHold` on a Git object. Dry results report the prior hold; any
+  held object blocks the whole Git write (409) unless `gitResume: true`
+  accompanies `gitCommit`. See [Git sync](cli.md#git-sync).
 - `members` is for scaling one Service. It maps sampled Instance names to
   the same `uid` and `version` pairs. A change to the sampled replicas or
   a rollout that is no longer ready blocks the write.

@@ -41,6 +41,11 @@ var Applied = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflo
 // import credentials, start one-off jobs or provision machines from Git.
 var GitKinds = []string{KindService, KindConfig, KindRoute, KindSchedule, KindWorkflow}
 
+var gitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// ValidGitID accepts full Git object IDs, not refs, abbreviations or rev expressions.
+func ValidGitID(id string) bool { return gitID.MatchString(id) }
+
 // KnownKind returns the canonical spelling of a kind, accepting any case
 // and plurals ("services", "svc" too).
 func KnownKind(s string) (string, bool) {
@@ -68,6 +73,10 @@ type Meta struct {
 	Owner string `json:"owner,omitempty"`
 	// Set names the apply set this object came from, for --prune.
 	Set string `json:"set,omitempty"`
+	// Checked sync records the caller's source. A rollback must not let a
+	// running reconciler put the failed spec straight back.
+	GitCommit string `json:"gitCommit,omitempty"`
+	GitHold   bool   `json:"gitHold,omitempty"`
 	// UID is the store index the object was created at: an object deleted
 	// and made again under the same name has another.
 	UID uint64 `json:"uid,omitempty"`

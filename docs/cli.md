@@ -163,7 +163,7 @@ fails or loses its reply, check the Route again before deciding whether
 to retry. Never substitute a newer version without reviewing it.
 ## Git drift
 
-`nothing drift` requires Git 2.45 or newer for `--no-lazy-fetch`.
+`nothing drift` and `nothing sync` require Git 2.45 or newer for `--no-lazy-fetch`.
 
 ```sh
 nothing drift -repo . -dir manifests -set prod
@@ -191,6 +191,52 @@ applies that comparison in one [checked write](api.md#checked-apply).
 A concurrent change can abort it. Recheck drift after an error. Don't
 manage the same replica count from both Git and an autoscale timer.
 
+## Git sync
+
+Use `sync` to record the approved revision or run periodic comparisons.
+It uses the [same checkout, inventory and limits](#git-drift) as `drift`.
+Upgrade all servers first: older leaders can lose source and rollback
+metadata. Use verified HTTPS addresses and a cluster token even for
+preview, which calls the dry checked apply endpoint. A bad configured CA,
+an empty `NOTHING_TOKEN` override or a redirect fails the request.
+
+```sh
+nothing sync -dir manifests -set prod --preview
+nothing sync -dir manifests -set prod -approve FULL_COMMIT_ID
+nothing sync -dir manifests -set prod --preview -interval 1m -o json
+nothing sync -dir manifests -set prod -approve FULL_COMMIT_ID -interval 1m
+```
+
+Choose `--preview` or `-approve`, never both. Preview reports differences
+without writing and exits successfully for ordinary drift. `source` means
+only the recorded commit or rollback hold would change, not the generation.
+A write records the full commit on each object. `drift` compares labels
+and specs only and doesn't record a source. A live edit that changes the
+spec or labels clears the recorded commit.
+
+`-interval` runs in the foreground, immediately and then 10s to 24h after
+completion. Each pass has a one-minute timeout. Preview follows local
+`HEAD`. An approved pass checks `HEAD` at the start and again before sending
+changes. It only sends the approved manifests, even if the checkout moves
+while the request is in flight. No changes means no write. Stop the old
+writer before switching commits. A periodic writer refuses a different
+recorded commit: approve the new commit once without `-interval` first.
+It can still replace live edits and recreate deleted objects.
+
+A manual spec rollback or a Service guard rollback pauses Git writes for
+the set. Run `--preview`, review every `paused` object and fix Git first.
+Then use `-approve FULL_COMMIT_ID -resume` once without `-interval` to
+apply the whole set and clear its holds. A hold lives on the rolled-back
+object, not on a deleted object or one moved out of the set. A Route
+canary that reverts traffic without changing the spec doesn't pause sync;
+syncing the same spec doesn't restart that plan.
+
+`-o json` prints one report per comparison with `time`, `gitset`, `commit`,
+`result` and nonempty lists of object names (`missing`, `changed`,
+`sourceOnly`, `orphans`, `held`). Results are `inSync`, `preview`, `applied`,
+`blocked` or `unconfirmed`. A hold, orphan, changed approval, failed read
+or write stops the loop with a nonzero exit. Early errors can have no
+report. Check live state before retrying an unconfirmed write.
 ## Guard a rollout
 
 After applying a fixed-replica Service, run `nothing guard -generation 4 web`

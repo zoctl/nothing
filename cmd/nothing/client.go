@@ -31,6 +31,19 @@ func cli() *api.Client {
 	return f.client(pool)
 }
 
+// An empty override must not silently select a local administrator instead.
+func bearerClient(command string) (*api.Client, error) {
+	if v, set := os.LookupEnv("NOTHING_TOKEN"); set && v == "" {
+		return nil, fmt.Errorf("%s: NOTHING_TOKEN is empty", command)
+	}
+	f := cliSettings()
+	pool, err := f.roots()
+	if err != nil {
+		return nil, fmt.Errorf("%s cannot load the configured CA", command)
+	}
+	return f.client(pool), nil
+}
+
 func cliSettings() found {
 	f := discover(os.Getenv("NOTHING_CONFIG"))
 	if v := os.Getenv("NOTHING_ADDR"); v != "" {

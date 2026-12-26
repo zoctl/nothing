@@ -117,7 +117,8 @@ decision.
 manual nor automatic rollback starts another watch, even if the restored
 spec has a guard. Check its health separately. This doesn't undo migrations
 or changes to Configs or Secrets. Upgrade all servers before opting in:
-older leaders don't run the guard and can drop its fields.
+older leaders don't run the guard and can drop its fields. Either kind of
+rollback pauses [Git sync](cli.md#git-sync) for the Service's `gitset`.
 
 Set `spec.minAvailable` to an integer to protect a Service against voluntary
 stops. Zero or omitted leaves the default behaviour unchanged. The maximum

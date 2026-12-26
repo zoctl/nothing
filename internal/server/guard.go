@@ -223,5 +223,6 @@ func advanceGuard(old, svc *spec.Service, now time.Time, complete bool) *spec.Ob
 	}
 	g.Result = "rolledBack"
 	o.Spec, o.Status = prev, svc.StatusJSON()
+	holdGit(o)
 	return o
 }

@@ -113,6 +113,11 @@ shows previous specs for rollback. Delete requires typing the name.
 Changes are live, not edits to files in source control. A failed write
 isn't replayed on another server. Inspect the result before retrying.
 
+Services, Routes, Configs, Schedules and Workflows with a `gitset` label
+show the set, the commit recorded by [Git sync](cli.md#git-sync) if any,
+and a warning on a rolled-back object that pauses the set. The page doesn't
+read Git or verify the commit. A running sync can overwrite a live edit or
+recreate a deleted object. Change the manifests for lasting edits.
 Use a node's scheduling editor to cordon, drain or accept new placements.
 Labels and capacity come from the agent. Preview garbage collection before
 running it. Start a schedule or workflow, approve a job, rerun or retry

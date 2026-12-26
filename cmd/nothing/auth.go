@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -24,16 +23,11 @@ func authCmd(ctx context.Context, out io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
-	// An empty override must not silently check a local administrator instead.
-	if v, set := os.LookupEnv("NOTHING_TOKEN"); set && v == "" {
-		return errors.New("auth can-i: NOTHING_TOKEN is empty")
-	}
-	f := cliSettings()
-	roots, err := f.roots()
+	c, err := bearerClient("auth can-i")
 	if err != nil {
-		return errors.New("auth can-i cannot load the configured CA")
+		return err
 	}
-	return canI(ctx, out, f.client(roots), path)
+	return canI(ctx, out, c, path)
 }
 
 func canI(ctx context.Context, out io.Writer, c *api.Client, path string) error {

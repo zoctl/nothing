@@ -494,6 +494,11 @@ function detail(o) {
       btn("edit", "Edit") +
       btn("history", "Revisions") +
       btn("delete", "Delete", "bad");
+  if (o.labels?.gitset && ["Service", "Route", "Config", "Schedule", "Workflow"].includes(k)) {
+    const source = o.gitCommit ? `Commit <code>${esc(o.gitCommit)}</code>` : "No recorded commit";
+    const hold = o.gitHold ? `<p class="warn">Rollback paused sync for this Git set. Review before resuming.</p>` : "";
+    extra = `<section><h2>Git set ${esc(o.labels.gitset)}</h2>${source}${hold}</section>` + extra;
+  }
   return `<div class="eyebrow"><a href="#${k}">${k}s</a> / g${o.generation || 0}</div><h1>${esc(n)}</h1>${o.owner ? `<a class="pill" href="#${esc(o.owner)}">${esc(o.owner)}</a>` : ""}<section class="row">${actions}</section>${bad ? `<section class="warn">${esc(bad)}</section>` : ""}${extra}${related.length ? `<section><h2>Related · ${related.length}</h2>${rows(related)}</section>` : ""}${fold("Status", s, true)}${fold("Spec", p)}${fold("Metadata", { ...o, spec: undefined, status: undefined })}`;
 }
 function draw() {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/zoctl/nothing/internal/spec"
@@ -101,4 +102,98 @@ func TestCheckedApply(t *testing.T) {
 	expect["Config/app"] = Match{cur.UID, cur.Version}
 	post(200)
 	post(409)
+}
+
+func TestGitSync(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	const path = "/v1/apply-checked"
+	const config = "kind: Config\nname: app\nlabels: {gitset: prod}\nspec: {data: {version: old}}\n"
+	results(t, call(t, s, "POST", "/v1/apply", tok, config))
+	get := func() *spec.Object { return s.store.Get(spec.KindConfig, "app") }
+	old := get()
+	objs, err := spec.ParseYAML([]byte(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := map[string]Match{}
+	pin := func() { cur := get(); expect[cur.Ref()] = Match{cur.UID, cur.Version} }
+	pin()
+	id := strings.Repeat("a", 40)
+	body := map[string]any{"objects": objs, "expect": expect, "gitset": "prod"}
+	post := func(want int) {
+		t.Helper()
+		if r := call(t, s, "POST", path, tok, body); r.Code != want {
+			t.Fatalf("got %d, want %d: %s", r.Code, want, r.Body)
+		}
+	}
+	body["gitResume"] = true
+	post(400)
+	delete(body, "gitResume")
+	for _, bad := range []string{"abc", strings.Repeat("z", 40), strings.Repeat("A", 64)} {
+		body["gitCommit"] = bad
+		post(400)
+	}
+	body["gitCommit"] = id
+	delete(body, "gitset")
+	post(400)
+	body["gitset"] = "prod"
+	dry := func() ApplyResult { return results(t, call(t, s, "POST", path+"?dry=1", tok, body))[0] }
+	if r := dry(); !r.SourceOnly || r.Generation != old.Generation || get().Version != old.Version {
+		t.Fatal(r)
+	}
+	post(200)
+	cur := get()
+	if cur.GitCommit != id || cur.Generation != old.Generation || len(cur.History) != 0 || cur.Version == old.Version {
+		t.Fatal(cur.Meta)
+	}
+	pin()
+	if r := dry(); r.Action != "unchanged" || r.SourceOnly {
+		t.Fatal(r)
+	}
+	objs, err = spec.ParseYAML([]byte(strings.Replace(config, "old", "new", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["objects"], body["gitCommit"] = objs, strings.Repeat("b", 64)
+	post(200)
+	pin()
+	if get().Generation != 2 || get().GitCommit != body["gitCommit"] {
+		t.Fatal(get().Meta)
+	}
+	if r := call(t, s, "POST", "/v1/objects/Config/app/rollback", tok, nil); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	post(409) // stale comparison
+	pin()
+	if r := dry(); !r.GitHold || r.Action != "changed" || get().GitCommit != "" {
+		t.Fatal(r)
+	}
+	// A hold survives snapshots and live edits. Even an older Git client
+	// cannot reconcile unrelated objects in this set over the rollback.
+	data, err := s.store.Snapshot()
+	restored := store.New()
+	if err != nil || restored.Restore(data) != nil || !restored.Get(spec.KindConfig, "app").GitHold {
+		t.Fatal("lost hold on restore")
+	}
+	results(t, call(t, s, "POST", "/v1/apply", tok, strings.Replace(config, "old", "live", 1)))
+	pin()
+	expect["Config/extra"] = Match{}
+	body["objects"] = append(objs, &spec.Object{Meta: spec.Meta{Kind: spec.KindConfig, Name: "extra", Labels: map[string]string{"gitset": "prod"}}, Spec: objs[0].Spec})
+	delete(body, "gitCommit")
+	post(409)
+	body["gitCommit"] = id
+	post(409)
+	if s.store.Get(spec.KindConfig, "extra") != nil || !get().GitHold {
+		t.Fatal("partial write or hold lost")
+	}
+	body["gitResume"] = true
+	post(200)
+	if get().GitHold || get().GitCommit != id || s.store.Get(spec.KindConfig, "extra") == nil {
+		t.Fatal("resume failed")
+	}
+	results(t, call(t, s, "POST", "/v1/apply", tok, config))
+	if get().GitCommit != "" {
+		t.Fatal("live change still attributed to Git")
+	}
 }

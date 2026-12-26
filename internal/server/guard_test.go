@@ -131,6 +131,8 @@ func TestGuardRollbackCAS(t *testing.T) {
 		return st.Apply(i, store.Encode(&store.Batch{Ops: ops})).(*store.Result).Err()
 	}
 	s := watchedService()
+	s.Labels = map[string]string{"gitset": "prod"}
+	s.GitCommit = "0123456789abcdef0123456789abcdef01234567"
 	for i, raw := range [][]byte{s.History[1].Spec, s.History[0].Spec, s.SpecJSON()} {
 		o := s.Object()
 		o.Spec = raw
@@ -143,6 +145,9 @@ func TestGuardRollbackCAS(t *testing.T) {
 	ops := guardOps(v, true)
 	if len(ops) != 1 || ops[0].UID != s.UID || ops[0].Object == nil || !bytes.Equal(ops[0].Object.Spec, s.History[0].Spec) {
 		t.Fatalf("expected only the preceding spec: %+v", ops)
+	}
+	if !ops[0].Object.GitHold || ops[0].Object.GitCommit != "" {
+		t.Fatal("guard rollback did not pause Git sync")
 	}
 	s.Status.Ready = 1
 	if err := put(4, store.Status(s.Kind, s.Name, s.StatusJSON())); err != nil {

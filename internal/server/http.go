@@ -200,6 +200,8 @@ type ApplyResult struct {
 	Ref        string `json:"ref"`
 	Action     string `json:"action"` // created, changed, unchanged
 	Generation uint64 `json:"generation,omitempty"`
+	SourceOnly bool   `json:"sourceOnly,omitempty"`
+	GitHold    bool   `json:"gitHold,omitempty"`
 }
 
 // Match pins both the identity and the last write. Zeroes require absence.
@@ -224,13 +226,17 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	// A separate path makes old servers reject rather than ignore the conditions.
 	var expect map[string]Match
 	var gitset string
+	var commit string
+	var resume bool
 	var members map[string]Match
 	if r.URL.Path == "/v1/apply-checked" {
 		var req struct {
-			Objects json.RawMessage  `json:"objects"`
-			Expect  map[string]Match `json:"expect"`
-			GitSet  string           `json:"gitset"`
-			Members map[string]Match `json:"members"`
+			Objects   json.RawMessage  `json:"objects"`
+			Expect    map[string]Match `json:"expect"`
+			GitSet    string           `json:"gitset"`
+			GitCommit string           `json:"gitCommit"`
+			GitResume bool             `json:"gitResume"`
+			Members   map[string]Match `json:"members"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
@@ -240,6 +246,11 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		}
 		body, expect = req.Objects, req.Expect
 		gitset, members = req.GitSet, req.Members
+		commit, resume = req.GitCommit, req.GitResume
+		if commit != "" && (gitset == "" || members != nil || !spec.ValidGitID(commit)) || resume && commit == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("need gitset and full gitCommit for sync"))
+			return
+		}
 		if !s.raft.Ready() {
 			writeErr(w, http.StatusServiceUnavailable, errStarting)
 			return
@@ -353,12 +364,29 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			} else {
 				res.Generation = 1
 			}
+			if gitset != "" && cur != nil {
+				res.GitHold = cur.GitHold
+				if cur.GitHold && !dry && !resume {
+					return nil, fmt.Errorf("%w: Git sync paused after rollback of %s", store.ErrConflict, o.Ref())
+				}
+				if commit != "" && res.Action == "unchanged" && (cur.GitCommit != commit || cur.GitHold) {
+					res.Action, res.SourceOnly = "changed", true
+				}
+			}
 			results = append(results, res)
 			if res.Action == "unchanged" {
 				continue
 			}
 			// A copy: planning again starts from what was sent.
 			o = o.Clone()
+			o.GitCommit = commit
+			if cur != nil && commit == "" && cur.Labels["gitset"] == o.Labels["gitset"] {
+				// An unrelated live edit isn't permission to restart sync.
+				o.GitHold = cur.GitHold
+			}
+			if res.SourceOnly {
+				o.Spec, o.Set = cur.Spec, cur.Set
+			}
 			if o.Kind == spec.KindSecret {
 				if err := s.sealSecret(o); err != nil {
 					bad = true
@@ -596,6 +624,11 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Index(), map[string]string{"deleted": kind + "/" + r.PathValue("name")})
 }
 
+func holdGit(o *spec.Object) {
+	o.GitCommit = ""
+	o.GitHold = o.Labels["gitset"] != "" && slices.Contains(spec.GitKinds, o.Kind)
+}
+
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	kind, ok := kindOf(w, r)
 	if !ok {
@@ -653,6 +686,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		}
 		o := cur.Clone()
 		o.Spec, o.Status, o.History = rev.Spec, nil, nil
+		holdGit(o)
 		if kind == spec.KindRoute {
 			o.Status = json.RawMessage(`{}`) // restoring a plan never authorizes traffic
 		}

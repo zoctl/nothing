@@ -22,10 +22,7 @@ const (
 	maxGitInput   = 8 << 20
 )
 
-var (
-	gitManifestDirPart = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$`)
-	gitManifestID      = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-)
+var gitManifestDirPart = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$`)
 
 // gitManifests trusts the local checkout, not the contents of its manifests.
 // Resolve HEAD once. Neither paths nor YAML errors belong in drift output.
@@ -39,13 +36,9 @@ func gitManifests(ctx context.Context, repo, dir string) (commit string, objs []
 		}
 	}
 
-	head, err := manifestGit(ctx, repo, 65, "rev-parse", "--verify", "HEAD^{commit}")
+	commit, err = manifestHead(ctx, repo)
 	if err != nil {
 		return "", nil, err
-	}
-	commit = strings.TrimSuffix(string(head), "\n")
-	if !gitManifestID.MatchString(commit) {
-		return "", nil, errors.New("invalid Git commit ID")
 	}
 	// The trailing slash lists immediate children. -z keeps arbitrary names
 	// separate from the metadata, -l gives the size before we read a blob.
@@ -88,6 +81,18 @@ func gitManifests(ctx context.Context, repo, dir string) (commit string, objs []
 	return commit, objs, nil
 }
 
+func manifestHead(ctx context.Context, repo string) (string, error) {
+	head, err := manifestGit(ctx, repo, 65, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSuffix(string(head), "\n")
+	if !spec.ValidGitID(id) {
+		return "", errors.New("invalid Git commit ID")
+	}
+	return id, nil
+}
+
 type gitManifestBlob struct {
 	id   string
 	size int
@@ -123,7 +128,7 @@ func gitManifestBlobs(tree []byte, prefix string, idLen int) ([]gitManifestBlob,
 			continue
 		}
 		id := fields[2]
-		if len(id) != idLen || !gitManifestID.MatchString(id) {
+		if len(id) != idLen || !spec.ValidGitID(id) {
 			return nil, errors.New("invalid Git blob ID")
 		}
 		size, err := strconv.Atoi(fields[3])
