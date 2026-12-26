@@ -76,6 +76,16 @@ With `backendTLS: SECRET`, ingress checks the instance's certificate for
 `serverName` (by default `SERVICE.nothing`) under the Secret's `ca` and
 presents its `cert` and `key` if supplied. It never falls back to HTTP.
 
+### Draining requests
+
+DNS and ingress stop selecting a Service instance as soon as each agent
+sees `desired: stop`, even before its readiness changes. To leave time
+for existing requests, set [`stop.drain`](objects.md#a-service-or-job) on the
+Service, not the Route. The delay starts on the instance's node. It
+doesn't wait for every agent to see the change or count open requests.
+Cached DNS answers, earlier requests (including retries) and direct
+clients can still reach the instance. Long streams can still break.
+
 ### Route gRPC
 
 Upgrade the servers and ingress supervisors first. On each ingress agent,

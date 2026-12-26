@@ -424,6 +424,14 @@ func (t *Template) validate(job bool) error {
 	if t.Stop != nil && t.Stop.Timeout < 0 {
 		return errors.New("stop.timeout can't be negative")
 	}
+	if s := t.Stop; s != nil && s.Drain != 0 {
+		if job || t.Offline || t.Partition != nil {
+			return errors.New("stop.drain needs a Service without offline recovery or partition")
+		}
+		if s.Drain.D() < time.Second || s.Drain.D() > 5*time.Minute {
+			return errors.New("stop.drain must be between 1s and 5m")
+		}
+	}
 	return t.Resources.validate()
 }
 

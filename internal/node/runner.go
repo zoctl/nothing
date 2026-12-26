@@ -32,19 +32,21 @@ type runner struct {
 	dir  string
 	done chan struct{}
 
-	mu      sync.Mutex
-	in      *spec.Instance // latest from the servers
-	status  spec.InstanceStatus
-	tasks   map[string]*task
-	files   map[string]string // path: content last written
-	images  map[string]bool   // the images its runs hold (imageKey); run's alone
-	stopped chan struct{}     // closed when told to stop
-	why     string
-	deleted bool // gone from the servers: forget it once it's stopped
-	again   bool // stopping for a runner with the instance's new template, see renew
-	leaving bool // the agent is stopping: not ready and in no role, whatever a probe says
-	reload  chan struct{}
-	alive   int // probe failures in a row
+	mu         sync.Mutex
+	in         *spec.Instance // latest from the servers
+	status     spec.InstanceStatus
+	tasks      map[string]*task
+	files      map[string]string // path: content last written
+	images     map[string]bool   // the images its runs hold (imageKey); run's alone
+	stopped    chan struct{}     // closed when told to stop
+	drainUntil time.Time
+	skipDrain  chan struct{} // a deletion or replacement cuts a planned drain short
+	why        string
+	deleted    bool // gone from the servers: forget it once it's stopped
+	again      bool // stopping for a runner with the instance's new template, see renew
+	leaving    bool // readiness and roles withdrawn, whatever a probe says
+	reload     chan struct{}
+	alive      int // probe failures in a row
 	// cg is the instance's cgroup, set before its runs start: nil on a
 	// node without them.
 	cg *cgroup
@@ -93,24 +95,75 @@ func newRunner(a *Agent, in *spec.Instance) *runner {
 		tasks: map[string]*task{}, files: map[string]string{}, images: map[string]bool{}}
 }
 
-// update takes a new version of the instance from the servers.
+// update takes a new version of the instance from the servers. Requires a.mu.
 func (r *runner) update(in *spec.Instance) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.in = in
-	r.mu.Unlock()
-	if in.Spec.Desired != spec.DesiredRun {
-		r.stop(in.Spec.Reason)
+	if in.Spec.Desired == spec.DesiredRun {
+		return
 	}
+	if in.Spec.Desired != spec.DesiredStop || in.Status.Terminal() {
+		r.stopLocked(in.Spec.Reason)
+		return
+	}
+	if r.isStopped() {
+		return // a watch refresh must not extend or cut short the drain
+	}
+	t := &in.Spec.Template
+	if t.Stop != nil && t.Stop.Drain > 0 && t.Partition == nil && !t.Offline &&
+		strings.HasPrefix(in.Owner, spec.KindService+"/") && r.status.Phase == spec.PhaseRunning && r.status.Ready {
+		r.drainUntil = time.Now().Add(t.Stop.Drain.D())
+		r.skipDrain = make(chan struct{})
+		r.leaving = true
+		r.status.Ready, r.status.Roles, r.status.ReadySince = false, nil, time.Time{}
+		r.status.Message = "draining: " + in.Spec.Reason
+		st := r.status
+		st.Tasks = maps.Clone(st.Tasks)
+		r.a.reportLocked(r.name, r.uid, st)
+	}
+	r.why = in.Spec.Reason
+	close(r.stopped)
 }
 
 func (r *runner) stop(why string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	select {
-	case <-r.stopped:
-	default:
+	r.stopLocked(why)
+}
+
+func (r *runner) stopLocked(why string) {
+	if r.skipDrain != nil {
+		close(r.skipDrain)
+		r.skipDrain = nil
+	}
+	if !r.isStopped() {
 		r.why = why
 		close(r.stopped)
+	}
+}
+
+// Only a running main process can have requests to finish. Keep watching
+// exits during the wait, but don't restart a run that's on its way out.
+func (r *runner) waitDrain(ctx context.Context) {
+	r.mu.Lock()
+	skip, until := r.skipDrain, r.drainUntil
+	r.mu.Unlock()
+	if skip == nil {
+		return
+	}
+	main := r.tasks["main"]
+	main.mu.Lock()
+	h, restarting := main.h, main.restarting
+	main.mu.Unlock()
+	if h == nil || restarting {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-skip:
+	case <-h.exited:
+	case <-time.After(time.Until(until)):
 	}
 }
 
@@ -165,7 +218,7 @@ func (r *runner) set(f func(*spec.InstanceStatus)) {
 	r.mu.Lock()
 	f(&r.status)
 	if r.leaving {
-		r.status.Ready, r.status.Roles = false, nil
+		r.status.Ready, r.status.Roles, r.status.ReadySince = false, nil, time.Time{}
 	}
 	st := r.status
 	st.Tasks = maps.Clone(r.status.Tasks)
@@ -335,6 +388,10 @@ func (r *runner) run(ctx context.Context) {
 	for phase == "" {
 		select {
 		case <-ctx.Done():
+			if r.isStopped() && !r.drainUntil.IsZero() {
+				phase, msg = spec.PhaseStopped, r.why
+				break
+			}
 			// The agent is stopping: the runs end, the servers keep
 			// them as running (not ready, see leave), and the next
 			// agent starts them again.
@@ -343,11 +400,14 @@ func (r *runner) run(ctx context.Context) {
 			wg.Wait()
 			return
 		case <-r.stopped:
+			r.waitDrain(ctx)
 			phase, msg = spec.PhaseStopped, r.why
 		case <-deadline:
 			phase, code, msg = spec.PhaseFailed, -1, "ran past its deadline of "+in.Spec.Deadline.D().String()
 		case <-r.reload:
-			r.rerender(in)
+			if !r.isStopped() {
+				r.rerender(in)
+			}
 		case e := <-exits:
 			// Only a job's main run ends the instance.
 			if in.Spec.Restart == spec.RestartNever && e.task == "main" {
@@ -540,12 +600,14 @@ func (r *runner) rerender(in *spec.Instance) {
 		case "none":
 		case "", "restart":
 			for _, tk := range r.tasks {
-				tk.restart(in, f.Path+" changed")
+				r.restart(tk, in, f.Path+" changed")
 			}
 		default:
 			sig := parseSignal(f.OnChange)
 			for _, tk := range r.tasks {
-				tk.signal(sig)
+				if !r.isStopped() {
+					tk.signal(sig)
+				}
 			}
 		}
 	}
@@ -559,7 +621,7 @@ func (r *runner) rerender(in *spec.Instance) {
 		stale := tk.sig != "" && tk.sig != l.signature()
 		tk.mu.Unlock()
 		if stale {
-			tk.restart(in, "its env or command changed")
+			r.restart(tk, in, "its env or command changed")
 		}
 	}
 }
@@ -728,7 +790,7 @@ func envName(s string) string {
 // runCtx ends.
 func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits chan<- exit) {
 	backoff := time.Second
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !r.isStopped() {
 		l, err := r.launchFor(in, tk)
 		var h *handle
 		ooms := r.cg.ooms()
@@ -737,6 +799,9 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 			tk.sig = l.signature()
 			tk.mu.Unlock()
 			tk.rt.Cleanup(l.ID, r.dir)
+			if r.isStopped() {
+				return
+			}
 			h, err = tk.rt.Start(l)
 		}
 		if err != nil {
@@ -800,7 +865,7 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		})
 		// stopAll ended it: a stop, not a restart (counting it made every
 		// rollout look like a crash loop).
-		if ctx.Err() != nil || ended {
+		if ctx.Err() != nil || ended || r.isStopped() {
 			return
 		}
 		if !restarting && in.Spec.Restart == spec.RestartNever {
@@ -845,10 +910,12 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 // restart stops the current run, the way in's spec says to stop it, so
 // loop starts it again. A run already on its way out is left to it: a
 // second stop would only count its timeout twice.
-func (tk *task) restart(in *spec.Instance, why string) {
+func (r *runner) restart(tk *task, in *spec.Instance, why string) {
 	tk.mu.Lock()
 	h := tk.h
-	if h == nil || tk.restarting {
+	// A probe or render can finish after withdrawal. Check under the
+	// same lock waitDrain takes to see whether a restart is underway.
+	if h == nil || tk.restarting || r.isStopped() {
 		tk.mu.Unlock()
 		return
 	}
@@ -901,7 +968,11 @@ func (r *runner) stopAll(in *spec.Instance) {
 		h := tk.h
 		tk.mu.Unlock()
 		if h != nil {
-			r.end(tk.name, h, sig, timeout)
+			select {
+			case <-h.exited:
+			default:
+				r.end(tk.name, h, sig, timeout)
+			}
 		}
 	}
 	if tk := r.tasks["main"]; tk != nil {
@@ -937,7 +1008,7 @@ func (r *runner) probe(ctx context.Context, in *spec.Instance, p *spec.Probe, re
 	defer tick.Stop()
 	for {
 		err := r.a.cfg.Check(ctx, p, r.a.cfg.IP, port)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || r.isStopped() {
 			return
 		}
 		if err == nil {
@@ -961,7 +1032,7 @@ func (r *runner) probe(ctx context.Context, in *spec.Instance, p *spec.Probe, re
 		case !ready && err != nil && fails == p.Failures:
 			r.set(func(s *spec.InstanceStatus) { s.Message = "not alive: " + err.Error() + "; restarting" })
 			for _, tk := range r.tasks {
-				tk.restart(in, "not alive: "+err.Error())
+				r.restart(tk, in, "not alive: "+err.Error())
 			}
 			fails = 0
 			// Give it its grace again.
@@ -993,7 +1064,7 @@ func (r *runner) probeRole(ctx context.Context, in *spec.Instance, role string, 
 	defer tick.Stop()
 	for {
 		err := r.a.cfg.Check(ctx, p, r.a.cfg.IP, port)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || r.isStopped() {
 			return
 		}
 		if err == nil {

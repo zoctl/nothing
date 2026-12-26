@@ -359,15 +359,40 @@ func (a *Agent) Run(ctx context.Context) error {
 	go func() { defer wg.Done(); a.sender(ctx) }()
 	go func() { defer wg.Done(); a.gcLoop(ctx) }()
 	wg.Wait()
+	leaveStarted := time.Now()
 	a.leave()
+	remaining := a.cfg.LeaveWithin - time.Since(leaveStarted)
 	a.mu.Lock()
 	a.closing = true
 	a.mu.Unlock()
 	stopRuns()
 	a.wg.Wait()
+	a.finishDrains(remaining)
 	stopBeat()
 	<-beats
 	return nil
+}
+
+// A planned stop can finish after leave sent the withdrawal. The next
+// supervisor won't start a runner to acknowledge it. Only send terminal
+// reports still pending for those instances, within the unused leave budget.
+func (a *Agent) finishDrains(remaining time.Duration) {
+	if remaining <= 0 {
+		return
+	}
+	a.mu.Lock()
+	for name, u := range a.dirty {
+		r := a.runners[name]
+		if u.Status.Phase != spec.PhaseStopped || r == nil || r.uid != u.UID || r.drainUntil.IsZero() {
+			delete(a.dirty, name)
+		}
+	}
+	a.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), remaining)
+	defer cancel()
+	if err := a.flush(ctx, remaining/2); err != nil {
+		a.cfg.Logf("could not report the end of a drain: %v", err)
+	}
 }
 
 func (a *Agent) heartbeat() Heartbeat {
@@ -915,13 +940,14 @@ func (a *Agent) startRunner(ctx context.Context, in *spec.Instance, until time.T
 func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	// A probe can copy readiness before leave or partition expiry and
-	// queue it after the withdrawal. Check again under the queue lock.
-	if r := a.runners[name]; r != nil && r.uid == uid && (st.Ready || len(st.Roles) > 0) {
+	// A probe can copy readiness before leave or a drain and queue it
+	// after withdrawal. Nor should an old drain report undo a final stop.
+	if r := a.runners[name]; r != nil && r.uid == uid && !st.Terminal() {
 		r.mu.Lock()
 		withdrawn := r.leaving || r.isStopped()
+		finished := r.status.Terminal()
 		r.mu.Unlock()
-		if withdrawn {
+		if finished || (withdrawn && (st.Ready || len(st.Roles) > 0)) {
 			return
 		}
 	}
@@ -929,7 +955,7 @@ func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
 }
 
 func (a *Agent) reportLocked(name string, uid uint64, st spec.InstanceStatus) {
-	if a.closing {
+	if a.closing && st.Phase != spec.PhaseStopped {
 		return
 	}
 	a.dirty[name] = StatusUpdate{Name: name, UID: uid, Status: st}

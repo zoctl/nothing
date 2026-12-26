@@ -61,6 +61,20 @@ log, since it holds up its service's update and its node's drain by that
 long every time. An image's first process only gets the signals it
 handles, so one that handles none wants `stop: {signal: SIGKILL}`.
 
+A Service can set `stop: {drain: 10s, signal: SIGTERM, timeout: 30s}`.
+When the supervisor sees a stop request for a ready instance, it clears
+readiness and roles and waits up to 10s before signalling the main run.
+The usual 30s timeout starts at the signal. This gives [requests time to
+finish](network.md#draining-requests). Include both waits and the time to
+stop sidecars when setting rollout deadlines and node drain timeouts.
+
+`drain` is off by default (zero), otherwise 1s to 5m. It can't be combined
+with `partition` or `offline`. The wait doesn't apply to restarts or
+unready instances. Supervisor shutdown, instance removal, replacement,
+loss or main process exit cuts it short. Upgrade servers and supervisors
+first. The instance being stopped must already have the setting, so the
+rollout that adds it won't delay stops of the old replicas.
+
 A run has ended when its process exits, with that exit code. Whatever it
 left in the background is killed with it, and output those still held is
 read for 5 seconds more.

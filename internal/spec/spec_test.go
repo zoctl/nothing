@@ -41,6 +41,38 @@ func TestHostWorkValidation(t *testing.T) {
 	}
 }
 
+func TestServiceDrain(t *testing.T) {
+	for _, tc := range []struct {
+		kind, fields string
+		want         time.Duration
+	}{
+		{"Service", "stop: {drain: 1s, timeout: 3s}", time.Second},
+		{"Service", "stop: {drain: 5m}", 5 * time.Minute},
+		{"Service", "stop: {drain: 0s}", 0},
+		{"Service", "stop: {drain: -1s}", -1},
+		{"Service", "stop: {drain: 999ms}", -1},
+		{"Service", "stop: {drain: 301s}", -1},
+		{"Service", "stop: {drain: 2s}, partition: {stopAfter: 5s}", -1},
+		{"Service", "stop: {drain: 2s}, every: true, offline: true", -1},
+		{"Job", "stop: {drain: 2s}", -1},
+	} {
+		objs, err := ParseYAML([]byte("kind: " + tc.kind + "\nname: test\nspec: {run: {exec: local}, " + tc.fields + "}"))
+		if tc.want < 0 {
+			if err == nil || !strings.Contains(err.Error(), "stop.drain") {
+				t.Errorf("%s %s: want stop.drain error, got %v", tc.kind, tc.fields, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := Decode[ServiceSpec, ServiceStatus](objs[0])
+		if err != nil || s.Spec.Stop == nil || s.Spec.Stop.Drain.D() != tc.want {
+			t.Fatalf("drain not preserved: %s", objs[0].Spec)
+		}
+	}
+}
+
 func TestServicePartition(t *testing.T) {
 	for _, tc := range []struct {
 		kind, fields string

@@ -195,6 +195,7 @@ type PartitionPolicy struct {
 }
 
 type StopPolicy struct {
+	Drain   Duration `json:"drain,omitempty"`   // wait before signalling a ready Service
 	Signal  string   `json:"signal,omitempty"`  // SIGTERM
 	Timeout Duration `json:"timeout,omitempty"` // 30s
 }
