@@ -30,6 +30,7 @@ import (
 //	DELETE /v1/objects/{kind}/{name}
 //	POST   /v1/objects/{kind}/{name}/rollback?generation=N (the one before when empty)
 //	POST   /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}  a reviewed rollback
+//	GET    /v1/canary/{name}/{uid}/{generation}  check one staged Route on the leader
 //	POST   /v1/nodes/{name}/spec             {"unschedulable":true,"drain":true}
 //	POST   /v1/nodes/{name}/gc               ?dry=1&older=24h: the node's gc, now (node.GCReport)
 //	POST   /v1/nodes/{name}/heartbeat        agents
@@ -104,7 +105,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.store.Index(), s.raft.Status())
 	})
-	mux.HandleFunc("GET "+upgradePath, s.onLeader(s.handleUpgradeStatus))
+	mux.HandleFunc("GET "+upgradePath, s.onLeader(s.quorumRead(s.handleUpgradeStatus)))
+	mux.HandleFunc("GET /v1/canary/{name}/{uid}/{generation}", s.onLeader(s.quorumRead(s.handleCanaryCheck)))
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/targets", s.handleTargets)
 	mux.HandleFunc("POST /v1/snapshot", s.handleOnlineSnapshot)
@@ -164,7 +166,7 @@ func errCode(err error) int {
 func (s *Server) onLeader(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, promotion := r.Context().Value(promotionKey{}).(promotionGrant)
-		observer, _ := r.Context().Value(upgradeObserverKey{}).(upgradeBearer)
+		observer, _ := r.Context().Value(leaderObserverKey{}).(observerBearer)
 		if (promotion || observer != "") && !s.delegationTLS() {
 			writeErr(w, http.StatusForbidden, errors.New("delegated requests require HTTPS servers"))
 			return
@@ -190,7 +192,7 @@ func (s *Server) onLeader(h http.HandlerFunc) http.HandlerFunc {
 			Transport: s.cfg.HTTP.Transport,
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 				if observer != "" {
-					writeErr(w, http.StatusBadGateway, errors.New("upgrade leader unavailable"))
+					writeErr(w, http.StatusBadGateway, errors.New("observer leader unavailable"))
 					return
 				}
 				writeErr(w, http.StatusBadGateway, fmt.Errorf("leader %s: %v", leader, err))

@@ -113,7 +113,7 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 	var allowed bool
 	switch {
 	case !s.delegationTLS() && (strings.HasPrefix(token, PromoterPrefix) ||
-		strings.HasPrefix(token, observerPrefix) && path == upgradePath):
+		strings.HasPrefix(token, observerPrefix) && leaderObserverPath(path)):
 		allowed = false
 	case path == "/v1/snapshot":
 		allowed = s.snapshotAuthorized(target)

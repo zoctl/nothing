@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -12,31 +11,7 @@ import (
 
 const upgradePath = "/v1/upgrade/status"
 
-type upgradeObserverKey struct{}
-
-// Keep the credential out of context descriptions in diagnostics.
-type upgradeBearer string
-
-// A follower can have matching versions long after the machines stopped.
-// Require a quorum round trip and a heartbeat for this exact Node version.
-func (s *Server) handleUpgradeStatus(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	_, observer := r.Context().Value(upgradeObserverKey{}).(upgradeBearer)
-	if !clusterKey(s.cfg.Token) || !observer && !s.adminBearer(r) {
-		writeErr(w, http.StatusUnauthorized, errors.New("upgrade status requires the cluster token or an upgrade observer"))
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
-	term := s.raft.ReadyTerm()
-	if term == 0 {
-		writeErr(w, http.StatusServiceUnavailable, errStarting)
-		return
-	}
-	if _, err := s.raft.Apply(ctx, nil); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("upgrade quorum not confirmed"))
-		return
-	}
+func (s *Server) handleUpgradeStatus(w http.ResponseWriter, r *http.Request, term uint64, observer bool) {
 	objects, index := s.store.List(spec.KindNode, nil)
 	rows := make([]api.UpgradeNode, len(objects))
 	for i, o := range objects {
@@ -51,10 +26,10 @@ func (s *Server) handleUpgradeStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	now := time.Now()
 	for i, row := range rows {
-		rows[i].Fresh = s.upgradeFreshLocked(row.Node, term, now, active)
+		rows[i].Fresh = s.heartbeatFreshLocked(row.Node, term, now, active)
 	}
 	s.mu.Unlock()
-	if term != s.raft.ReadyTerm() || index != s.store.KindIndex(spec.KindNode) || ctx.Err() != nil {
+	if term != s.raft.ReadyTerm() || index != s.store.KindIndex(spec.KindNode) || r.Context().Err() != nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("retry upgrade check"))
 		return
 	}
@@ -85,18 +60,4 @@ func observedUpgrades(rows []api.UpgradeNode) []map[string]any {
 		}
 	}
 	return out
-}
-
-func (s *Server) upgradeFreshLocked(n *spec.Node, term uint64, now time.Time, active Workers) bool {
-	seen := s.beats[n.Name]
-	if !n.Status.Ready || !seen.After(s.leaderSince) || now.Sub(seen) >= s.cfg.HeartbeatTTL ||
-		n.Version == 0 || s.upgradeBeats[n.Name] != n.Version || term != s.leaderTerm {
-		return false
-	}
-	if _, worker := s.cfg.Workers[n.Name]; !worker || s.cfg.WorkerKeysFile == "" {
-		return true
-	}
-	key := active[n.Name]
-	return key.validAt(now) && key.workspaceRun == n.Status.WorkspaceRun &&
-		key.keyRevision == s.workerKeys.revision.Load() && key.TokenSHA256 == s.workerBeats[n.Name]
 }

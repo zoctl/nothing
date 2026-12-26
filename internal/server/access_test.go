@@ -25,6 +25,10 @@ func TestAccessCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	canary, err := ObserverToken(tok, "ci", time.Minute, "canary/web/7/2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	promoter, err := PromoterToken(tok, "ci", "web", 41, 25, time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +67,7 @@ func TestAccessCheck(t *testing.T) {
 		"rollback service/web/7/20/3", "rollback service/web/7/20/2", "rollback route/web/7/20/3",
 		"preempt instance/web-1",
 		"get status", "get targets", "get metrics", "get events", "get upgrade/status", "get node/alice", "get svc/web",
+		"get canary/web/7/2", "get canary/web/7/3", "get canary/web/8/2", "get canary/other/7/2", "get route/web",
 		"get Secret/db", "reveal secret/db", "deploy service/web", "apply jobs/first",
 		"run workflow/build/7/20", "run workflow/build/7/21", "run workflow/build/8/20", "run workflow/other/7/20",
 		"run workflow/build", "run workflow/other", "heartbeat node/alice", "heartbeat node/bob",
@@ -75,6 +80,7 @@ func TestAccessCheck(t *testing.T) {
 		check(op, observer, op == "get status" || op == "get targets" || op == "get metrics")
 		check(op, incident, op == "get events" || op == "get status")
 		check(op, upgrades, op == "get upgrade/status")
+		check(op, canary, op == "get canary/web/7/2")
 		check(op, promoter, op == "promote route/web/41/25")
 		check(op, restore, op == "rollback service/web/7/20/3")
 		check(op, start, op == "run workflow/build/7/20")
@@ -91,6 +97,7 @@ func TestAccessCheck(t *testing.T) {
 	check("export snapshot", backup, false)
 	s.cfg.PlainFallback = true
 	check("get upgrade/status", upgrades, false)
+	check("get canary/web/7/2", canary, false)
 	check("get events", incident, true)
 }
 

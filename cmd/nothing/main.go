@@ -51,6 +51,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN [-uid U -version V]]   restore an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
+  nothing canary check [-o json] ROUTE/UID/GENERATION   confirm one staged Route promotion
   nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
   nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
   nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] NAME   delegate one Workflow start
@@ -110,7 +111,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          but their logs; -older for another age
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
-  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events or upgrade/status
+  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade or canary checks
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume])
@@ -382,12 +383,14 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
 		return nil
-	case "events", "observer", "upgrade":
+	case "events", "observer", "upgrade", "canary":
 		c, err := bearerClient(cmd)
 		if err != nil {
 			return err
 		}
 		switch cmd {
+		case "canary":
+			return canaryCheck(ctx, out, c, args)
 		case "upgrade":
 			return upgradeStatus(ctx, out, c, args)
 		case "observer":

@@ -390,7 +390,8 @@ invalidates an outstanding offer, not a committed promotion.
   start. By default a step can pass without a request. Add `canaryMetrics`
   below to check real HTTP traffic before increasing the weight or after
   switching to 100%.
-- To finish, wait for `promoted`, change `service` to `web-next` and remove
+- To finish, wait for `promoted` (or use [a pinned CI check](cli.md#check-a-canary)),
+  change `service` to `web-next` and remove
   `canaryService`, `canarySteps` and `canaryMetrics`. To abort, remove those
   fields but keep `service: web`. Traffic rollback never undoes a Service
   or migration.

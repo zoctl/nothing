@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -165,9 +166,27 @@ func TestCanaryCutover(t *testing.T) {
 		})
 		return term
 	}
+	check := func(r *spec.Route, phase string, weight int, confirmed bool) {
+		t.Helper()
+		pin := api.CanaryRevision{Name: r.Name, UID: r.UID, Generation: r.Generation}
+		want := api.CanaryResult{CanaryRevision: pin, Phase: phase, Weight: weight, Confirmed: confirmed}
+		c.eventually(r.Name+" check "+phase, 10*time.Second, func() error {
+			var got api.CanaryResult
+			if err := c.do("GET", "/v1/"+pin.Read(), nil, &got); err != nil {
+				return err
+			}
+			if got != want {
+				return fmt.Errorf("got %+v, want %+v", got, want)
+			}
+			return nil
+		})
+	}
 	term := quiet(0)
+	auto := c.readRoute("auto")
+	check(auto, "verifying", 100, false)
 	c.stopServer(c.leader())
 	quiet(term)
+	check(gate, "verifying", 100, false)
 	finish := func(name, phase string, weight int, reason string) {
 		t.Helper()
 		c.eventually(name+" "+phase, 10*time.Second, func() error {
@@ -180,6 +199,8 @@ func TestCanaryCutover(t *testing.T) {
 		})
 	}
 	finish("auto", "promoted", 100, "")
+	check(auto, "promoted", 100, true)
 	fail.Store(true)
 	finish("manual", "rolledBack", 0, "canary HTTP error budget exceeded")
+	check(gate, "rolledBack", 0, false)
 }

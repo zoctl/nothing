@@ -18,7 +18,7 @@ func observer(ctx context.Context, out io.Writer, c *api.Client, args []string) 
 	fs.SetOutput(io.Discard)
 	ttl := fs.Duration("ttl", 15*time.Minute, "credential lifetime")
 	var reads []string
-	fs.Func("allow", "comma-separated reads: status,metrics,targets,events,upgrade/status", func(s string) error {
+	fs.Func("allow", "comma-separated reads: status,metrics,targets,events,upgrade/status,canary/NAME/UID/GENERATION", func(s string) error {
 		if reads != nil || s == "" {
 			return errors.New("need one nonempty list of reads")
 		}

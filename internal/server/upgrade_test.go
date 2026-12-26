@@ -143,7 +143,8 @@ func TestUpgradeObserverScope(t *testing.T) {
 		check("GET", "https://example.com/v1/"+path, credential, "", 401)
 	}
 	w := httptest.NewRecorder()
-	new(Server).handleUpgradeStatus(w, httptest.NewRequest("GET", endpoint, nil))
+	srv := new(Server)
+	srv.quorumRead(srv.handleUpgradeStatus)(w, httptest.NewRequest("GET", endpoint, nil))
 	if w.Code != 401 {
 		t.Fatal("tokenless cluster exposed upgrade status")
 	}
@@ -173,10 +174,10 @@ func TestUpgradeExpired(t *testing.T) {
 	s := &Server{
 		cfg:        Config{HeartbeatTTL: time.Minute},
 		leaderTerm: 2, leaderSince: seen.Add(-time.Second),
-		beats: map[string]time.Time{"n1": seen}, upgradeBeats: map[string]uint64{"n1": 4},
+		beats: map[string]time.Time{"n1": seen}, beatVersions: map[string]uint64{"n1": 4},
 	}
 	n := &spec.Node{Meta: spec.Meta{Name: "n1", Version: 4}, Status: spec.NodeStatus{Ready: true}}
-	if !s.upgradeFreshLocked(n, 2, seen, nil) || s.upgradeFreshLocked(n, 2, seen.Add(time.Minute), nil) {
+	if !s.heartbeatFreshLocked(n, 2, seen, nil) || s.heartbeatFreshLocked(n, 2, seen.Add(time.Minute), nil) {
 		t.Fatal("expected fresh heartbeat only before the timeout")
 	}
 }

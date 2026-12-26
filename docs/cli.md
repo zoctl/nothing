@@ -189,7 +189,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 
 | Action | Resource |
 | --- | --- |
-| `get` | `status`, `metrics`, `targets`, `events`, `upgrade/status` or `KIND/NAME` |
+| `get` | `status`, `metrics`, `targets`, `events`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
 | `preempt` | `instance/NAME` (check or request a stop) |
@@ -231,9 +231,9 @@ rollout without granting access to Node objects:
 )
 ```
 
-Use HTTPS for all servers. `observer mint`, `events` and `upgrade status`
-reject an empty `NOTHING_TOKEN` override and an unreadable or invalid
-configured CA.
+Use HTTPS for all servers. `observer mint`, `events`, `upgrade status`
+and [`canary check`](#check-a-canary) reject an empty `NOTHING_TOKEN`
+override and an unreadable or invalid configured CA.
 
 ## Manual preemption
 
@@ -339,9 +339,44 @@ nothing auth can-i promote route/web/41/100 &&
 Minting doesn't check the offer or contact a server. The name (`release`
 here) is a lower-case DNS label up to 63 characters. The lifetime defaults
 to `5m` and must be whole seconds from `1s` to `15m`. Keep clocks in sync.
-The credential can't read the Route. The administrator must check the result
-and review any new offer. [Cluster events](api.md#cluster-events) identify
-the credential, not the person who used it.
+The credential can't read the Route or check the result. Review any new
+offer separately. [Cluster events](api.md#cluster-events) identify the
+credential, not the person who used it.
+
+### Check a canary
+
+For a CI check, pin the `uid` and `generation` from the reviewed staged
+Route (`nothing get route web -o json`). Unlike the `version` used for
+approval, these stay the same as traffic moves. A replacement changes the
+UID and a spec change advances the generation. Don't look up new pins on
+retry.
+
+```sh
+nothing canary check web/7/2
+```
+
+This checks once. It exits zero only for `promoted` at 100% with both
+pinned Services ready, the canary backends unchanged and fresh heartbeats
+on the leader for the Nodes in both pools. A hold, `verifying` at 100%,
+rollback or a lost quorum means a nonzero exit. `-o json` prints the
+result even when `confirmed` is false. The check doesn't wait for every
+ingress to install the change or send test traffic. It can't rule out a
+later rollback.
+
+To delegate only this check, upgrade every server and the CLI first.
+With the cluster token, capture the observer credential privately:
+
+```sh
+observer=$(nothing observer mint -allow canary/web/7/2 -ttl 10m release)
+```
+
+Give CI only that credential as `NOTHING_TOKEN`, the cluster CA and HTTPS
+addresses. The observer can't approve a step or read the Route object.
+
+```sh
+nothing auth can-i get canary/web/7/2 &&
+  nothing canary check -o json web/7/2
+```
 
 ## Git drift
 

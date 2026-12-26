@@ -206,7 +206,7 @@ func testCanarySteps(t *testing.T, manual bool) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, _ = leader(t, ss)
+	s, follower = leader(t, ss)
 	wait("observing", 5, false)
 	// The election grace heartbeat can't start an observation clock.
 	for {
@@ -233,6 +233,12 @@ func testCanarySteps(t *testing.T, manual bool) {
 	if promoted.Updated.Sub(second.Status.Since) < time.Second {
 		t.Fatal("promoted early")
 	}
+	check := checkPromotedCanary(t, s, follower, promoted)
+	// A spec write changes the Node version but not the running backends.
+	post("/v1/nodes/n1/spec", spec.NodeSpec{Unschedulable: true})
+	check(false)
+	beat()
+	check(true)
 	for i, u := range updates {
 		if s.store.Get(spec.KindInstance, u.Name).Owner == "Service/s" {
 			updates[i].Status.Ready = false
@@ -249,6 +255,7 @@ func testCanarySteps(t *testing.T, manual bool) {
 		}
 		s.store.Wait(ctx, r.Version, spec.KindRoute)
 	}
+	check(false)
 	for i := range updates {
 		updates[i].Status.Ready = false
 	}
@@ -270,6 +277,9 @@ func testCanarySteps(t *testing.T, manual bool) {
 	apply("kind: Route\nname: split\nspec: {service: s, host: web.example.com, port: http}")
 	post("/v1/objects/Route/split/rollback", nil)
 	wait("inactive", 0, false)
+	if rec := call(t, s, "GET", fmt.Sprintf("/v1/canary/split/%d/%d", promoted.UID, promoted.Generation), tok, nil); rec.Code != 409 {
+		t.Fatalf("old generation after restore: %d", rec.Code)
+	}
 }
 
 func TestCanaryMixedSteps(t *testing.T) {

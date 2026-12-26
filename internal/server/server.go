@@ -77,7 +77,7 @@ type Server struct {
 
 	mu           sync.Mutex
 	beats        map[string]time.Time
-	upgradeBeats map[string]uint64    // Node versions confirmed by a heartbeat this term
+	beatVersions map[string]uint64    // Node versions confirmed by a heartbeat this term
 	workerBeats  map[string]string    // digest used for the last heartbeat, leader-local
 	leases       map[int64]time.Time  // KV leases' last keepalive, on the leader
 	gone         map[string]time.Time // nodes whose machines a pool ended, on the leader
@@ -303,9 +303,9 @@ func Auth(token string, h http.Handler) http.Handler {
 			ctx := r.Context()
 			if r.URL.Path == "/v1/events" {
 				ctx = context.WithValue(ctx, eventObserverKey{}, g.observer)
-			} else if r.URL.Path == upgradePath {
+			} else if leaderObserverPath(r.URL.Path) {
 				// Only the HTTPS leader proxy needs this, for reauthentication.
-				ctx = context.WithValue(ctx, upgradeObserverKey{}, upgradeBearer(r.Header.Get("Authorization")))
+				ctx = context.WithValue(ctx, leaderObserverKey{}, observerBearer(r.Header.Get("Authorization")))
 			}
 			r = r.Clone(ctx)
 			r.Header.Del("Authorization")
@@ -434,7 +434,7 @@ func (s *Server) beginTermLocked(term uint64) {
 	}
 	s.traffic = canaryTraffic{}
 	clear(s.workerBeats)
-	s.upgradeBeats = make(map[string]uint64)
+	s.beatVersions = make(map[string]uint64)
 	s.leaderSince, s.leaderTerm = time.Now(), term
 	objs, _ := s.store.List(spec.KindNode, nil)
 	for _, o := range objs {
@@ -603,11 +603,11 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 	// leader. Nor can a report overtaken by another Node write.
 	if term != 0 && term == s.raft.ReadyTerm() {
 		s.beginTermLocked(term)
-		s.upgradeBeats[name] = confirmed
+		s.beatVersions[name] = confirmed
 	} else if worker && s.cfg.WorkerKeysFile != "" {
 		return raft.ErrLeadershipLost
 	} else {
-		delete(s.upgradeBeats, name)
+		delete(s.beatVersions, name)
 	}
 	if worker && s.cfg.WorkerKeysFile != "" {
 		if s.workerBeats == nil {

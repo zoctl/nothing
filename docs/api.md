@@ -18,6 +18,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}` | [Reviewed rollback](web.md#deployment-timeline). For `Service` and `Route` only, also accepts a [delegated rollback](cli.md#delegate-one-rollback) over HTTPS. No query or body. Pass the current UID and version and the **earlier** generation to restore. Only user-applied objects with revision history, not previews or generated objects. Returns 404 for a missing object or revision, 409 for a stale review or a spec already current. |
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
+| `GET /v1/canary/{name}/{uid}/{generation}` | [Check a staged Route](cli.md#check-a-canary) with the cluster token or a [named observer](#named-observers). Returns `{name, uid, generation, phase, weight, confirmed}` after a Raft no-op. Check `confirmed`, not HTTP 200 or the weight. Returns 409 for a missing, replaced, changed or unstaged Route. |
 | `POST /v1/schedules/{name}/run` | |
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
 | `POST /v1/workflows/{name}/run/{uid}/{version}` | [Checked start](workflows.md#delegate-one-start). No query or body. Accepts the cluster token or a named promoter over HTTPS. Creates one Run with default inputs, no key and priority zero. Returns `{"run":"NAME"}`, 404 if missing or 409 for a stale review or a conflict with `forbid` or `replace`. |
@@ -158,11 +159,13 @@ scrape or run token can't sign a credential the server will accept.
 Send the token only in `Authorization: Bearer <token>` over HTTPS. Keep it
 out of logs and URLs. By default it can
 read `GET /v1/status`, `GET /v1/metrics` and `GET /v1/targets` but not
-cluster events or upgrade status. The name identifies the credential,
-not the person holding it.
+cluster events, upgrade status or canary results. The name identifies
+the credential, not the person holding it.
 
 `-allow` replaces the defaults. List one or more of `status`, `metrics`,
-`targets`, `events` and `upgrade/status` once each, separated by commas without spaces.
+`targets`, `events`, `upgrade/status` and `canary/NAME/UID/GENERATION`,
+separated by commas without spaces. No duplicates and at most one
+canary revision. Use positive decimal numbers without leading zeros.
 The server verifies the exact list as part of the signature. Older
 servers reject tokens with a list. Upgrade all servers before using it.
 
@@ -176,9 +179,12 @@ names and approver names. No object reads, Secret values, logs, watches or write
 
 An `upgrade/status` observer can see every Node's name, kind, revision,
 drain flag, readiness, three version labels, idle upgrade report and
-heartbeat freshness. Only the cluster token gets full Node objects. A
-follower forwards the credential over HTTPS for the leader to verify
-again. This grant doesn't work during a migration with plain HTTP fallback.
+heartbeat freshness. Only the cluster token gets full Node objects.
+A `canary/NAME/UID/GENERATION` observer gets just that revision's result,
+not the Route, the backend identities or the reason for a hold or rollback.
+For both reads a follower forwards the credential over HTTPS for the
+leader to verify again. Neither grant works during a migration with
+plain HTTP fallback.
 
 ## Named promoters
 

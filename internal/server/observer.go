@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -38,7 +39,7 @@ func ObserverToken(token, name string, ttl time.Duration, reads ...string) (stri
 		return signObserver(token, name, now.Unix(), now.Add(ttl).Unix()), nil
 	}
 	if !validObserverReads(reads) {
-		return "", errors.New("allow a nonempty list of status, metrics, targets, events or upgrade/status without duplicates")
+		return "", errors.New("allow distinct reads from status, metrics, targets, events, upgrade/status and at most one canary/NAME/UID/GENERATION")
 	}
 	// Keep the TLS-only prefix. Older servers reject the suffix, and the
 	// signature binds it so stripping it can't grant the default reads.
@@ -47,11 +48,15 @@ func ObserverToken(token, name string, ttl time.Duration, reads ...string) (stri
 }
 
 func validObserverReads(reads []string) bool {
+	var canary bool
 	for i, read := range reads {
 		switch read {
 		case "status", "metrics", "targets", "events", "upgrade/status":
 		default:
-			return false
+			if _, err := api.ParseCanaryRead(read); err != nil || canary {
+				return false
+			}
+			canary = true
 		}
 		if slices.Contains(reads[:i], read) {
 			return false
@@ -77,7 +82,8 @@ func signNamed(token, prefix, name, scope string, issued, expires int64) string 
 }
 
 func observerName(r *http.Request, token, credential string, now int64) string {
-	if r.TLS == nil || r.Method != http.MethodGet || r.URL.RawPath != "" || r.URL.ForceQuery || len(credential) > 256 {
+	// Allow the longest name, all fixed reads and one full Route revision.
+	if r.TLS == nil || r.Method != http.MethodGet || r.URL.RawPath != "" || r.URL.ForceQuery || len(credential) > 384 {
 		return ""
 	}
 	reads := []string{"status", "metrics", "targets"}

@@ -214,6 +214,32 @@ func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
 	return st
 }
 
+// Recheck only this plan and its two pools. Unrelated agent reports
+// must not keep a promotion or its read-only confirmation from succeeding.
+func (s *Server) checkCanaryInputs(v *ctrl.View, r *spec.Route, p, c canarySample, advancing bool) error {
+	if cur := s.store.Get(r.Kind, r.Name); cur == nil || cur.Version != r.Version {
+		return store.ErrConflict
+	}
+	if s.raft != nil && (v.LeaderTerm == 0 || s.raft.ReadyTerm() != v.LeaderTerm) {
+		return store.ErrConflict
+	}
+	var reads []store.Op
+	for name, sample := range map[string]canarySample{r.Spec.Service: p, r.Spec.CanaryService: c} {
+		cur := s.store.Get(spec.KindService, name)
+		if cur == nil && sample.version != 0 || cur != nil && cur.Version != sample.version {
+			return store.ErrConflict
+		}
+		if advancing && v.TTL > 0 {
+			for node := range sample.read.Nodes {
+				if time.Since(v.Seen[node]) > v.TTL {
+					return store.ErrConflict
+				}
+			}
+		}
+		reads = append(reads, store.Op{Kind: spec.KindService, Name: name, IfRollout: sample.read})
+	}
+	return s.store.CheckRollouts(reads)
+}
 func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Batch {
 	_, phase := spec.CanaryTraffic(r)
 	measured := phase != "" && phase == r.Spec.CanaryMetricPhase()
@@ -239,29 +265,7 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Ba
 	op := store.Status(r.Kind, r.Name, updated.StatusJSON()).IfVersion(r.Version)
 	op.UID = r.UID
 	return &store.Batch{Ops: []store.Op{op}, BeforeAppend: func() error {
-		if cur := s.store.Get(r.Kind, r.Name); cur == nil || cur.Version != r.Version {
-			return store.ErrConflict
-		}
-		if s.raft != nil && (v.LeaderTerm == 0 || s.raft.ReadyTerm() != v.LeaderTerm) {
-			return store.ErrConflict
-		}
-		// Reuse the rollout read set for both pools, without writing either.
-		var reads []store.Op
-		for name, sample := range map[string]canarySample{r.Spec.Service: p, r.Spec.CanaryService: c} {
-			cur := s.store.Get(spec.KindService, name)
-			if cur == nil && sample.version != 0 || cur != nil && cur.Version != sample.version {
-				return store.ErrConflict
-			}
-			if advancing && v.TTL > 0 {
-				for node := range sample.read.Nodes {
-					if time.Since(v.Seen[node]) > v.TTL {
-						return store.ErrConflict
-					}
-				}
-			}
-			reads = append(reads, store.Op{Kind: spec.KindService, Name: name, IfRollout: sample.read})
-		}
-		if err := s.store.CheckRollouts(reads); err != nil {
+		if err := s.checkCanaryInputs(v, r, p, c, advancing); err != nil {
 			return err
 		}
 		if measured && (advancing || updated.Status.Awaiting != 0) {
