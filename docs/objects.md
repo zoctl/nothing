@@ -191,16 +191,25 @@ key, for example `zone` or `powerFeed`. Each new replica needs a nonempty
 value that no other replica of that Service uses, even during a surge.
 Other Services can share the same rack. `prefer` can't override the rule.
 A stopping replica holds its domain until the cluster records a terminal
-status. `failureDomain` works with `spread: node`, but not with `every: true`
-or `stable: true`. Stable ordinals stay pinned to their nodes even when
-labels change. A Job needs a nonempty label but can reuse the same rack
-on a retry.
+status. Either form of the rule works with `spread: node`, but not with
+`every: true` or `stable: true`. Stable ordinals stay pinned to their nodes
+even when labels change. A Job needs all the labels but can reuse the
+same rack on a retry.
+
+Upgrade all servers before using `placement: {failureDomains: [rack, powerFeed]}`.
+Use one to eight distinct label keys instead of `failureDomain`. Each key
+must differ independently: a new rack on the same feed won't do. Placement
+is greedy. It won't move earlier replicas to find a better combination.
+`nothing explain` reports the first conflict in list order among occupied
+values. Missing labels are checked first.
 
 With three replicas and two racks, the third waits even if both racks have
 idle nodes. Adding machines to a Pool in either rack won't help, so the
 Pool doesn't grow for that replica. A Pool in a third rack can supply one
 replica of that Service. With `failureDomain: name`, each new node has its
-own domain.
+own domain. With multiple keys, a Pool must offer a free value for each.
+Pools considered later in the same pass also skip values claimed by earlier
+Pools for that Service.
 
 `status.message` and `nothing resilience` report missing labels and values
 already in use. They use current node labels. Changing a label doesn't move
@@ -262,7 +271,7 @@ for 5 minutes and is as preferred. That happens one move at a time across
 the cluster, only while nothing else is changing. Services with
 `volumes`, whose data stays where it is, or with `surge: 0`, which
 can't run an extra one, never move this way. Load rebalancing skips
-`every`, `stable` and Services with `failureDomain`.
+`every`, `stable` and Services with `failureDomain` or `failureDomains`.
 
 ### Rebalancing by reservation
 
@@ -283,8 +292,9 @@ resources the replica reserves count, not live usage. Both nodes must
 report those capacities.
 
 Use fixed replicas, a positive surge and at least one reservation. Don't
-combine this with `every`, `stable`, `offline`, `volumes`, `roles` or
-`failureDomain`. The destination must have fewer replicas, be as preferred,
+combine this with `every`, `stable`, `offline`, `volumes`, `roles`,
+`failureDomain` or `failureDomains`. The destination must have fewer
+replicas, be as preferred,
 meet placement requirements and have been ready for five minutes. The
 controller skips previews, Git holds, canary pairs and unresolved rollout
 guards. It starts one move on a quiet pass, not during maintenance or while

@@ -3,11 +3,19 @@ package ctrl
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 )
+
+// One replica can claim several labels. Count the replica only once
+// against pending work while reserving every label against later Pools.
+type domainClaims struct {
+	replicas int
+	used     map[domainValue]bool
+}
 
 // pools sizes each pool: more machines when work waits for a node that a
 // new one would have room for, one fewer when a node has been idle long
@@ -15,7 +23,7 @@ import (
 // server's actuator takes the machine away and deletes the node, and the
 // next tick lowers Desired.
 func pools(v *View) {
-	claimed := make(map[string]map[string]bool) // owner -> domains already covered this tick
+	claimed := make(map[string]domainClaims) // owner -> work covered this tick
 	for _, name := range sorted(v.Pools) {
 		p := v.Pools[name]
 		st := p.Status
@@ -40,7 +48,7 @@ func pools(v *View) {
 	}
 }
 
-func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]map[string]bool) {
+func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domainClaims) {
 	sp := &p.Spec
 	sel := spec.Selector(sp.Labels)
 
@@ -191,8 +199,8 @@ func (v *View) busy(node string) bool {
 
 // waiting is how many new machines of p the work that found no node
 // would fill, packed in order.
-func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacity int) int {
-	domain := make(map[string]string)
+func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity int) int {
+	domains := make(map[string][]domainValue)
 	var ts []*spec.Template
 	var owners []string
 	var empty *spec.Node
@@ -208,11 +216,15 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 		if (&View{}).fits(empty, t) != "" {
 			return // a new machine wouldn't help
 		}
-		// All machines in the Pool offer the same domain, except for
-		// the built-in name. A free domain helps this owner just once.
-		if key := t.Placement.FailureDomain; key != "" && (key != "name" || empty.Labels[key] != "") {
+		// Only the built-in name differs across new machines in a Pool.
+		var offered []domainValue
+		for _, key := range t.Placement.DomainKeys() {
+			if key == "name" && empty.Labels[key] == "" {
+				continue
+			}
 			value := NodeLabels(empty)[key]
-			if claimed[owner][value] || len(claimed[owner]) >= missing {
+			d := domainValue{key, value}
+			if claimed[owner].replicas >= missing || claimed[owner].used[d] {
 				return
 			}
 			for _, in := range v.owned(owner) {
@@ -220,7 +232,10 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 					return
 				}
 			}
-			domain[owner] = value
+			offered = append(offered, d)
+		}
+		if len(offered) != 0 {
+			domains[owner] = offered
 			missing = 1
 		}
 		for range missing {
@@ -257,7 +272,7 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 	var boxes []*box
 	for i, t := range ts {
 		room := func(b *box) bool {
-			if (t.Placement.Spread == "node" || t.Placement.FailureDomain == "name") && b.owners[owners[i]] {
+			if (t.Placement.Spread == "node" || slices.Contains(t.Placement.DomainKeys(), "name")) && b.owners[owners[i]] {
 				return false
 			}
 			if b.resourceFit(empty, t.Resources) != "" {
@@ -292,11 +307,16 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 	// Only claim work this Pool can actually cover, including boots in flight.
 	for _, b := range boxes[:min(capacity, len(boxes))] {
 		for owner := range b.owners {
-			if value, ok := domain[owner]; ok {
-				if claimed[owner] == nil {
-					claimed[owner] = map[string]bool{}
+			if offered := domains[owner]; len(offered) != 0 {
+				c := claimed[owner]
+				if c.used == nil {
+					c.used = map[domainValue]bool{}
 				}
-				claimed[owner][value] = true
+				for _, d := range offered {
+					c.used[d] = true
+				}
+				c.replicas++
+				claimed[owner] = c
 			}
 		}
 	}

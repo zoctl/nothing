@@ -75,7 +75,7 @@ func (v *View) workerBlock(n *spec.Node) string {
 // Load rebalancing only knows the destination's usage. Leave moves that
 // require checking other nodes to place (including moves to preferred nodes).
 func (v *View) fitsBeside(n *spec.Node, t *spec.Template, on func() *held) string {
-	if t.Placement.FailureDomain != "" {
+	if len(t.Placement.DomainKeys()) != 0 {
 		return "can't verify failure domain from one node"
 	}
 	return v.fitsOnNode(n, t, on)
@@ -105,8 +105,10 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 	if len(t.Placement.Nodes) > 0 && !t.Placement.Nodes.Matches(NodeLabels(n)) {
 		return "labels don't match"
 	}
-	if key := t.Placement.FailureDomain; key != "" && NodeLabels(n)[key] == "" {
-		return "missing failure domain label " + key
+	for _, key := range t.Placement.DomainKeys() {
+		if NodeLabels(n)[key] == "" {
+			return "missing failure domain label " + key
+		}
 	}
 	if why := v.workerBlock(n); why != "" {
 		return why
@@ -248,6 +250,8 @@ func (v *View) usageExcept(node string, skip *spec.Instance) *held {
 	return h
 }
 
+type domainValue struct{ key, value string }
+
 const unknownDomain = "\x00"
 
 // A stop doesn't free the domain until the store shows a terminal phase.
@@ -335,8 +339,8 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	// One look at the instances for every node, made when the first node
 	// that would do asks.
 	var on map[string]*held
-	key := t.Placement.FailureDomain
-	occupied := map[string]bool{}
+	keys := t.Placement.DomainKeys()
+	occupied := map[domainValue]bool{}
 	none := &held{}
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
@@ -354,9 +358,11 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 					if affinity != nil && in.Owner == target && live(in) {
 						x.neighbor = true
 					}
-					if key != "" && in.Owner == owner {
-						if value := v.heldDomain(in, key); value != "" {
-							occupied[value] = true
+					if in.Owner == owner {
+						for _, key := range keys {
+							if value := v.heldDomain(in, key); value != "" {
+								occupied[domainValue{key, value}] = true
+							}
 						}
 					}
 				}
@@ -372,11 +378,17 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 			r = "reserved for maintenance"
 		case h.siblings > 0 && t.Placement.Spread == "node":
 			r = "one per node"
-		case key != "" && occupied[unknownDomain]:
-			r = "waiting for node loss to commit"
-		case key != "":
-			if value := NodeLabels(n)[key]; occupied[value] {
-				r = "failure domain " + key + "=" + value + " already in use"
+		case len(keys) != 0:
+			labels := NodeLabels(n)
+			for _, key := range keys {
+				if occupied[domainValue{key, unknownDomain}] {
+					r = "waiting for node loss to commit"
+					break
+				}
+				if value := labels[key]; occupied[domainValue{key, value}] {
+					r = "failure domain " + key + "=" + value + " already in use"
+					break
+				}
 			}
 		}
 		if r != "" {

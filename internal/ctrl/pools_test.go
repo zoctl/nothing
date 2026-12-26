@@ -136,6 +136,41 @@ spec:
 	check(1, 1) // the old instance stopped
 }
 
+func TestFailureDomainsPool(t *testing.T) {
+	s := newSim(t)
+	s.node("old", map[string]string{"rack": "r1", "feed": "f1"})
+	for _, p := range []struct{ name, rack, feed string }{
+		{"a", "r2", "f1"}, // held by old
+		{"b", "r2", "f2"}, // first claim
+		{"c", "r3", "f2"}, // feed claimed by b
+		{"d", "r2", "f3"}, // rack claimed by b
+		{"e", "r3", "f3"}, // second claim
+		{"f", "r4", "f4"}, // demand covered
+	} {
+		s.apply(`kind: Pool
+name: ` + p.name + `
+spec:
+  labels: {pool: ` + p.name + `, rack: ` + p.rack + `, feed: ` + p.feed + `}
+  max: 5
+  aws: {region: us-west-1, group: ` + p.name + `, secret: aws}
+`)
+	}
+	s.apply(`kind: Service
+name: web
+spec:
+  replicas: 3
+  placement: {failureDomains: [name, rack, feed]}
+  run: {exec: web}
+`)
+	for range 2 {
+		s.tick(time.Second)
+		for name, want := range map[string]int{"a": 0, "b": 1, "c": 0, "d": 0, "e": 1, "f": 0} {
+			if got := s.pool(name).Status.Desired; got != want {
+				t.Fatalf("pool %s: got %d, want %d", name, got, want)
+			}
+		}
+	}
+}
 func TestDrainUsesOnePoolForSpareDomain(t *testing.T) {
 	s := newSim(t)
 	s.node("a", map[string]string{"rack": "a"})

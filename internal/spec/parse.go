@@ -487,10 +487,17 @@ func (t *Template) validate(job bool) error {
 			return errors.New("placement.affinity.mode must be near or avoid")
 		}
 	}
-	if key := t.Placement.FailureDomain; key != "" {
-		if err := validLabels(map[string]string{key: ""}); err != nil {
-			return fmt.Errorf("placement.failureDomain: %w", err)
+	if keys := t.Placement.FailureDomains; keys != nil {
+		if t.Placement.FailureDomain != "" || len(keys) == 0 || len(keys) > 8 {
+			return errors.New("placement.failureDomains requires 1 to 8 labels without failureDomain")
 		}
+		for i, key := range keys {
+			if !ValidLabelKey(key) || slices.Contains(keys[:i], key) {
+				return fmt.Errorf("placement.failureDomains: invalid or repeated label %q", key)
+			}
+		}
+	} else if key := t.Placement.FailureDomain; key != "" && !ValidLabelKey(key) {
+		return fmt.Errorf("placement.failureDomain: invalid label %q", key)
 	}
 	if err := validLabels(t.Labels); err != nil {
 		return err
@@ -625,10 +632,10 @@ func (s *ServiceSpec) validate() error {
 	if s.Every && s.Placement.Affinity != nil {
 		return errors.New("placement.affinity conflicts with every: one instance per node")
 	}
-	if s.Every && s.Placement.FailureDomain != "" {
+	if s.Every && len(s.Placement.DomainKeys()) != 0 {
 		return errors.New("placement.failureDomain conflicts with every: one instance per node")
 	}
-	if s.Stable && s.Placement.FailureDomain != "" {
+	if s.Stable && len(s.Placement.DomainKeys()) != 0 {
 		return errors.New("placement.failureDomain conflicts with stable: each ordinal is pinned to its node")
 	}
 	if s.Every && (s.Replicas != nil || s.Stable) {
@@ -651,7 +658,7 @@ func (s *ServiceSpec) validate() error {
 		if r := s.Resources; s.Placement.Strategy != "balanced" || r == nil || r.CPU == 0 && r.Memory == 0 && !r.ReservesStorage() {
 			return errors.New("rebalance requires placement.strategy balanced and a resource reservation")
 		}
-		if s.Every || s.Stable || s.Offline || len(s.Volumes) != 0 || len(s.Roles) != 0 || s.Placement.FailureDomain != "" || surge < 1 {
+		if s.Every || s.Stable || s.Offline || len(s.Volumes) != 0 || len(s.Roles) != 0 || len(s.Placement.DomainKeys()) != 0 || surge < 1 {
 			return errors.New("rebalance requires fixed replicas and surge, without every, stable, offline, volumes, roles or failureDomain")
 		}
 	}
@@ -692,7 +699,7 @@ func (j *JobSpec) validate() error {
 	if j.Every && j.Placement.Affinity != nil {
 		return errors.New("placement.affinity conflicts with every: one instance per node")
 	}
-	if j.Every && j.Placement.FailureDomain != "" {
+	if j.Every && len(j.Placement.DomainKeys()) != 0 {
 		return errors.New("placement.failureDomain conflicts with every: one instance per node")
 	}
 	if j.Parallel < 0 || (j.Parallel > 0 && !j.Every) {

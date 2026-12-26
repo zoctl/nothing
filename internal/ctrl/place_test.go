@@ -159,6 +159,40 @@ spec:
 	}
 }
 
+func TestFailureDomainsIndependent(t *testing.T) {
+	s := newSim(t)
+	s.node("a", map[string]string{"rack": "one", "feed": "two"})
+	s.node("b", map[string]string{"rack": "one", "feed": "three"})
+	s.node("c", map[string]string{"rack": "three", "feed": "two"})
+	s.node("d", map[string]string{"rack": "three"})
+	// The same value on another dimension is not a conflict.
+	s.node("e", map[string]string{"rack": "two", "feed": "one"})
+	s.apply(`kind: Service
+name: web
+spec:
+  replicas: 2
+  placement: {failureDomains: [rack, feed]}
+  run: {exec: web}
+`)
+	s.tick(time.Second)
+	s.tick(time.Second)
+	if got := nodesOf(s.instances("Service/web")); got != "a,e" {
+		t.Fatalf("placed on %s", got)
+	}
+	v, errs := Load(s.st)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now
+	fits := v.ExplainPlacement("Service/web", &v.Services["web"].Spec.Template, false)
+	if len(fits) != 5 || !strings.Contains(fits[1].Rejected, "rack=one") || !strings.Contains(fits[2].Rejected, "feed=two") || fits[3].Rejected != "missing failure domain label feed" {
+		t.Fatalf("fits: %+v", fits)
+	}
+	loss := SimulateLoss(v, []string{"e"})
+	if len(loss) != 1 || loss[0].Unplaced != 1 || !strings.Contains(loss[0].Reason, "feed=two") {
+		t.Fatalf("loss: %+v", loss)
+	}
+}
 func TestFailureDomainLoss(t *testing.T) {
 	s := newSim(t, "missing")
 	for name, zone := range map[string]string{"a": "1", "b": "2", "c": "3", "d": "1", "e": "1", "f": "3"} {
@@ -220,6 +254,13 @@ func TestFailureDomainValidation(t *testing.T) {
 		`{kind: Service, name: web, spec: {run: {exec: x}, placement: {failureDomain: "zone=a"}}}`,
 		`{kind: Service, name: web, spec: {run: {exec: x}, every: true, placement: {failureDomain: zone}}}`,
 		`{kind: Job, name: backup, spec: {run: {exec: x}, every: true, placement: {failureDomain: zone}}}`,
+		`{kind: Service, name: web, spec: {run: {exec: x}, placement: {failureDomains: []}}}`,
+		`{kind: Service, name: web, spec: {run: {exec: x}, placement: {failureDomains: [rack, rack]}}}`,
+		`{kind: Service, name: web, spec: {run: {exec: x}, placement: {failureDomains: [rack, 'bad label']}}}`,
+		`{kind: Service, name: web, spec: {run: {exec: x}, placement: {failureDomains: [a,b,c,d,e,f,g,h,i]}}}`,
+		`{kind: Service, name: web, spec: {run: {exec: x}, placement: {failureDomain: rack, failureDomains: [feed]}}}`,
+		`{kind: Service, name: web, spec: {run: {exec: x}, stable: true, placement: {failureDomains: [rack, feed]}}}`,
+		`{kind: Job, name: backup, spec: {run: {exec: x}, every: true, placement: {failureDomains: [rack, feed]}}}`,
 	} {
 		if _, err := spec.ParseYAML([]byte(doc)); err == nil || !strings.Contains(err.Error(), "placement.failureDomain") {
 			t.Errorf("%s: got %v, want placement.failureDomain error", doc, err)

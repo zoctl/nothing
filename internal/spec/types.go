@@ -151,16 +151,25 @@ type Probe struct {
 }
 
 // Placement picks nodes: Nodes must match, Prefer counts in favour,
-// Spread "node" puts no two instances on one node. FailureDomain names
-// a node label whose nonempty value must be distinct for each replica.
+// Spread "node" puts no two instances on one node. Domain keys each
+// require a nonempty value distinct from the other replicas' values.
 type Placement struct {
-	Avoid         PressureAvoid    `json:"avoid,omitempty"`
-	Nodes         Selector         `json:"nodes,omitempty"`
-	Prefer        Selector         `json:"prefer,omitempty"`
-	Affinity      *ServiceAffinity `json:"affinity,omitempty"`
-	Spread        string           `json:"spread,omitempty"`
-	FailureDomain string           `json:"failureDomain,omitempty"`
-	Strategy      string           `json:"strategy,omitempty"` // balanced or binpack by projected reservations
+	Avoid          PressureAvoid    `json:"avoid,omitempty"`
+	Nodes          Selector         `json:"nodes,omitempty"`
+	Prefer         Selector         `json:"prefer,omitempty"`
+	Affinity       *ServiceAffinity `json:"affinity,omitempty"`
+	Spread         string           `json:"spread,omitempty"`
+	FailureDomain  string           `json:"failureDomain,omitempty"`
+	FailureDomains []string         `json:"failureDomains,omitempty"`
+	Strategy       string           `json:"strategy,omitempty"` // balanced or binpack by projected reservations
+}
+
+// DomainKeys returns the hard separation rules in diagnostic order.
+func (p *Placement) DomainKeys() []string {
+	if p.FailureDomain != "" {
+		return []string{p.FailureDomain}
+	}
+	return p.FailureDomains
 }
 
 // ServiceAffinity ranks nodes by the presence of another Service.
