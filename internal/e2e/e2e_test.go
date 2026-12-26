@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -67,7 +68,11 @@ func (m *memNet) RoundTrip(req *http.Request) (*http.Response, error) {
 	stop := context.AfterFunc(live, cancel)
 	defer stop()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req.Clone(ctx))
+	cloned := req.Clone(ctx)
+	if cloned.URL.Scheme == "https" {
+		cloned.TLS = &tls.ConnectionState{}
+	}
+	h.ServeHTTP(rec, cloned)
 	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
@@ -117,6 +122,7 @@ type cluster struct {
 	said    func(line string) // every server's log lines, when set
 
 	reportSecretVersions bool
+	scheme               string
 }
 
 func newCluster(t *testing.T, nServers int, nodes ...string) *cluster {
@@ -155,7 +161,7 @@ func newClusterWith(t *testing.T, setup func(*cluster), nServers int, nodes ...s
 func (c *cluster) addrs() []string {
 	var out []string
 	for _, p := range c.peers {
-		out = append(out, "http://"+p)
+		out = append(out, cmp.Or(c.scheme, "http")+"://"+p)
 	}
 	return out
 }
@@ -164,7 +170,7 @@ func (c *cluster) startServer(id string) { c.startServerWith(id, c.peers, 0) }
 
 func (c *cluster) startServerWith(id string, peers []string, serverGC time.Duration) {
 	s, err := server.New(server.Config{
-		ID: id, Peers: peers, ServerGC: serverGC, Dir: filepath.Join(c.dir, id), Token: token, HTTP: c.hc,
+		ID: id, Peers: peers, Scheme: c.scheme, ServerGC: serverGC, Dir: filepath.Join(c.dir, id), Token: token, HTTP: c.hc,
 		HeartbeatTTL: 1500 * time.Millisecond, GCAge: time.Hour, Tick: 200 * time.Millisecond,
 		RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond,
 		PoolEvery: 100 * time.Millisecond, Groups: c.groups,
@@ -205,7 +211,11 @@ func (c *cluster) startNode(name string, labels map[string]string) {
 		Check:                func(context.Context, *spec.Probe, string, int) error { return nil },
 		Logf:                 func(f string, a ...any) { c.t.Logf(name+": "+f, a...) },
 	})
-	c.net.set(name+":4650", server.Auth(token, a.Handler()))
+	callback := token
+	if c.scheme == "https" {
+		callback = server.CallbackToken(token, name)
+	}
+	c.net.set(name+":4650", server.Auth(callback, a.Handler()))
 	c.net.cut(name+":4650", false)
 	ctx, cancel := context.WithCancel(context.Background())
 	run.cancel = cancel

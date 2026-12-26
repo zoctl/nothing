@@ -30,6 +30,7 @@ import (
 //	DELETE /v1/objects/{kind}/{name}
 //	POST   /v1/objects/{kind}/{name}/rollback?generation=N (the one before when empty)
 //	POST   /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}  a reviewed rollback
+//	POST   /v1/stage                        prepare a build Service or attach it as a canary
 //	GET    /v1/canary/{name}/{uid}/{generation}  check one staged Route on the leader
 //	POST   /v1/nodes/{name}/spec             {"unschedulable":true,"drain":true}
 //	POST   /v1/nodes/{name}/gc               ?dry=1&older=24h: the node's gc, now (node.GCReport)
@@ -64,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
 	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
 	mux.HandleFunc("POST "+PreviewPath, s.handlePreview)
+	mux.HandleFunc("POST "+StagePath, s.handleStage)
 	mux.HandleFunc("POST "+PreemptPath, s.handlePreempt)
 	mux.HandleFunc("GET /v1/objects/{kind}", s.read(s.handleList))
 	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))

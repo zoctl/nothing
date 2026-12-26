@@ -31,7 +31,7 @@ type PreemptResult struct {
 	Requested bool   `json:"requested"`
 }
 
-func PreemptExpiry(approval string) int64 {
+func ApprovalExpiry(approval string) int64 {
 	stamp, digest, ok := strings.Cut(approval, ".")
 	n, err := strconv.ParseInt(stamp, 10, 64)
 	if !ok || err != nil || n <= 0 || strconv.FormatInt(n, 10) != stamp || !hex256(digest) {
@@ -55,7 +55,7 @@ func (s *Server) preempt(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if r.URL.RawQuery != "" || dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF ||
 		spec.ValidName(p.Service, 63) != nil || spec.ValidName(p.Instance, 63) != nil ||
-		p.Approval != "" && PreemptExpiry(p.Approval) == 0 {
+		p.Approval != "" && ApprovalExpiry(p.Approval) == 0 {
 		writeErr(w, 400, errors.New("invalid preemption request"))
 		return
 	}
@@ -97,11 +97,11 @@ func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch,
 	}
 	expiry := v.Now.Add(time.Minute).Unix()
 	if p.Approval != "" {
-		expiry = PreemptExpiry(p.Approval)
+		expiry = ApprovalExpiry(p.Approval)
 	}
 	// Pin the reviewed services and replicas between requests, not all
 	// unrelated writes in the cluster. Recompute placement on each request.
-	mac := hmac.New(sha256.New, s.preemptKey[:])
+	mac := hmac.New(sha256.New, s.approvalKey[:])
 	fmt.Fprintf(mac, "nothing preemption v1 %d %d\n", v.LeaderTerm, expiry)
 	enc := json.NewEncoder(mac)
 	enc.Encode(plan)

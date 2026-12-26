@@ -65,7 +65,7 @@ func TestAccessCheck(t *testing.T) {
 	for _, op := range []string{
 		"promote route/web/41/25", "promote route/web/41/100", "promote route/web/42/25", "promote route/other/41/25",
 		"rollback service/web/7/20/3", "rollback service/web/7/20/2", "rollback route/web/7/20/3",
-		"preempt instance/web-1", "get audit",
+		"preempt instance/web-1", "get audit", "stage route/web",
 		"get status", "get targets", "get metrics", "get events", "get upgrade/status", "get node/alice", "get svc/web",
 		"get canary/web/7/2", "get canary/web/7/3", "get canary/web/8/2", "get canary/other/7/2", "get route/web",
 		"get Secret/db", "reveal secret/db", "deploy service/web", "apply jobs/first",

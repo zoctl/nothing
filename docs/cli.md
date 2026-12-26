@@ -44,6 +44,8 @@ signed GitHub events. Both use a Workflow run token, not agent credentials.
 outputs by digest on the worker, without cluster access.
 [`nothing commit-status`](workflows.md#github-commit-status) previews a GitHub
 status from one exported Run and posts it only with the preview's approval digest.
+[`nothing stage`](workflows.md#stage-a-build) prepares a digest-pinned Service
+and attaches it to a Route with a second approval.
 [`nothing preview`](workflows.md#pull-request-previews) plans an expiring Service
 and Route for a trusted image offline. Only `-approve DIGEST` creates them.
 
@@ -192,6 +194,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
+| `stage` | `route/NAME` (prepare or attach a build) |
 | `preempt` | `instance/NAME` (check or request a stop) |
 | `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |
 | `rollback` | `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN` (one checked rollback) |

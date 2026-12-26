@@ -86,7 +86,7 @@ func TestPreemptRaft(t *testing.T) {
 	}
 	before := s.store.Index()
 	preview := request(p, 200)
-	if preview.Requested || preview.UID != updates[0].UID || preview.Instance != p.Instance || preview.Remaining != 1 || PreemptExpiry(preview.Approval) <= time.Now().Unix() || s.store.Index() != before {
+	if preview.Requested || preview.UID != updates[0].UID || preview.Instance != p.Instance || preview.Remaining != 1 || ApprovalExpiry(preview.Approval) <= time.Now().Unix() || s.store.Index() != before {
 		t.Fatal("unexpected preview", preview)
 	}
 	p.Approval = preview.Approval

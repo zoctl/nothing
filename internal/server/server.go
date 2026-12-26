@@ -69,14 +69,14 @@ type Config struct {
 }
 
 type Server struct {
-	cfg        Config
-	raft       *raft.Node
-	store      *store.Store
-	seal       *sealer
-	export     sync.Mutex // at most one checkpoint in memory for download
-	workerKeys workerKeyCache
-	traffic    canaryTraffic
-	preemptKey [32]byte // approvals last at most one leader term, never across restarts
+	cfg         Config
+	raft        *raft.Node
+	store       *store.Store
+	seal        *sealer
+	export      sync.Mutex // at most one checkpoint in memory for download
+	workerKeys  workerKeyCache
+	traffic     canaryTraffic
+	approvalKey [32]byte // approvals last at most one leader term, never across restarts
 
 	mu           sync.Mutex
 	beats        map[string]time.Time
@@ -132,7 +132,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logf = func(string, ...any) {}
 	}
 	s := &Server{cfg: cfg, store: store.New(), seal: newSealer(cfg.Token), beats: map[string]time.Time{}, leases: map[int64]time.Time{}, gone: map[string]time.Time{}, stop: make(chan struct{})}
-	rand.Read(s.preemptKey[:])
+	rand.Read(s.approvalKey[:])
 	rc := raft.Config{
 		ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, FSM: s.store,
 		Transport: &raft.HTTPTransport{Client: cfg.HTTP, Scheme: cfg.Scheme, Token: cfg.Token},

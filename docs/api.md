@@ -11,6 +11,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
+| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array). No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
 | `POST /v1/preempt` | Cluster token over HTTPS. JSON `service` and `instance` preview [one stop](cli.md#manual-preemption). Repeat with the returned `approval` to request it. No query, 4 KiB maximum. Returns the plan with `requested` false or true, or 409 for a blocked or stale plan. |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |

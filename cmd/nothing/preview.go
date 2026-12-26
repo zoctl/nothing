@@ -93,8 +93,12 @@ func postPlan(ctx context.Context, client func(string) (*api.Client, error), com
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s returned HTTP %d; check the cluster before retrying", command, resp.StatusCode)
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, 4097))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, result) != nil {
+	limit := 4096
+	if path == server.StagePath {
+		limit = 8192 // Includes the generated Service and traffic policy.
+	}
+	data, err = io.ReadAll(io.LimitReader(resp.Body, int64(limit+1)))
+	if err != nil || len(data) > limit || json.Unmarshal(data, result) != nil {
 		return fmt.Errorf("unexpected %s response; check the cluster before retrying", command)
 	}
 	return nil

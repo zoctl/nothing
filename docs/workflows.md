@@ -287,6 +287,55 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
   `package` job's `sha256` output to retrieve it after run history expires.
   The example doesn't deploy or give builds access to deployment credentials.
 
+## Stage a build
+
+`nothing stage` connects a retained `build` Run to a [staged Route](network.md#stage-a-canary).
+Use the cluster token over verified HTTPS on a separate operator machine.
+Upgrade the CLI, servers and ingress agents first. A run token can't stage.
+
+1. Review the full commit, the Run's workflow generation and job definitions,
+   and the `package` digest. The server checks the exact `ref` and success
+   of `checkout`, `test`, `build`, `package` and `archive` in a successful
+   workspace Run. Job names and a digest aren't proof of provenance. Trust
+   the builder and the package, including any deploy actions.
+2. Retrieve the [artifact](#local-artifacts) and publish it separately at
+   `https://files.example.com/SHA256.zgap` using the lowercase digest.
+   Keep it available for restarts. The Service fetches without credentials
+   and checks the digest. The plan doesn't check the host or file.
+3. Use a permanent primary Service with a readiness probe, fixed replica
+   count and port `http`. The Route name can have up to 24 characters.
+   Use a primary-only HTTP Route outside Git, sets and previews, without
+   backend TLS, with `limits.backendTimeout` from `500ms` to `2m`.
+4. Label dedicated exec nodes `release: web` for Route `web`. Install
+   `zgap` on the exec PATH and create an unprivileged `release` account.
+   The package must accept `DIR` and install an executable `${DIR}/app`
+   under the instance directory on each start. It must listen on `PORT_HTTP`
+   and pass a functional readiness check at `/verify` every five seconds.
+   Preparing starts code and makes it discoverable even before attachment.
+
+```sh
+# Set commit to the reviewed full Git ID. Keep the Run through both approvals.
+set -- -run build-7 -commit "$commit" -route web -host files.example.com
+nothing stage prepare "$@"
+# Review serviceSpec, the digest and primary revision. Use this plan's approval.
+nothing stage prepare "$@" -approve PREPARE_PLAN
+# Check the new Service UID, logs and readiness before routing traffic.
+nothing stage attach "$@" -ingress edge1,edge2
+# Check candidateUID against the prepare result. Review the Route and gates.
+nothing stage attach "$@" -ingress edge1,edge2 -approve ATTACH_PLAN
+```
+
+Each approval lasts five minutes at most on the same leader. On conflict,
+expiry or an uncertain reply, inspect the Service and Route before replanning.
+Attach requires the original generated spec at generation one. It arms the
+Route, not an immediate promotion. Once both pools and the listed ingresses
+are ready, the canary gets 5%. Review `nothing get routes` and [promote](cli.md#promote-a-route)
+with the displayed version for 100%. At each weight the [HTTP gate](network.md#check-http-traffic-before-promotion)
+needs two minutes and 100 canary requests, at most 1% errors and p99 at
+most 500ms. Too little traffic can hold even at 100%. Use `nothing canary
+check` with the exact `check` value returned by attach before finishing the
+Route. A rollback changes traffic, not data. Remove unused Services manually.
+
 ## Local artifacts
 
 `nothing artifact` stores regular files by SHA-256 outside the workspace

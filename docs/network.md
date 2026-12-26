@@ -437,6 +437,9 @@ invalidates an outstanding offer, not a committed promotion.
   Restoring a staged spec from Route history or `snapshot recover` leaves it
   inactive at 0%. To retry, apply a primary-only Route, then the staged one.
 
+For an approved build, [`nothing stage`](workflows.md#stage-a-build) generates
+these fields and requires a manual step to 100% with a final HTTP check.
+
 ### Check HTTP traffic before promotion
 
 Add these fields to the staged Route's `spec` above:

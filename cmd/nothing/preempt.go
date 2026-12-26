@@ -13,7 +13,7 @@ import (
 
 func preemptCmd(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
 	var p server.PreemptRequest
-	if len(args) == 4 && args[2] == "-approve" && server.PreemptExpiry(args[3]) != 0 {
+	if len(args) == 4 && args[2] == "-approve" && server.ApprovalExpiry(args[3]) != 0 {
 		p.Approval = args[3]
 		args = args[:2]
 	}
@@ -27,7 +27,7 @@ func preemptCmd(ctx context.Context, out io.Writer, args []string, client func(s
 	}
 	if result.Service != p.Service || result.Instance != p.Instance || result.UID == 0 ||
 		spec.ValidName(result.Node, 63) != nil || spec.ValidName(result.Owner, 63) != nil ||
-		result.MinAvailable < 1 || result.Remaining < result.MinAvailable || server.PreemptExpiry(result.Approval) == 0 ||
+		result.MinAvailable < 1 || result.Remaining < result.MinAvailable || server.ApprovalExpiry(result.Approval) == 0 ||
 		result.Requested != (p.Approval != "") || result.Requested && result.Approval != p.Approval {
 		return errors.New("unexpected preemption response; check the cluster before retrying")
 	}
