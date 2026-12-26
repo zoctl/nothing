@@ -73,6 +73,29 @@ labels: {zone: a}
 	}
 }
 
+func TestSingleRoleConfig(t *testing.T) {
+	const base = "name: n1\nadvertise: n1:1\nservers: [n1:1]\ntoken: x\n"
+	c, err := Parse([]byte(base + "dns: {listen: ':5354', singleRoles: [primary.pg, leader.queue]}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.DNS.SingleRoles, ",") != "primary.pg,leader.queue" {
+		t.Fatal("lost roles")
+	}
+	for _, bad := range []string{
+		"ingress: {singleRoles: [primary.pg]}", "dns: {listen: 'off', singleRoles: [primary.pg]}",
+		"dns: {listen: ':5354', singleRoles: [primary.pg, primary.pg]}",
+		"dns: {listen: ':5354', singleRoles: [primary.pg.nothing]}",
+		"dns: {listen: ':5354', singleRoles: [primary.node]}",
+		"dns: {listen: ':5354', singleRoles: [primary]}",
+		"dns: {listen: ':5354', singleRoles: [Bad.pg]}",
+	} {
+		if _, err := Parse([]byte(base + bad)); err == nil || !strings.Contains(err.Error(), "singleRoles") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}
+
 func TestBackupConfig(t *testing.T) {
 	base := "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\n"
 	digest := "backupTokenSHA256: " + strings.Repeat("ab", 32) + "\n"

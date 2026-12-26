@@ -80,15 +80,15 @@ func probeAnswers(msg []byte, id uint16, name string, tp uint16, authoritative b
 	if len(msg) < 12 || binary.BigEndian.Uint16(msg) != id || msg[2]&0xfa != 0x80 || binary.BigEndian.Uint16(msg[4:]) != 1 {
 		return nil, errMsg
 	}
-	if authoritative && msg[2]&4 == 0 {
-		return nil, errors.New("answer not authoritative")
-	}
 	q, off, err := readQuestion(msg, 12)
 	if err != nil || q.name != name || q.qtype != tp || q.class != 1 {
 		return nil, errMsg
 	}
 	if code := msg[3] & 15; code != 0 {
 		return nil, fmt.Errorf("DNS response code %d", code)
+	}
+	if authoritative && msg[2]&4 == 0 {
+		return nil, errors.New("answer not authoritative")
 	}
 	var ips []netip.Addr
 	for range binary.BigEndian.Uint16(msg[6:]) {

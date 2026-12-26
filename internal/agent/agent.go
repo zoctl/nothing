@@ -124,9 +124,10 @@ type TLS struct {
 }
 
 type Listen struct {
-	Listen string `json:"listen"`
-	Domain string `json:"domain,omitempty"` // DNS only: nothing
-	H2C    bool   `json:"h2c,omitempty"`    // ingress only: HTTP/2 without TLS
+	Listen      string   `json:"listen"`
+	Domain      string   `json:"domain,omitempty"`      // DNS only: nothing
+	H2C         bool     `json:"h2c,omitempty"`         // ingress only: HTTP/2 without TLS
+	SingleRoles []string `json:"singleRoles,omitempty"` // DNS only: ROLE.SERVICE
 }
 
 type Tuning struct {
@@ -259,6 +260,22 @@ func (c *Config) fill() error {
 		c.DNS = &Listen{Listen: "127.0.0.1:5354"}
 	} else if c.DNS.H2C {
 		return errors.New("h2c is only supported on ingress")
+	}
+	if c.Ingress != nil && c.Ingress.SingleRoles != nil {
+		return errors.New("singleRoles is only supported on dns")
+	}
+	if len(c.DNS.SingleRoles) > 0 {
+		if c.DNS.Listen == "" || c.DNS.Listen == "off" {
+			return errors.New("dns.singleRoles needs dns.listen")
+		}
+		seen := map[string]bool{}
+		for _, name := range c.DNS.SingleRoles {
+			role, service, _ := strings.Cut(name, ".")
+			if seen[name] || service == "node" || spec.ValidName(role, 63) != nil || spec.ValidName(service, 50) != nil {
+				return errors.New("dns.singleRoles needs distinct role.service names like primary.pg outside the node namespace")
+			}
+			seen[name] = true
+		}
 	}
 	if g := c.Cgroup; g != "" && g != "off" && (!strings.HasPrefix(g, "/") || g == "/" || path.Clean(g) != g) {
 		return fmt.Errorf("cgroup %q: a path like /nothing, or off", g)
@@ -540,7 +557,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 			router = ingress.New(ingress.Config{Logf: logf})
 			ingressSrv = c.Ingress.ingressServer(router)
 		}
-		zone = dns.New(c.DNS.Domain, 0)
+		zone = dns.New(c.DNS.Domain, 0, c.DNS.SingleRoles...)
 		var rts []node.Runtime
 		rts, later = c.runtimes(ctx, logf)
 		ncfg := node.Config{

@@ -31,6 +31,38 @@ An error, alias, missing name or mismatch exits 1. The reads are sequential:
 a switch between reads can look like a stale cache. Agreement doesn't prove
 the agent has seen the latest role change or that the role has one holder.
 
+### Single-holder roles
+
+For a role that only one ready instance should hold, set `singleRoles`
+on every agent answering these queries. Use `role.service` without the
+zone. `node` is reserved for node names. Upgrade the servers and both
+parts of the agent before changing the config.
+
+```yaml
+dns:
+  listen: 127.0.0.1:5354
+  singleRoles: [primary.pg]
+```
+
+`primary.pg.nothing` and its SRV names now return `SERVFAIL` (code 2)
+unless exactly one ready, running instance wanted by the Service reports
+that role and its node is ready with an IP. Two instances on one IP still
+count as two. A collision with an instance name also fails. Answers have
+TTL zero, including negative answers for a missing address family. Other
+roles, Service names and the instance names targeted by SRV keep their
+usual TTL.
+
+This changes the supervisor's whole watch. It requests full views from
+the leader after changes and polls with at most a five-second wait even
+when idle. That costs more than follower reads and deltas. A configured
+role fails closed 15 seconds after the start of the last successful full
+leader read. Other names can still answer from the last view.
+
+This bounds the age of the watch, not of the probe result. DNS doesn't
+fence a former primary. Clients and resolvers can ignore TTLs or serve
+stale answers on error. Check the resolver with `nothing dns-check` and
+verify the role at the database before writing.
+
 ## The ingress
 
 An agent with `ingress` serves HTTP on `listen` and sends a request whose

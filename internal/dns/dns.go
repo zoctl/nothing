@@ -39,6 +39,7 @@ const (
 
 	rcodeOK       = 0
 	rcodeFormErr  = 1
+	rcodeServFail = 2
 	rcodeNXDomain = 3
 	rcodeNotImp   = 4
 	rcodeRefused  = 5
@@ -50,15 +51,18 @@ type srv struct {
 }
 
 type table struct {
-	addrs map[string][]netip.Addr
-	srvs  map[string][]srv
-	names map[string]bool // every name that exists, for NXDOMAIN against NODATA
+	addrs  map[string][]netip.Addr
+	srvs   map[string][]srv
+	names  map[string]bool // every name that exists, for NXDOMAIN against NODATA
+	single map[string]bool // one ready claimant, on a ready node
+	until  time.Time       // leader watch deadline, published with the records
 }
 
 // Zone holds the records and answers queries.
 type Zone struct {
 	domain string // "nothing."
 	ttl    uint32
+	single map[string]bool // role names requiring a recent, unambiguous answer
 	data   atomic.Pointer[table]
 	serial atomic.Uint32
 
@@ -72,7 +76,14 @@ type Zone struct {
 
 // nodeIn and instIn are what the records take from a node and from an
 // instance, copied: what Update was given isn't kept.
-type nodeIn struct{ name, ip string }
+type nodeIn struct {
+	name, ip string
+	ready    bool
+}
+
+func (z *Zone) nodeInput(n *spec.Node) nodeIn {
+	return nodeIn{n.Name, n.Status.IP, z.NeedsLeader() && n.Status.Ready}
+}
 
 type instIn struct {
 	name, owner, node string
@@ -107,7 +118,7 @@ func (z *Zone) unchanged(nodes []*spec.Node, instances []*spec.Instance) bool {
 		return false
 	}
 	for i, n := range nodes {
-		if z.hadNodes[i] != (nodeIn{n.Name, n.Status.IP}) {
+		if z.hadNodes[i] != z.nodeInput(n) {
 			return false
 		}
 	}
@@ -122,7 +133,7 @@ func (z *Zone) unchanged(nodes []*spec.Node, instances []*spec.Instance) bool {
 func (z *Zone) keep(nodes []*spec.Node, instances []*spec.Instance) {
 	z.hadNodes = make([]nodeIn, len(nodes))
 	for i, n := range nodes {
-		z.hadNodes[i] = nodeIn{n.Name, n.Status.IP}
+		z.hadNodes[i] = z.nodeInput(n)
 	}
 	had := z.hadInsts
 	z.hadInsts = make([]instIn, len(instances))
@@ -145,8 +156,8 @@ func (z *Zone) keep(nodes []*spec.Node, instances []*spec.Instance) {
 }
 
 // New makes a zone for domain ("nothing" when empty) with a TTL in
-// seconds (5 when 0).
-func New(domain string, ttl uint32) *Zone {
+// seconds (5 when 0). Single roles are zone-relative ROLE.SERVICE names.
+func New(domain string, ttl uint32, singleRoles ...string) *Zone {
 	if domain == "" {
 		domain = "nothing"
 	}
@@ -154,6 +165,12 @@ func New(domain string, ttl uint32) *Zone {
 		ttl = 5
 	}
 	z := &Zone{domain: strings.ToLower(strings.TrimSuffix(domain, ".")) + ".", ttl: ttl}
+	if len(singleRoles) > 0 {
+		z.single = make(map[string]bool, len(singleRoles))
+		for _, name := range singleRoles {
+			z.single[name+"."+z.domain] = true
+		}
+	}
 	z.data.Store(&table{addrs: map[string][]netip.Addr{}, srvs: map[string][]srv{}, names: map[string]bool{}})
 	return z
 }
@@ -163,9 +180,24 @@ func (z *Zone) Domain() string { return z.domain }
 
 // Update rebuilds the records from the nodes and instances.
 func (z *Zone) Update(nodes []*spec.Node, instances []*spec.Instance) {
+	z.UpdateFrom(nodes, instances, time.Time{})
+}
+
+// UpdateFrom takes the start time of the full leader watch. Cached and
+// follower views have no confirmation, even when the records match.
+func (z *Zone) UpdateFrom(nodes []*spec.Node, instances []*spec.Instance, confirmed time.Time) {
+	var until time.Time
+	if z.NeedsLeader() && !confirmed.IsZero() {
+		until = confirmed.Add(15 * time.Second)
+	}
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.unchanged(nodes, instances) {
+		if z.NeedsLeader() {
+			next := *z.data.Load()
+			next.until = until
+			z.data.Store(&next)
+		}
 		return
 	}
 	z.keep(nodes, instances)
@@ -192,6 +224,10 @@ func (z *Zone) Update(nodes []*spec.Node, instances []*spec.Instance) {
 		}
 		ips[n.Name] = a.Unmap()
 		add(n.Name+".node."+z.domain, a.Unmap())
+	}
+	if z.NeedsLeader() {
+		t.until = until
+		t.single = z.singleHolders(nodes, instances, ips)
 	}
 	for _, in := range instances {
 		svc, ok := strings.CutPrefix(in.Owner, spec.KindService+"/")
@@ -304,6 +340,13 @@ func (z *Zone) Handle(msg []byte, udp bool) []byte {
 		return reply(rcodeRefused, &q)
 	}
 	t := z.data.Load()
+	ttl := z.ttl
+	if name := z.singleName(q.name); name != "" {
+		if !t.single[name] || !time.Now().Before(t.until) {
+			return reply(rcodeServFail, &q)
+		}
+		ttl = 0
+	}
 	out := reply(rcodeOK, &q)
 	out[2] |= 0x04 // authoritative
 	// Answers go straight into the message; one that doesn't fit comes
@@ -314,7 +357,7 @@ func (z *Zone) Handle(msg []byte, udp bool) []byte {
 			return
 		}
 		before := len(out)
-		if out = z.rr(out, nil, tp, rdata); len(out) > limit {
+		if out = rr(out, nil, tp, ttl, rdata); len(out) > limit {
 			out, full = out[:before], true
 			out[2] |= 0x02 // truncated
 			return
@@ -342,21 +385,21 @@ func (z *Zone) Handle(msg []byte, udp bool) []byte {
 		}
 	}
 	if q.name == z.domain && want(typeSOA) {
-		answer(typeSOA, z.soaData())
+		answer(typeSOA, z.soaData(ttl))
 	}
 	if n == 0 && !full {
 		if q.name != z.domain && !t.names[q.name] {
 			out[3] |= rcodeNXDomain
 		}
 		binary.BigEndian.PutUint16(out[8:10], 1)
-		return z.rr(out, encodeName(z.domain), typeSOA, z.soaData())
+		return rr(out, encodeName(z.domain), typeSOA, ttl, z.soaData(ttl))
 	}
 	binary.BigEndian.PutUint16(out[6:8], uint16(n))
 	return out
 }
 
 // rr adds a record to b; a nil name points at the question's name.
-func (z *Zone) rr(b, name []byte, tp uint16, rdata []byte) []byte {
+func rr(b, name []byte, tp uint16, ttl uint32, rdata []byte) []byte {
 	if name == nil {
 		b = append(b, 0xC0, 12)
 	} else {
@@ -364,16 +407,16 @@ func (z *Zone) rr(b, name []byte, tp uint16, rdata []byte) []byte {
 	}
 	b = binary.BigEndian.AppendUint16(b, tp)
 	b = binary.BigEndian.AppendUint16(b, 1)
-	b = binary.BigEndian.AppendUint32(b, z.ttl)
+	b = binary.BigEndian.AppendUint32(b, ttl)
 	b = binary.BigEndian.AppendUint16(b, uint16(len(rdata)))
 	return append(b, rdata...)
 }
 
-func (z *Zone) soaData() []byte {
+func (z *Zone) soaData(ttl uint32) []byte {
 	rdata := appendName(make([]byte, 0, 96), "ns."+z.domain)
 	rdata = appendName(rdata, "hostmaster."+z.domain)
 	rdata = binary.BigEndian.AppendUint32(rdata, z.serial.Load())
-	for _, v := range [...]uint32{60, 10, 3600, z.ttl} { // refresh, retry, expire, negative TTL
+	for _, v := range [...]uint32{60, 10, 3600, ttl} { // refresh, retry, expire, negative TTL
 		rdata = binary.BigEndian.AppendUint32(rdata, v)
 	}
 	return rdata

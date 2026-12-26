@@ -33,7 +33,7 @@ ingress: {listen: ":8080"}
 | `runtimes` | limit to some of `exec`, `containerd`, `container`; every one found when empty |
 | `containerd` | `ctr` (found on `PATH`), `namespace` (`k8s.io`, where zgap imports images) |
 | `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
-| `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`) |
+| `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`), optional [`singleRoles`](network.md#single-holder-roles) for names like `primary.pg` |
 | `ingress` | `listen`, optional `h2c: true` for [cleartext HTTP/2 and gRPC](network.md#route-grpc); no ingress when absent |
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |

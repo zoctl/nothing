@@ -453,14 +453,15 @@ func (a *Agent) reclaim() {
 // left aside and the next server asked: taken, it would stop the
 // instances made since and start the ones stopped since. Only after
 // StaleFor of nothing newer is it believed, as a cluster that was set up
-// again. A local partition policy requires full leader reads instead:
-// don't fall back to an older history, even after StaleFor.
+// again. A local partition policy or single-holder DNS requires full leader
+// reads instead: don't fall back to an older history, even after StaleFor.
 func (a *Agent) watch(ctx, runs context.Context) {
 	var index, high uint64 // asked from; the last sync's
 	var stale time.Time    // since when the answers are older than high
 	var last []*spec.Object
 	var floor uint64 // unlike high this never falls on stale fallback
 	var refresh time.Duration
+	strictDNS := a.cfg.Zone != nil && a.cfg.Zone.NeedsLeader()
 	cached := a.loadOffline()
 	// Only reconsider an upgrade after a successful watch. A resync from
 	// cache, a failed watch or a stale fallback doesn't qualify.
@@ -478,13 +479,18 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	}
 	for ctx.Err() == nil {
 		var w Watch
-		leader := high == 0 || refresh != 0
+		confirm := refresh != 0 || strictDNS
+		leader := high == 0 || confirm
 		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d", index)
 		if leader {
 			path += "&bootstrap=1"
 		}
 		if index != 0 {
-			path += "&unchanged=1&delta=1&wait=" + cmp.Or(refresh, 30*time.Second).String()
+			wait := cmp.Or(refresh, 30*time.Second)
+			if strictDNS {
+				wait = min(wait, 5*time.Second)
+			}
+			path += "&unchanged=1&delta=1&wait=" + wait.String()
 		}
 		asked := time.Now()
 		wctx, cancel := context.WithCancel(ctx)
@@ -508,14 +514,14 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		}
 		cancel()
 		if <-woke && ctx.Err() == nil {
-			if refresh != 0 {
-				index = 0 // a cached resync can't restart a protected runner
+			if confirm {
+				index = 0 // a cached resync can't confirm a runner or a role
 			} else if high > 0 {
 				a.sync(runs, last)
 			}
 			continue
 		}
-		if refresh != 0 && index != 0 {
+		if confirm && index != 0 {
 			// Readiness is checked BEFORE a long poll. Its server might
 			// no longer lead when it answers. Use it only as a wakeup,
 			// then ask for a nonblocking full view, even on a quiet cluster.
@@ -722,7 +728,7 @@ func (a *Agent) syncFrom(ctx context.Context, objs []*spec.Object, confirmed tim
 	}
 	a.saveOffline(instances)
 	if a.cfg.Zone != nil {
-		a.cfg.Zone.Update(nodes, instances)
+		a.cfg.Zone.UpdateFrom(nodes, instances, confirmed)
 	}
 	if a.cfg.OnSync != nil {
 		a.cfg.OnSync(objs)
