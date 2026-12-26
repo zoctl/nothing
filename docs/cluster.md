@@ -370,9 +370,10 @@ servers and the clocks in sync.
 Use [nothing worker credential](cli.md#worker-credentials) to make the
 worker's `tokenFile` and a line for `workerKeysFile`. Keep that file in a
 protected directory on local disk, mode `0600`, at most 1 MiB. Each
-nonblank line has three whitespace-separated fields: the worker name,
+nonblank line starts with three whitespace-separated fields: the worker name,
 the same lowercase digest as above and an exclusive UTC expiry like
-`2030-01-02T15:04:05Z`. No comments, duplicate names or duplicate digests.
+`2030-01-02T15:04:05Z`. Only [one-run workers](#one-run-workers) need a
+fourth field. No comments, duplicate names or duplicate digests.
 An empty file disables all scoped workers. An unreadable, too permissive or
 malformed file, including an unknown name, prevents startup. At runtime it
 denies all scoped workers until fixed, not just the bad entry.
@@ -393,3 +394,36 @@ past the last check and open streams can finish.
   timeout. Stop or isolate the host too. Server-side expiry doesn't stop
   processes, erase cached Secrets or invalidate the callback credential
   at the worker itself. Rotate that worker's token to change what it accepts.
+
+### One-run workers
+
+To dedicate a fresh machine to one trusted `workspace: true` Workflow Run:
+
+1. Upgrade all servers and agents first. Older controllers don't enforce
+   the reservation and existing Jobs can lack the Run UID. Use a new worker
+   name and address. In `workersFile` on every server, add `"workspaceOnly":true`
+   to its placement entry. Use `workerKeysFile`, not a fixed digest. Restart
+   the servers one at a time before granting access.
+2. Give every build job a selector that only matches this worker, for
+   example `placement: {nodes: {name: builder7}}`. Check that no other node
+   or Pool matches. The reservation limits what the worker can take, not
+   where the Run can go. Without a selector a general worker can take the
+   first job, or a Pool can grow.
+3. Start the Workflow. Once the Run is running and waiting for placement,
+   read its `uid` with `nothing get run build-7 -o json`. For UID 123 use
+   `nothing worker credential -dir build-7-key -ttl 1h -run build-7/123 builder7`.
+   The fourth field of `worker.key` is the Run name and positive decimal
+   UID, not the Workflow name or Run number alone. Install the line on
+   every server and provision the worker as above. Keep its clock and the
+   servers' clocks in sync. Allow time for any approval waits.
+4. After completion, cancellation or expiry, remove the line everywhere,
+   stop the host and dispose of its disk. Use a new identity and key for
+   a rerun. Never retarget a digest or reuse records after recovery.
+
+The server sets `status.workspaceRun` on the Node. Only matching workspace
+Jobs can land there, not every-node work or maintenance. The leader checks
+its key file at placement and needs a fresh heartbeat in its term. A key
+change can race a placement already checked. Once the Run ends, a valid
+key gets an empty watch and can't report status or heartbeat. Collect logs
+and artifacts before then. Revocation and expiry aren't fencing. Nothing
+here provisions or destroys the machine or isolates untrusted builds.

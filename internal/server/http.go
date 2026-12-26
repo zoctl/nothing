@@ -780,15 +780,23 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	hb.Status.WorkspaceRun = ""
+	var check func() error
 	if worker, ok := s.cfg.Workers[name]; ok {
-		if !s.workerStillActive(w, r) {
+		grant, ok := s.workerScope(w, r)
+		if !ok {
+			return
+		}
+		check = s.workspaceGuard(name, grant)
+		if check != nil && check() != nil {
+			writeErr(w, http.StatusForbidden, errors.New("workspace run not active here"))
 			return
 		}
 		hb.Labels = worker.Labels
 		hb.Status = spec.NodeStatus{
 			Address: worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
 			Runtimes: worker.Runtimes, Volumes: worker.Volumes, CPU: worker.CPU, Memory: worker.Memory,
-			Disk: worker.Disk, IOPS: worker.IOPS,
+			Disk: worker.Disk, IOPS: worker.IOPS, WorkspaceRun: grant.workspaceRun,
 			Limits: hb.Status.Limits, Version: hb.Status.Version,
 			SupervisorVersion: hb.Status.SupervisorVersion, InstalledVersion: hb.Status.InstalledVersion,
 			IdleUpgrade: hb.Status.IdleUpgrade,
@@ -801,7 +809,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusGone, fmt.Errorf("node %s's machine was ended by its pool", name))
 		return
 	}
-	if err := s.heartbeat(r.Context(), name, &hb); err != nil {
+	if err := s.heartbeat(r.Context(), name, &hb, check); err != nil {
 		writeErr(w, errCode(err), err)
 		return
 	}
@@ -840,7 +848,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeName := r.PathValue("name")
 	_, enrolled := s.cfg.Workers[nodeName]
-	if enrolled && !s.workerStillActive(w, r) {
+	var grant Worker
+	if enrolled {
+		var ok bool
+		if grant, ok = s.workerScope(w, r); !ok {
+			return
+		}
+	}
+	check := s.workspaceGuard(nodeName, grant)
+	if check != nil && check() != nil {
+		writeErr(w, http.StatusForbidden, errors.New("workspace run not active here"))
 		return
 	}
 	var ops []store.Op
@@ -854,6 +871,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if json.Unmarshal(o.Spec, &at) != nil || at.Node != nodeName {
 			continue
+		}
+		if pin := grant.workspaceRun; pin != "" {
+			in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+			if err != nil || in.Spec.Template.WorkspaceKey() != pin || in.Status.Terminal() {
+				continue
+			}
 		}
 		b, _ := json.Marshal(u.Status)
 		if bytes.Equal(b, o.Status) {
@@ -873,7 +896,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		ops = append(ops, op)
 	}
 	if len(ops) > 0 {
-		res, err := s.apply(r.Context(), &store.Batch{Ops: ops})
+		res, err := s.apply(r.Context(), &store.Batch{Ops: ops, BeforeAppend: check})
 		if err == nil && enrolled && res.Err() != nil {
 			// The assignment or status changed concurrently. Have the agent
 			// retry; a stale or finished instance will then be skipped above.

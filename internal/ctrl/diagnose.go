@@ -69,6 +69,8 @@ func (v *View) Capacity() []NodeCapacity {
 				row.State = "draining"
 			case n.Spec.Unschedulable:
 				row.State = "cordoned"
+			case n.Status.WorkspaceRun != "":
+				row.State = "workspace " + n.Status.WorkspaceRun
 			default:
 				row.State = "ready"
 			}

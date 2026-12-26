@@ -515,6 +515,7 @@ func TestScheduleStartsWorkflow(t *testing.T) {
 kind: Workflow
 name: w
 spec:
+  workspace: true
   inputs: {env: dev}
   jobs:
     a: {run: {exec: "a ${inputs.env}"}}
@@ -531,12 +532,89 @@ spec:
 	if r == nil || r.Spec.Inputs["env"] != "prod" || r.Labels["schedule"] != "nightly" || r.Status.Phase != spec.RunSucceeded {
 		t.Fatalf("%+v", r)
 	}
-	if j := s.job("w-1-a-0"); j.Spec.Run.Exec != "a prod" {
-		t.Fatal(j.Spec.Run.Exec)
+	if j := s.job("w-1-a-0"); j.Spec.Run.Exec != "a prod" || j.Spec.WorkspaceUID != r.UID {
+		t.Fatalf("scheduled job command %q, workspace UID %d, want %d", j.Spec.Run.Exec, j.Spec.WorkspaceUID, r.UID)
 	}
 	sc, _ := spec.Decode[spec.ScheduleSpec, spec.ScheduleStatus](s.st.Get(spec.KindSchedule, "nightly"))
 	if sc.Status.LastJob != "w-1" {
 		t.Fatalf("%+v", sc.Status)
+	}
+}
+
+func TestWorkspaceWorker(t *testing.T) {
+	s := newSim(t, "builder")
+	s.apply(`
+kind: Workflow
+name: build
+spec:
+  workspace: true
+  jobs:
+    a: {run: {exec: a}}
+    b: {needs: [a], run: {exec: b}}
+---
+kind: Service
+name: all
+spec: {every: true, run: {exec: service}}
+---
+kind: Job
+name: other
+spec: {run: {exec: other}}
+`)
+	name, err := s.startRun("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := s.run(name).UID
+	n, _ := spec.Decode[spec.NodeSpec, spec.NodeStatus](s.st.Get(spec.KindNode, "builder"))
+	n.Status.WorkspaceRun = fmt.Sprintf("%s/%d", name, uid+1)
+	s.write(store.Put(n.Object()))
+	s.ticks(4)
+	if ins, _ := s.st.List(spec.KindInstance, nil); len(ins) != 0 {
+		t.Fatal("assigned to wrong Run UID")
+	}
+	n.Status.WorkspaceRun = fmt.Sprintf("%s/%d", name, uid)
+	s.write(store.Put(n.Object()))
+	v, _ := Load(s.st)
+	v.Now, v.LeaderSince, v.Seen = s.now, s.now, s.seen
+	tmpl := &v.Jobs[spec.RunJobName(name, "a", 0)].Spec.Template
+	if v.fits(n, tmpl) == "" {
+		t.Fatal("placed without a key")
+	}
+	v.WorkspaceGrants = map[string]time.Time{"builder": s.now.Add(time.Minute)}
+	if v.fits(n, tmpl) != waitingForPlacement {
+		t.Fatal("trusted election seed")
+	}
+	v.LeaderSince = s.now.Add(-time.Second)
+	if why := v.fits(n, tmpl); why != "" {
+		t.Fatal(why)
+	}
+	s.ticks(12)
+	ins, _ := s.st.List(spec.KindInstance, nil)
+	if r := s.run(name); r.Status.Phase != spec.RunSucceeded || r.Status.Node != "builder" || len(ins) != 2 {
+		t.Fatal("dedicated worker failed to run exactly the workspace jobs")
+	}
+	for _, o := range ins {
+		in, _ := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+		if in.Spec.Template.WorkspaceKey() != n.Status.WorkspaceRun {
+			t.Fatal("unstamped instance")
+		}
+	}
+	s.apply(`
+kind: Pool
+name: cloud
+spec:
+  labels: {pool: cloud}
+  max: 2
+  aws: {region: us-east-1, group: workers, secret: aws}
+`)
+	n.Labels = map[string]string{"pool": "cloud"}
+	s.write(store.Put(n.Object()))
+	s.ticks(2)
+	if p := s.pool("cloud"); p.Status.Nodes != 0 || len(p.Status.Idle) != 0 {
+		t.Fatal("dedicated worker counted as Pool capacity")
+	}
+	if _, err := spec.ParseYAML([]byte(`{kind: Job, name: fake, spec: {workspaceUID: 4, run: {exec: other}}}`)); err == nil {
+		t.Fatal("accepted a user-supplied workspace UID")
 	}
 }
 

@@ -44,6 +44,9 @@ one before anything is made public. Only the latest release is fixed.
   [Expiry and live revocation](docs/cluster.md#expiring-worker-credentials)
   apply on each server separately. They don't stop running work, erase
   local data or change the callback credential accepted by the worker.
+  A [one-run worker](docs/cluster.md#one-run-workers) is trusted with the
+  whole build. Its credential limits assignments, not what code can do
+  on the host. Dispose of the machine after use.
 - Without `tls` everything is plain HTTP, the token in every request with
   it (`docs/tls.md`).
 - The ingress is HTTP. What terminates TLS for the outside goes in front

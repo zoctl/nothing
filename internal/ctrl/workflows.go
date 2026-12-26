@@ -253,6 +253,11 @@ func runs(v *View) {
 		if r.Status.Done() || (r.Status.Phase != spec.RunRunning && !r.Spec.Cancel) {
 			continue
 		}
+		// A Schedule can create a Run earlier in this tick. Its workspace
+		// Jobs need the UID assigned when that creation commits.
+		if r.Spec.Workspace && r.UID == 0 {
+			continue
+		}
 		st := cloneRunStatus(&r.Status)
 		v.stepRun(r, st)
 		if !sameStatus(st, &r.Status) {
@@ -542,7 +547,7 @@ func (v *View) runJob(r *spec.WorkflowRun, st *spec.WorkflowRunStatus, jn string
 	}
 	js.Priority += r.Spec.Priority
 	if r.Spec.Workspace {
-		js.Workspace = r.Name
+		js.Workspace, js.WorkspaceUID = r.Name, r.UID
 		if st.Node != "" {
 			if js.Placement.Nodes == nil {
 				js.Placement.Nodes = spec.Selector{}

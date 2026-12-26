@@ -328,7 +328,7 @@ func (t *Template) validate(job bool) error {
 			}
 		}
 	}
-	if t.Workspace != "" {
+	if t.Workspace != "" || t.WorkspaceUID != 0 {
 		return errors.New("workspace: a workflow's, set with workspace: true")
 	}
 	runs := map[string]*Run{"main": &t.Run}

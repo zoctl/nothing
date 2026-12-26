@@ -32,7 +32,15 @@ type Template struct {
 	Partition *PartitionPolicy  `json:"partition,omitempty"`
 	// Workspace names the directory a workflow run's jobs share, set by
 	// the run when its workflow asks for one.
-	Workspace string `json:"workspace,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+	WorkspaceUID uint64 `json:"workspaceUID,omitempty"` // Run names can be reused
+}
+
+func (t *Template) WorkspaceKey() string {
+	if t.Workspace == "" || t.WorkspaceUID == 0 {
+		return ""
+	}
+	return t.Workspace + "/" + strconv.FormatUint(t.WorkspaceUID, 10)
 }
 
 // Run is one process or container. Exec is a command line, split like a
@@ -429,17 +437,18 @@ type NodeSpec struct {
 }
 
 type NodeStatus struct {
-	Address  string            `json:"address"` // the agent's API, for logs
-	IP       string            `json:"ip"`
-	OS       string            `json:"os"`
-	Arch     string            `json:"arch"`
-	Runtimes []string          `json:"runtimes,omitempty"`
-	Volumes  map[string]string `json:"volumes,omitempty"`
-	CPU      int               `json:"cpu,omitempty"`    // millicores
-	Memory   int               `json:"memory,omitempty"` // MiB
-	Disk     int32             `json:"disk,omitempty"`
-	IOPS     int32             `json:"iops,omitempty"`
-	Pressure map[string]string `json:"pressure,omitempty"` // configured conditions only: clear, high or unknown
+	WorkspaceRun string            `json:"workspaceRun,omitempty"` // reserved for exactly this Run name/UID
+	Address      string            `json:"address"`                // the agent's API, for logs
+	IP           string            `json:"ip"`
+	OS           string            `json:"os"`
+	Arch         string            `json:"arch"`
+	Runtimes     []string          `json:"runtimes,omitempty"`
+	Volumes      map[string]string `json:"volumes,omitempty"`
+	CPU          int               `json:"cpu,omitempty"`    // millicores
+	Memory       int               `json:"memory,omitempty"` // MiB
+	Disk         int32             `json:"disk,omitempty"`
+	IOPS         int32             `json:"iops,omitempty"`
+	Pressure     map[string]string `json:"pressure,omitempty"` // configured conditions only: clear, high or unknown
 	// Limits are what the node holds instances to with cgroups: cpu,
 	// memory, both or neither.
 	Limits            []string    `json:"limits,omitempty"`

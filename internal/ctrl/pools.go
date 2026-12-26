@@ -54,7 +54,7 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]map[st
 	var ready []*spec.Node
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
-		if !sel.Matches(NodeLabels(n)) || !n.Status.Ready {
+		if n.Status.WorkspaceRun != "" || !sel.Matches(NodeLabels(n)) || !n.Status.Ready {
 			continue
 		}
 		if _, ok := st.Removing[name]; ok {

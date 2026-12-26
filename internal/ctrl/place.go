@@ -24,9 +24,10 @@ func NodeLabels(n *spec.Node) map[string]string {
 	return l
 }
 
-// schedulable nodes take new instances.
+// schedulable nodes take general assignments. A dedicated workspace
+// worker doesn't count toward every-node targets or spare capacity.
 func schedulable(n *spec.Node) bool {
-	return n.Status.Ready && !n.Spec.Unschedulable && !n.Spec.Drain
+	return n.Status.Ready && !n.Spec.Unschedulable && !n.Spec.Drain && n.Status.WorkspaceRun == ""
 }
 
 // fits says why t can't go on n, or "" when it can, given what's already
@@ -42,7 +43,7 @@ func needsPlacementHeartbeat(t *spec.Template) bool {
 }
 
 func (v *View) pinPlacement(node string, t *spec.Template) {
-	if !needsPlacementHeartbeat(t) {
+	if !needsPlacementHeartbeat(t) && v.Nodes[node].Status.WorkspaceRun == "" {
 		return
 	}
 	if v.PlacementNodes == nil {
@@ -63,11 +64,26 @@ func (v *View) fitsBeside(n *spec.Node, t *spec.Template, on func() *held) strin
 // fitsOnNode checks local requirements. Ask what the instances hold only
 // when the node itself would do.
 func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) string {
-	if !schedulable(n) {
-		if !n.Status.Ready {
-			return "not ready"
-		}
+	if !n.Status.Ready {
+		return "not ready"
+	}
+	if n.Spec.Unschedulable || n.Spec.Drain {
 		return "cordoned"
+	}
+	if pin := n.Status.WorkspaceRun; pin != "" {
+		if t.WorkspaceKey() != pin {
+			return "reserved for workspace " + pin
+		}
+		if !v.LeaderSince.IsZero() && !v.Now.Before(v.WorkspaceGrants[n.Name]) {
+			return "workspace credential unavailable"
+		}
+		if v.Runs == nil {
+			return "workspace grant not checked in this report"
+		}
+		r := v.Runs[t.Workspace]
+		if r == nil || r.UID != t.WorkspaceUID || !v.exists(r.Owner) || !spec.WorkspaceActive(r, n.Name) {
+			return "workspace run not active here"
+		}
 	}
 	if len(t.Placement.Nodes) > 0 && !t.Placement.Nodes.Matches(NodeLabels(n)) {
 		return "labels don't match"
@@ -77,7 +93,7 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 	}
 	// Elections seed Seen from the store. Confirm opt-in offers and
 	// readings with this leader. Offline reports have no clock.
-	if needsPlacementHeartbeat(t) && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
+	if (needsPlacementHeartbeat(t) || n.Status.WorkspaceRun != "") && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
 		return waitingForPlacement
 	}
 	for _, condition := range t.Placement.Avoid {

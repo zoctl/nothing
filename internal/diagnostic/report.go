@@ -46,7 +46,7 @@ func ReadError(cmd, what string, err error) error {
 func EligibleNodes(s *spec.Service, nodes map[string]*spec.Node) int {
 	count := 0
 	for _, n := range nodes {
-		if n.Status.Ready && !n.Spec.Drain && !n.Spec.Unschedulable && s.Spec.Placement.Nodes.Matches(ctrl.NodeLabels(n)) {
+		if n.Status.Ready && !n.Spec.Drain && !n.Spec.Unschedulable && n.Status.WorkspaceRun == "" && s.Spec.Placement.Nodes.Matches(ctrl.NodeLabels(n)) {
 			count++
 		}
 	}

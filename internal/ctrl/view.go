@@ -35,7 +35,9 @@ type View struct {
 	HealthyVoters int
 	// Atomic couples dependent writes, including maintenance and preview cleanup.
 	Atomic bool
-	// PlacementNodes pins Node versions for pressure and storage checks.
+	// WorkspaceGrants holds the leader's checked key expiries by node.
+	WorkspaceGrants map[string]time.Time
+	// PlacementNodes pins Node versions for pressure, storage and workspace checks.
 	PlacementNodes map[string]uint64
 	// DisruptionServices pins budgets shared with explicit preemptions.
 	DisruptionServices map[string]uint64

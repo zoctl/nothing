@@ -451,6 +451,21 @@ func (s *Server) tick(ctx context.Context) error {
 			break
 		}
 	}
+	// Read the local key file outside the Raft append check. A revoked
+	// key must not attract new jobs until its heartbeat times out.
+	var active Workers
+	for name, n := range v.Nodes {
+		if n.Status.WorkspaceRun == "" || !n.Status.Ready {
+			continue
+		}
+		if v.WorkspaceGrants == nil {
+			v.WorkspaceGrants = make(map[string]time.Time)
+			active = s.activeWorkers()
+		}
+		if w := active[name]; w.workspaceRun == n.Status.WorkspaceRun {
+			v.WorkspaceGrants[name] = w.expires
+		}
+	}
 	ops := controllerOps(v)
 	if len(ops) == 0 {
 		return nil
@@ -486,6 +501,13 @@ func (s *Server) checkPlacement(v *ctrl.View) error {
 		if n == nil || n.Version != version || time.Since(v.Seen[name]) > v.TTL {
 			return store.ErrConflict
 		}
+		if pin := v.Nodes[name].Status.WorkspaceRun; pin != "" {
+			run, _, _ := strings.Cut(pin, "/")
+			o := s.store.Get(spec.KindRun, run)
+			if !time.Now().Before(v.WorkspaceGrants[name]) || o == nil || v.Runs[run] == nil || o.Version != v.Runs[run].Version {
+				return store.ErrConflict
+			}
+		}
 	}
 	for name, version := range v.DisruptionServices {
 		svc := s.store.Get(spec.KindService, name)
@@ -505,7 +527,7 @@ func opRef(op store.Op) string {
 
 // heartbeat records a node's heartbeat on the leader, writing the node
 // when it's new, changed or was down.
-func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat) error {
+func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat, check func() error) error {
 	if err := spec.ValidName(name, 63); err != nil {
 		return err
 	}
@@ -522,6 +544,9 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat)
 			n, version = old, old.Version
 		}
 		st := hb.Status
+		if version != 0 && st.WorkspaceRun != n.Status.WorkspaceRun {
+			return nil, errors.New("workspace worker needs a fresh node name")
+		}
 		st.Ready, st.Since, st.Message = true, n.Status.Since, ""
 		if !n.Status.Ready || n.Status.Since.IsZero() {
 			st.Since = time.Now().UTC()
@@ -532,7 +557,7 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat)
 			return nil, nil
 		}
 		n.Labels, n.Status = hb.Labels, st
-		return &store.Batch{Ops: []store.Op{store.Put(n.Object()).IfVersion(version)}}, nil
+		return &store.Batch{Ops: []store.Op{store.Put(n.Object()).IfVersion(version)}, BeforeAppend: check}, nil
 	})
 	if err != nil {
 		return err

@@ -50,6 +50,14 @@ credential for the leader to check. With
 checks again after reading the body or waiting for a watch. A revoked or
 expired key returns 401, including for an unchanged watch.
 
+A [one-run worker](cluster.md#one-run-workers) gets a full watch even
+with `unchanged=1`. Only assignments for that node and Run name/UID are
+visible. Finished attempts retain the workspace but grant no source keys;
+lost attempts are omitted. When the workspace Run isn't running, is
+cancelled or has selected another node, a valid key gets an empty watch
+and 403 for heartbeat and status. `auth can-i` checks the operation, not
+whether the Run is active.
+
 A supervisor considering an [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
 adds `?idle=1` to its own heartbeat. The leader commits a Raft no-op before
 returning `idle` and the store `index` alongside `ok`. This is a point-in-time

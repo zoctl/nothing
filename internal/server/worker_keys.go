@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,19 +19,31 @@ import (
 
 const maxWorkerKeys = 1 << 20
 
-var errWorkerKeys = errors.New("workerKeysFile needs a private regular file up to 1 MiB with unique worker, digest and UTC expiry per line")
+var errWorkerKeys = errors.New("workerKeysFile needs a private regular file up to 1 MiB with unique worker, digest and UTC expiry per line, plus Run name/UID for workspaceOnly workers")
+
+func validWorkspaceRun(pin string) bool {
+	name, raw, _ := strings.Cut(pin, "/")
+	uid, err := strconv.ParseUint(raw, 10, 64)
+	return spec.ValidName(name, 63) == nil && err == nil && uid != 0 && strconv.FormatUint(uid, 10) == raw
+}
 
 // WorkerCredential creates the two private files' contents offline. Only
 // installing the record on servers gives this credential any authority.
-func WorkerCredential(name string, ttl time.Duration) (token, record string, err error) {
+func WorkerCredential(name string, ttl time.Duration, pin string) (token, record string, err error) {
 	if spec.ValidName(name, 63) != nil || ttl < time.Minute || ttl > 30*24*time.Hour {
 		return "", "", errors.New("need a valid worker name and a lifetime from 1m to 720h")
+	}
+	if pin != "" {
+		if !validWorkspaceRun(pin) {
+			return "", "", errors.New("need a workspace Run name/UID")
+		}
+		pin = " " + pin
 	}
 	var b [32]byte
 	rand.Read(b[:])
 	token = fmt.Sprintf("%s%x", workerPrefix, b)
 	expires := time.Now().UTC().Add(ttl).Format(time.RFC3339)
-	return token, name + " " + tokenHash(token) + " " + expires + "\n", nil
+	return token, name + " " + tokenHash(token) + " " + expires + pin + "\n", nil
 }
 
 // Recheck the contents, not timestamps or inode numbers. A missing or bad
@@ -78,7 +91,7 @@ func parseWorkerKeys(data []byte, placements Workers) Workers {
 		if len(fields) == 0 {
 			continue
 		}
-		if len(fields) != 3 {
+		if len(fields) < 3 || len(fields) > 4 {
 			return nil
 		}
 		name, hash := fields[0], fields[1]
@@ -86,6 +99,15 @@ func parseWorkerKeys(data []byte, placements Workers) Workers {
 		_, duplicate := active[name]
 		if !known || duplicate || !hex256(hash) || hashes[hash] {
 			return nil
+		}
+		if worker.WorkspaceOnly != (len(fields) == 4) {
+			return nil
+		}
+		if worker.WorkspaceOnly {
+			if !validWorkspaceRun(fields[3]) {
+				return nil
+			}
+			worker.workspaceRun = fields[3]
 		}
 		expires, err := time.Parse(utc, fields[2])
 		if err != nil || expires.Format(utc) != fields[2] || expires.IsZero() {
@@ -112,19 +134,22 @@ func (worker Worker) validAt(now time.Time) bool {
 
 // Writes may spend time waiting for a body. A watch can wait minutes.
 // Recheck the same name and key after the wait, not just at admission.
-func (s *Server) workerStillActive(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) workerScope(w http.ResponseWriter, r *http.Request) (Worker, bool) {
 	if s.cfg.WorkerKeysFile == "" {
-		return true
+		return Worker{}, true
 	}
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	// The general API also accepts an administrator's node writes.
-	if subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.Token)) == 1 {
-		return true
+	name := r.PathValue("name")
+	worker := s.activeWorkers()[name]
+	// An administrator's node writes must not turn a dedicated worker
+	// into general capacity, even when no key is installed.
+	admin := subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.Token)) == 1
+	if admin && !s.cfg.Workers[name].WorkspaceOnly {
+		return Worker{}, true
 	}
-	worker := s.activeWorkers()[r.PathValue("name")]
-	if worker.validAt(time.Now()) && subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(worker.TokenSHA256)) == 1 {
-		return true
+	if worker.validAt(time.Now()) && (admin || subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(worker.TokenSHA256)) == 1) {
+		return worker, true
 	}
 	writeErr(w, http.StatusUnauthorized, errors.New("invalid worker credential"))
-	return false
+	return Worker{}, false
 }

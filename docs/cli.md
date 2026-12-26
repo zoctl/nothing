@@ -237,6 +237,7 @@ its `preemptionRequested` event before making another plan.
 
 ```sh
 nothing worker credential -dir worker1-new -ttl 24h worker1
+nothing worker credential -dir build-7-key -ttl 1h -run build-7/123 builder7
 ```
 
 Run offline in a trusted directory. `-dir` must not exist. `-ttl` defaults
@@ -246,6 +247,10 @@ directory (`0700`) with two files (`0600`) and prints neither:
 - `token` goes to this worker alone as its `tokenFile`.
 - `worker.key` is one line for the servers' `workerKeysFile`. Protect it
   like the token: the digest authorizes callbacks.
+
+Only for a [one-run worker](cluster.md#one-run-workers), supply
+`-run NAME/UID` with the exact workspace Run from `nothing get run NAME -o json`.
+The command doesn't contact the cluster or check that the Run exists.
 
 Nothing is enrolled until the servers accept the record. See
 [expiring worker credentials](cluster.md#expiring-worker-credentials) for

@@ -12,6 +12,25 @@ import (
 	"github.com/zoctl/nothing/internal/server"
 )
 
+func TestWorkspaceCredential(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "worker")
+	var out bytes.Buffer
+	run := func(pin string) error {
+		return dispatch(t.Context(), &out, "worker", []string{"credential", "-dir", dir, "-run", pin, "builder"})
+	}
+	for _, pin := range []string{"", "build-1", "bad.name/1", "build-1/0", "build-1/01", "build-1/1/2", "build-1/1\n"} {
+		if run(pin) == nil {
+			t.Fatal("accepted invalid workspace pin")
+		}
+	}
+	if err := run("build-1/123"); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 || !bytes.HasSuffix(snapshotRead(t, filepath.Join(dir, "worker.key")), []byte(" build-1/123\n")) {
+		t.Fatal("printed credential or omitted workspace pin")
+	}
+}
+
 func TestWorkerCredential(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "worker")
 	var out bytes.Buffer

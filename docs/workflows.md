@@ -178,6 +178,12 @@ fails the run. Deleting the jobs or [agent gc](cluster.md) can remove
 the files even while you still have the run's status. `rerun -failed`
 runs every job again for a workflow with a workspace.
 
+For a disposable builder, [reserve one worker](cluster.md#one-run-workers)
+for the Run's name and UID. Select it on every job. Use ordinary jobs,
+not `every: true`: dedicated workers aren't every-node targets. Publish
+artifacts inside the Run. When it ends the worker loses the assignments
+that keep the workspace and logs on disk. You still have to retire the host.
+
 ## Starting one
 
 ```sh

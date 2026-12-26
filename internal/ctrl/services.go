@@ -458,7 +458,7 @@ func (v *View) every(s *spec.Service) string {
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
 		ins := byNode[name]
-		eligible := n.Status.Ready && !n.Spec.Unschedulable && !n.Spec.Drain &&
+		eligible := schedulable(n) &&
 			(len(s.Spec.Placement.Nodes) == 0 || s.Spec.Placement.Nodes.Matches(NodeLabels(n)))
 		if !eligible {
 			for _, in := range ins {

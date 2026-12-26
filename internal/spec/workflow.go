@@ -180,6 +180,12 @@ type WorkflowRunStatus struct {
 	Jobs     map[string]*RunJobStatus `json:"jobs,omitempty"`
 }
 
+// WorkspaceActive allows the first placement to pick a node, then pins
+// subsequent assignments and worker access to the same workspace.
+func WorkspaceActive(r *WorkflowRun, node string) bool {
+	return r.Spec.Workspace && !r.Spec.Cancel && r.Status.Phase == RunRunning && (r.Status.Node == "" || r.Status.Node == node)
+}
+
 func (s *WorkflowRunStatus) Done() bool {
 	return s.Phase == RunSucceeded || s.Phase == RunFailed || s.Phase == RunCancelled
 }

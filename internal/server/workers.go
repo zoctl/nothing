@@ -17,6 +17,7 @@ import (
 
 	"github.com/zoctl/nothing/internal/node"
 	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
 )
 
 // Workers is keyed by node name. Every field used for placement comes
@@ -24,19 +25,21 @@ import (
 type Workers map[string]Worker
 
 type Worker struct {
-	TokenSHA256 string `json:"tokenSHA256,omitempty"`
-	expires     time.Time
-	Address     string            `json:"address"`
-	IP          string            `json:"ip"`
-	Labels      map[string]string `json:"labels,omitempty"`
-	OS          string            `json:"os"`
-	Arch        string            `json:"arch"`
-	Runtimes    []string          `json:"runtimes"`
-	Volumes     map[string]string `json:"volumes,omitempty"`
-	CPU         int               `json:"cpu"`
-	Memory      int               `json:"memory"`
-	Disk        int32             `json:"disk,omitempty"`
-	IOPS        int32             `json:"iops,omitempty"`
+	TokenSHA256   string `json:"tokenSHA256,omitempty"`
+	expires       time.Time
+	WorkspaceOnly bool `json:"workspaceOnly,omitempty"`
+	workspaceRun  string
+	Address       string            `json:"address"`
+	IP            string            `json:"ip"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	OS            string            `json:"os"`
+	Arch          string            `json:"arch"`
+	Runtimes      []string          `json:"runtimes"`
+	Volumes       map[string]string `json:"volumes,omitempty"`
+	CPU           int               `json:"cpu"`
+	Memory        int               `json:"memory"`
+	Disk          int32             `json:"disk,omitempty"`
+	IOPS          int32             `json:"iops,omitempty"`
 }
 
 func (ws Workers) Validate(id string, peers []string, keysFile string) error {
@@ -49,6 +52,9 @@ func (ws Workers) Validate(id string, peers []string, keysFile string) error {
 			return fmt.Errorf("workers: %w", err)
 		}
 		if keysFile == "" {
+			if w.WorkspaceOnly {
+				return errors.New("workspaceOnly needs workerKeysFile")
+			}
 			if !hex256(w.TokenSHA256) || hashes[w.TokenSHA256] {
 				return fmt.Errorf("workers.%s: need a unique lower-case tokenSHA256", name)
 			}
@@ -168,8 +174,8 @@ func (s *Server) WithWorkers(other http.Handler) http.Handler {
 			// Don't let an enrollment take over another machine's existing assignments.
 			if o := s.store.Get(spec.KindNode, name); o != nil {
 				n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
-				if err != nil || n.Status.Address != s.cfg.Workers[name].Address {
-					writeErr(w, http.StatusForbidden, errors.New("node address conflicts with enrollment"))
+				if err != nil || n.Status.Address != s.cfg.Workers[name].Address || (n.Status.WorkspaceRun != "") != s.cfg.Workers[name].WorkspaceOnly {
+					writeErr(w, http.StatusForbidden, errors.New("node address or workspace scope conflicts with enrollment"))
 					return
 				}
 			}
@@ -179,9 +185,46 @@ func (s *Server) WithWorkers(other http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) workspaceActive(name, pin string) bool {
+	run, _, _ := strings.Cut(pin, "/")
+	o := s.store.Get(spec.KindRun, run)
+	if o == nil || run+"/"+strconv.FormatUint(o.UID, 10) != pin {
+		return false
+	}
+	r, err := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
+	return err == nil && spec.WorkspaceActive(r, name)
+}
+
+// Check expiry and cancellation again against the applied prefix without
+// reading the key file under the Raft lock.
+func (s *Server) workspaceGuard(name string, worker Worker) func() error {
+	if worker.workspaceRun == "" {
+		return nil
+	}
+	return func() error {
+		if !time.Now().Before(worker.expires) || !s.workspaceActive(name, worker.workspaceRun) {
+			return store.ErrConflict
+		}
+		return nil
+	}
+}
+
 func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
 	kinds := []string{spec.KindNode, spec.KindInstance, spec.KindSecret, spec.KindConfig}
+	dedicated := s.cfg.Workers[name].WorkspaceOnly
+	if dedicated {
+		kinds = append(kinds, spec.KindRun)
+	}
 	s.wait(r, kinds...)
+	var pin string
+	if dedicated {
+		worker, ok := s.workerScope(w, r)
+		if !ok {
+			return
+		}
+		pin = worker.workspaceRun
+	}
 	asked, _ := strconv.ParseUint(r.URL.Query().Get("index"), 10, 64)
 	// A changed assignment can grant or revoke a key without changing
 	// the source object's version. Send a full projection, never a delta.
@@ -190,14 +233,18 @@ func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		index := s.store.KindIndex(kinds...)
-		out := node.Watch{Index: index, Unchanged: index != 0 && asked == index && r.URL.Query().Get("unchanged") != ""}
-		if !out.Unchanged {
-			out.Objects = s.workerObjects(r.PathValue("name"))
+		// The key file isn't part of the watch index. Always send a full
+		// projection for a dedicated worker, empty when its run ends.
+		out := node.Watch{Index: index, Unchanged: !dedicated && index != 0 && asked == index && r.URL.Query().Get("unchanged") != ""}
+		if !out.Unchanged && (!dedicated || s.workspaceActive(name, pin)) {
+			out.Objects = s.workerObjects(name, pin)
 		}
 		// A long poll can outlive the key. Check it again before returning
 		// even an unchanged response, which extends the agent's lease.
-		if !s.workerStillActive(w, r) {
+		if current, ok := s.workerScope(w, r); !ok {
 			return
+		} else if current.workspaceRun != pin {
+			break
 		}
 		// Don't mix an old grant with new data from a later write.
 		if index == s.store.KindIndex(kinds...) && s.raft.Ready() {
@@ -213,15 +260,17 @@ func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
 func finished(st *spec.InstanceStatus) bool {
 	return st.Terminal() && st.Phase != spec.PhaseLost
 }
-func (s *Server) workerObjects(name string) []*spec.Object {
+func (s *Server) workerObjects(name, pin string) []*spec.Object {
 	var out []*spec.Object
 	type source struct{ kind, name string }
 	keys := map[source]map[string]bool{}
 	for _, o := range s.list(spec.KindInstance) {
 		in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
-		if err != nil || in.Spec.Node != name {
+		if err != nil || in.Spec.Node != name || pin != "" && (in.Spec.Template.WorkspaceKey() != pin || in.Status.Phase == spec.PhaseLost) {
 			continue
 		}
+		// The agent needs finished attempts to retain the shared directory
+		// between jobs. They don't grant access to any source keys.
 		current := *o
 		current.History = nil
 		out = append(out, &current)
