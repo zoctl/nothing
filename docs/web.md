@@ -69,8 +69,9 @@ report. The six-second overview refresh doesn't replace your results. The
 - Open Pending work on Overview to find assignments, retries and startup
   waits. Follow a link to a Service, Job or Instance and choose Explain
   placement. For a Service or Job, rank 1 is where another copy would fit
-  now. A rejected node shows the first blocker and what to check. An
-  Instance shows its actual assignment, not a new placement.
+  now. Ranked nodes show whether they meet any [Service affinity](objects.md#placement)
+  preference. A rejected node shows the first blocker and what to check.
+  An Instance shows its actual assignment, not a new placement.
 - Capacity on Overview or Nodes shows claims against reported totals,
   free dynamic ports and maintenance reservations. Compare with the live
   graphs to distinguish reserved from busy.

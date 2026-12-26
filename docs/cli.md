@@ -439,7 +439,9 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
   pending retries, changes awaiting controller status and stable instances
   waiting to restart in place. Check `doctor` for running but unready copies.
 - `explain service` and `explain job` use this CLI's scheduler to try one
-  more copy against current claims. Rank 1 would win. A rejected node shows
+  more copy against current claims. Rank 1 would win. If the spec sets
+  [Service affinity](objects.md#placement), each ranked node shows whether
+  it meets that preference. A rejected node shows
   the first blocker and a hint, including any CPU or memory shortfall.
   Clearing one blocker can reveal another. This isn't a record of a past
   decision or a prediction of rollout, retry or queue order. `every` checks

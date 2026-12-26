@@ -146,11 +146,18 @@ type Probe struct {
 // Spread "node" puts no two instances on one node. FailureDomain names
 // a node label whose nonempty value must be distinct for each replica.
 type Placement struct {
-	Nodes         Selector `json:"nodes,omitempty"`
-	Prefer        Selector `json:"prefer,omitempty"`
-	Spread        string   `json:"spread,omitempty"`
-	FailureDomain string   `json:"failureDomain,omitempty"`
-	Strategy      string   `json:"strategy,omitempty"` // balanced or binpack by projected reservations
+	Nodes         Selector         `json:"nodes,omitempty"`
+	Prefer        Selector         `json:"prefer,omitempty"`
+	Affinity      *ServiceAffinity `json:"affinity,omitempty"`
+	Spread        string           `json:"spread,omitempty"`
+	FailureDomain string           `json:"failureDomain,omitempty"`
+	Strategy      string           `json:"strategy,omitempty"` // balanced or binpack by projected reservations
+}
+
+// ServiceAffinity ranks nodes by the presence of another Service.
+type ServiceAffinity struct {
+	Service string `json:"service"`
+	Mode    string `json:"mode"` // near or avoid
 }
 
 // Resources are what an instance reserves on its node. Nodes advertise

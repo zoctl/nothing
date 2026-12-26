@@ -207,7 +207,12 @@ func Check(o *Object) error {
 	switch o.Kind {
 	case KindService:
 		s := &ServiceSpec{}
-		target, validate = s, func() error { return s.validate() }
+		target, validate = s, func() error {
+			if a := s.Placement.Affinity; a != nil && a.Service == o.Name {
+				return errors.New("placement.affinity must name another Service")
+			}
+			return s.validate()
+		}
 	case KindJob:
 		s := &JobSpec{}
 		target, validate = s, func() error { return s.validate() }
@@ -442,6 +447,14 @@ func (t *Template) validate(job bool) error {
 	default:
 		return fmt.Errorf("placement.strategy %q: want balanced or binpack", t.Placement.Strategy)
 	}
+	if a := t.Placement.Affinity; a != nil {
+		if err := ValidName(a.Service, maxName(KindService)); err != nil {
+			return fmt.Errorf("placement.affinity.service: %w", err)
+		}
+		if a.Mode != "near" && a.Mode != "avoid" {
+			return errors.New("placement.affinity.mode must be near or avoid")
+		}
+	}
 	if key := t.Placement.FailureDomain; key != "" {
 		if err := validLabels(map[string]string{key: ""}); err != nil {
 			return fmt.Errorf("placement.failureDomain: %w", err)
@@ -555,6 +568,9 @@ func (s *ServiceSpec) validate() error {
 			return errors.New("offline requires every or a single name-pinned replica with surge: 0, never stable")
 		}
 	}
+	if s.Every && s.Placement.Affinity != nil {
+		return errors.New("placement.affinity conflicts with every: one instance per node")
+	}
 	if s.Every && s.Placement.FailureDomain != "" {
 		return errors.New("placement.failureDomain conflicts with every: one instance per node")
 	}
@@ -601,6 +617,9 @@ func (s *ServiceSpec) validate() error {
 func (j *JobSpec) validate() error {
 	if err := j.Template.validate(true); err != nil {
 		return err
+	}
+	if j.Every && j.Placement.Affinity != nil {
+		return errors.New("placement.affinity conflicts with every: one instance per node")
 	}
 	if j.Every && j.Placement.FailureDomain != "" {
 		return errors.New("placement.failureDomain conflicts with every: one instance per node")

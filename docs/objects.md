@@ -190,10 +190,33 @@ own domain.
 already in use. They use current node labels. Changing a label doesn't move
 an existing replica.
 
+To run near a cache, give a Service or Job this preference:
+
+```yaml
+placement:
+  affinity: {service: cache, mode: near}
+```
+
+`near` favors nodes with a `Service/cache` assignment. `avoid` favors
+nodes without one. This is a preference, not a dependency or an isolation
+guarantee. Pending assignments count, even from earlier in the same pass.
+Stopping and finished instances don't. An absent target leaves all nodes
+tied. Name a different Service, not a label or a Job. `every: true` has
+no choice of node and doesn't accept `affinity`. Stable ordinals use it
+only for their initial placement.
+
+With affinity set, the scheduler filters nodes as usual, then ranks by
+fewest siblings, matching `prefer`, meeting the affinity preference,
+resource strategy, fewest instances and node name, in that order. A
+change in the target's assignments doesn't trigger a move. Load balancing
+won't move a matching replica to a nonmatching node just to even out
+counts. A move to a preferred node can still take precedence. Use
+`nothing explain` to see which nodes meet the preference now.
+
 Set `placement: {strategy: balanced}` to pick the node with the lowest
 projected utilization, or `strategy: binpack` for the highest. Both rank
 nodes that fit after spreading replicas of the same Service and applying
-`prefer`. Ties go to the node with fewer instances, then by node name.
+`prefer` and `affinity`. Ties go to the node with fewer instances, then by node name.
 
 For each resource the new instance reserves, divide the reservations on
 that node, including the new instance, by its capacity. The higher of the

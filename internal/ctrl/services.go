@@ -266,11 +266,26 @@ func (v *View) rebalance(s *spec.Service, cur []*spec.Instance, minReady time.Du
 	first := slices.Clone(cur)
 	sortForStop(v, first, minReady, prefer)
 	from := first[0].Spec.Node
+	// Affinity doesn't trigger moves. Don't undo a match just to even
+	// out the load, but allow a move between two equally ranked hosts.
+	a := t.Placement.Affinity
+	var neighbors map[string]bool
+	if a != nil {
+		neighbors = map[string]bool{}
+		for _, in := range v.owned(spec.KindService + "/" + a.Service) {
+			if live(in) {
+				neighbors[in.Spec.Node] = true
+			}
+		}
+	}
 	to, toSib, toLoad := "", 0, 0
 	for _, name := range sorted(v.Nodes) {
 		n, sn, ln := v.Nodes[name], sib[name], b.load[name]
 		if name == from || preferred(name) != preferred(from) || v.Now.Sub(n.Status.Since) < moveSettle ||
 			sn > 0 && s.Spec.Placement.Spread == "node" {
+			continue
+		}
+		if a != nil && neighbors[from] == (a.Mode == "near") && neighbors[name] != neighbors[from] {
 			continue
 		}
 		if d := sib[from] - sn; d < 1 || d == 1 && b.load[from]-ln < 2 {

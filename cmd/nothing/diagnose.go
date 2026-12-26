@@ -99,11 +99,11 @@ func showPlacement(out io.Writer, r diagnostic.Placement) error {
 			detail = "already assigned"
 		case f.Rejected != "":
 			detail = diagnosticText(f.Rejected)
-			if f.Hint != "" {
-				detail += "; " + f.Hint
-			}
 		case f.Rank > 0:
 			detail = fmt.Sprintf("fits, rank %d", f.Rank)
+		}
+		if f.Hint != "" {
+			detail += "; " + diagnosticText(f.Hint)
 		}
 		fmt.Fprintf(&text, "  %s: %s\n", f.Node, detail)
 	}

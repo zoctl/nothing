@@ -125,6 +125,7 @@ type held struct {
 	ports           map[int]bool
 	cpu, mem        int
 	siblings, total int
+	neighbor        bool // a live assignment of the affinity target
 }
 
 func (h *held) add(in *spec.Instance, owner string) {
@@ -209,10 +210,16 @@ func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]b
 // one new assignment. Don't pay for a per-node report on the controller path.
 func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string]bool, trace map[string]NodeFit) (node string, ports map[string]int, why string) {
 	type cand struct {
-		name      string
-		score     int
-		resources float64
-		total     int
+		name          string
+		score         int
+		affinityMatch bool
+		resources     float64
+		total         int
+	}
+	affinity := t.Placement.Affinity
+	var target string
+	if affinity != nil {
+		target = spec.KindService + "/" + affinity.Service
 	}
 	strategy := t.Placement.Strategy
 	if r := t.Resources; r == nil || r.CPU == 0 && r.Memory == 0 {
@@ -239,6 +246,9 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 						on[in.Spec.Node] = x
 					}
 					x.add(in, owner)
+					if affinity != nil && in.Owner == target && live(in) {
+						x.neighbor = true
+					}
 					if key != "" && in.Owner == owner {
 						if value := v.heldDomain(in, key); value != "" {
 							occupied[value] = true
@@ -275,11 +285,17 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 		if len(t.Placement.Prefer) > 0 && t.Placement.Prefer.Matches(NodeLabels(n)) {
 			c.score -= 50
 		}
-		if strategy == "" {
+		if affinity != nil {
+			c.affinityMatch = h.neighbor == (affinity.Mode == "near")
+		}
+		// Preserve the existing count weighting unless affinity or a
+		// resource strategy puts instance count last.
+		if strategy == "" && affinity == nil {
 			c.score += h.total
 		} else {
-			// Keep sibling spread and prefer ahead of utilization.
-			c.resources = h.resourceScore(n, t.Resources, strategy)
+			if strategy != "" {
+				c.resources = h.resourceScore(n, t.Resources, strategy)
+			}
 			c.total = h.total
 		}
 		cands = append(cands, c)
@@ -300,6 +316,9 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 		if a.score != b.score {
 			return a.score < b.score
 		}
+		if a.affinityMatch != b.affinityMatch {
+			return a.affinityMatch
+		}
 		if a.resources != b.resources {
 			return a.resources < b.resources
 		}
@@ -307,7 +326,15 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	})
 	if trace != nil {
 		for i, c := range cands {
-			trace[c.name] = NodeFit{Node: c.name, Rank: i + 1}
+			f := NodeFit{Node: c.name, Rank: i + 1}
+			if affinity != nil {
+				result := "unmet"
+				if c.affinityMatch {
+					result = "met"
+				}
+				f.Hint = fmt.Sprintf("%s %s: preference %s", affinity.Mode, target, result)
+			}
+			trace[c.name] = f
 		}
 	}
 	node = cands[0].name
