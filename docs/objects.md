@@ -209,7 +209,7 @@ Pool doesn't grow for that replica. A Pool in a third rack can supply one
 replica of that Service. With `failureDomain: name`, each new node has its
 own domain. With multiple keys, a Pool must offer a free value for each.
 Pools considered later in the same pass also skip values claimed by earlier
-Pools for that Service.
+Pools for that Service. The leader [counts booting machines first](pools.md#shared-demand).
 
 `status.message` and `nothing resilience` report missing labels and values
 already in use. They use current node labels. Changing a label doesn't move

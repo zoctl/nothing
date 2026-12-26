@@ -12,9 +12,16 @@ import (
 
 // One replica can claim several labels. Count the replica only once
 // against pending work while reserving every label against later Pools.
-type domainClaims struct {
+type poolClaims struct {
 	replicas int
 	used     map[domainValue]int
+}
+
+type poolSupply struct {
+	pool    *spec.Pool
+	status  spec.PoolStatus
+	ready   []*spec.Node
+	booting int
 }
 
 // pools sizes each pool: more machines when work waits for a node that a
@@ -23,18 +30,25 @@ type domainClaims struct {
 // server's actuator takes the machine away and deletes the node, and the
 // next tick lowers Desired.
 func pools(v *View) {
-	claimed := make(map[string]domainClaims) // owner -> work covered this tick
+	claimed := make(map[string]poolClaims) // owner -> work covered this tick
+	// Pack machines already on the way (or required by min) before
+	// buying capacity anywhere, even in a lexically earlier Pool.
+	plans := make([]poolSupply, 0, len(v.Pools))
 	for _, name := range sorted(v.Pools) {
 		p := v.Pools[name]
-		st := p.Status
-		st.Idle, st.Removing = maps.Clone(st.Idle), maps.Clone(st.Removing)
-		if st.Idle == nil {
-			st.Idle = map[string]time.Time{}
+		plan := v.poolSupply(p)
+		capacity := plan.booting
+		if plan.status.Desired < p.Spec.Min {
+			capacity = p.Spec.Min - len(plan.status.Removing) - len(plan.ready)
 		}
-		if st.Removing == nil {
-			st.Removing = map[string]time.Time{}
+		if capacity > 0 {
+			v.waiting(p, claimed, capacity)
 		}
-		v.pool(p, &st, claimed)
+		plans = append(plans, plan)
+	}
+	for _, plan := range plans {
+		v.sizePool(&plan, claimed)
+		p, st := plan.pool, plan.status
 		if len(st.Idle) == 0 {
 			st.Idle = nil
 		}
@@ -48,7 +62,15 @@ func pools(v *View) {
 	}
 }
 
-func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domainClaims) {
+func (v *View) poolSupply(p *spec.Pool) poolSupply {
+	st := p.Status
+	st.Idle, st.Removing = maps.Clone(st.Idle), maps.Clone(st.Removing)
+	if st.Idle == nil {
+		st.Idle = map[string]time.Time{}
+	}
+	if st.Removing == nil {
+		st.Removing = map[string]time.Time{}
+	}
 	sp := &p.Spec
 	sel := spec.Selector(sp.Labels)
 
@@ -74,20 +96,26 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domain
 
 	// Machines asked for that haven't joined yet count as room, for Boot.
 	booting := 0
-	if expect := st.Desired - len(st.Removing); len(ready) < expect && v.Now.Sub(st.Changed) < sp.Boot.D() {
+	if expect := min(st.Desired, sp.Max) - len(st.Removing); len(ready) < expect && v.Now.Sub(st.Changed) < sp.Boot.D() {
 		booting = expect - len(ready)
 	}
+	return poolSupply{p, st, ready, booting}
+}
+
+func (v *View) sizePool(plan *poolSupply, claimed map[string]poolClaims) {
+	p, st := plan.pool, &plan.status
+	ready, booting := plan.ready, plan.booting
+	sp := &p.Spec
 	calm := v.Now.Sub(st.Changed) >= sp.Cooldown.D()
 	limit := sp.GrowthLimit()
-	room := max(sp.Min-st.Desired, 0)
+	room := 0
 	if calm && st.Desired >= sp.Min {
 		room = max(limit-st.Desired, 0)
 		if sp.MaxGrowth > 0 {
 			room = min(room, sp.MaxGrowth)
 		}
 	}
-	waiting := v.waiting(p, claimed, booting+room)
-	need := max(waiting-booting, 0)
+	need := v.waiting(p, claimed, room)
 
 	before := *st // after accounting for machines already removed
 	reserved := v.maintenanceReservations()
@@ -107,7 +135,7 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domain
 		}
 	case need > 0 && st.Desired < limit:
 		msg = append(msg, fmt.Sprintf("work for %d more waits for the cooldown", need))
-	case waiting == 0 && booting == 0 && calm && st.Desired-len(st.Removing) > len(ready):
+	case need == 0 && booting == 0 && calm && st.Desired-len(st.Removing) > len(ready):
 		// Machines that never joined in Boot: stop asking for them.
 		st.Desired, st.Changed = max(len(ready)+len(st.Removing), sp.Min), v.Now
 	}
@@ -147,7 +175,7 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domain
 			oldest = n.Name
 		}
 	}
-	if oldest != "" && waiting == 0 && booting == 0 && calm && len(st.Removing) == 0 && st.Desired > sp.Min && len(ready) > sp.Min {
+	if oldest != "" && need == 0 && booting == 0 && calm && len(st.Removing) == 0 && st.Desired > sp.Min && len(ready) > sp.Min {
 		n := v.Nodes[oldest]
 		st.Removing[oldest] = v.Now
 		delete(st.Idle, oldest)
@@ -202,9 +230,9 @@ func (v *View) busy(node string) bool {
 	return false
 }
 
-// waiting is how many new machines of p the work that found no node
-// would fill, packed in order.
-func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity int) int {
+// waiting packs unclaimed demand and returns how many machines it would
+// fill. Only the first capacity machines count against later plans.
+func (v *View) waiting(p *spec.Pool, claimed map[string]poolClaims, capacity int) int {
 	domains := make(map[string][]domainValue)
 	var ts []*spec.Template
 	var owners []string
@@ -334,17 +362,17 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 	// Only claim work this Pool can actually cover, including boots in flight.
 	for _, b := range boxes[:min(capacity, len(boxes))] {
 		for owner, copies := range b.owners {
+			c := claimed[owner]
+			c.replicas += copies
 			if offered := domains[owner]; len(offered) != 0 {
-				c := claimed[owner]
 				if c.used == nil {
 					c.used = map[domainValue]int{}
 				}
 				for _, d := range offered {
 					c.used[d] += copies
 				}
-				c.replicas += copies
-				claimed[owner] = c
 			}
+			claimed[owner] = c
 		}
 	}
 	return len(boxes)

@@ -47,6 +47,96 @@ spec:
 	check(time.Second, 5, "maxGrowth 1")
 }
 
+func TestPoolsShareDemand(t *testing.T) {
+	const pools = `kind: Pool
+name: first
+spec:
+  labels: {pool: first}
+  max: 5
+  node: {cpu: 2000}
+  maxGrowth: 1
+  aws: {region: us-west-1, group: first, secret: aws}
+---
+kind: Pool
+name: second
+spec:
+  labels: {pool: second}
+  max: 5
+  node: {cpu: 2000}
+  aws: {region: us-west-1, group: second, secret: aws}
+---
+`
+	const service = `kind: Service
+name: web
+spec:
+  replicas: 3
+  resources: {cpu: 1000}
+  run: {exec: web}
+`
+	const job = `kind: Job
+name: build
+spec:
+  resources: {cpu: 1000}
+  run: {exec: build}
+`
+	for _, tt := range []struct {
+		name, config, work string
+		first, second      int
+	}{
+		{"job", pools, job, 1, 0},
+		{"pack", pools, service + "---\n" + job, 1, 1},
+		{"spread", pools, strings.Replace(service, "replicas:", "placement: {spread: node}\n  replicas:", 1), 1, 2},
+		{"budget", strings.Replace(pools, "maxGrowth: 1", "hourlyBudget: {machineMilliUSD: 30, limitMilliUSD: 35}", 1), service, 1, 1},
+		{"minimum", strings.Replace(pools, "name: second\nspec:", "name: second\nspec:\n  min: 1", 1), job, 0, 1},
+		{"incompatible", strings.Replace(pools, "cpu: 2000", "cpu: 500", 1), job, 0, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSim(t)
+			s.apply(tt.config + tt.work)
+			// Booting machines still cover demand after the cooldown.
+			for _, d := range []time.Duration{time.Second, time.Second, 3 * time.Minute} {
+				s.tick(d)
+				a, b := s.pool("first").Status.Desired, s.pool("second").Status.Desired
+				if a != tt.first || b != tt.second {
+					t.Fatalf("after %s: desired %d and %d, want %d and %d", d, a, b, tt.first, tt.second)
+				}
+			}
+		})
+	}
+}
+
+func TestPoolBootClaimExpires(t *testing.T) {
+	s := newSim(t)
+	s.apply(`kind: Pool
+name: first
+spec:
+  labels: {pool: first}
+  max: 1
+  boot: 5m
+  aws: {region: us-west-1, group: first, secret: aws}
+---
+kind: Pool
+name: second
+spec:
+  labels: {pool: second}
+  max: 1
+  aws: {region: us-west-1, group: second, secret: aws}
+---
+kind: Job
+name: build
+spec: {run: {exec: build}}
+`)
+	s.tick(time.Second)
+	s.tick(4 * time.Minute)
+	if s.pool("first").Status.Desired != 1 || s.pool("second").Status.Desired != 0 {
+		t.Fatal("requested a second machine before boot timeout")
+	}
+	s.tick(time.Minute)
+	if s.pool("second").Status.Desired != 1 {
+		t.Fatal("failed boot kept the other Pool from growing")
+	}
+}
+
 func TestPoolBudgetLeavesDomainForAnotherPool(t *testing.T) {
 	s := newSim(t)
 	s.apply(`kind: Pool

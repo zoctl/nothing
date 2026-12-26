@@ -92,7 +92,7 @@ other way.
 | [docs/web.md](docs/web.md) | private operator UI, topology, maintenance, upgrades and supervisor rescue status, deployment and incident timelines, placement, worst-case domain loss and recovery estimates, Git policy diffs and PR links, backup and replacement drills, Secret rotation checks, audit, events, logs and graphs of health and resource pressure |
 | [docs/cli.md](docs/cli.md) | the commands, audit export, Git drift alerts, remote sync and draft PRs, sizing from live and saved readings, autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone, HTTP, HTTPS and gRPC ingress and local TCP routes |
-| [docs/pools.md](docs/pools.md) | AWS and GCP groups, growth limits and estimated hourly budgets |
+| [docs/pools.md](docs/pools.md) | AWS and GCP groups, shared demand, growth limits and estimated hourly budgets |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |
 | [docs/api.md](docs/api.md) | endpoints, scoped credentials, delegated deployments and approvals, audit, events, metrics and Prometheus discovery |
 | [docs/development.md](docs/development.md) | building, releasing and where the code is |

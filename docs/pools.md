@@ -14,9 +14,25 @@ node out of the idle count. Even after `drain` expires, the leader waits
 for the reservation to clear before removing it. Shrink operations where
 the cloud picks the machine wait for all reservations in that Pool.
 
-A Pool packs pending Service copies in [priority class order](objects.md#placement),
+## Shared demand
+
+When several Pools can take the same work, the leader counts each pending
+Service replica or Job once per pass. It tries machines still within `boot`
+and those needed to reach `min` before requesting extra machines anywhere.
+Then it sizes growth for the remaining work within each Pool's limits.
+Both passes visit Pools by name, not by price. A machine that hasn't joined
+by the boot timeout no longer covers demand. Another Pool can then grow.
+
+For example, if three replicas need a machine each and the first Pool can
+add only one, the second can request two. When the first Pool's cooldown
+ends, it won't request another machine for those replicas while the other
+two are still booting.
+
+Each Pool packs pending Service copies in [priority class order](objects.md#placement),
 then by name, before Jobs. Changing the order can change how many machines
-it requests. It doesn't override growth limits.
+it requests. This estimates capacity, not placement. A joining node can
+receive other work, and a late boot can leave excess capacity until idle
+removal. Upgrade all servers before relying on shared demand.
 
 For [topology spread](objects.md#placement), each Pool can claim only as
 many copies as fit under every `maxSkew`. Pools sharing a rack share its
@@ -33,6 +49,8 @@ before treating a storage request as unmet.
 Work with [pressure requirements](objects.md#node-pressure) doesn't trigger
 Pool growth: a hypothetical machine can't report a clear reading. Keep a
 minimum or provision nodes separately if that work needs room.
+
+## Provider credentials and example
 
 The keys sit in a Secret: `accessKeyId`, `secretAccessKey` (and
 `sessionToken`) for AWS, `key` (a service account's JSON key) for GCP.
