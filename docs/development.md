@@ -10,6 +10,17 @@ make release      # what a release carries, in dist/
 
 The drift tests use Git 2.45 or newer (`--no-lazy-fetch`).
 
+To run [the CI example](workflows.md#build-and-package) end to end,
+install `everything` and `zgap` on `PATH`. The test needs `sha256sum`
+and permission to start everything's OS sandbox. It uses a temporary
+Git repository, a private cache and the in-memory cluster. It checks a
+failed test, a passing commit behind the branch tip, reuse of cached
+results and the package digest. It doesn't deploy anything.
+
+```sh
+NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow$' -count=1
+```
+
 Nightly CI repeats the Raft, supervisor, scheduler and end-to-end suites
 five times with `-race -shuffle=on`. Use the seed printed by `go test` in
 `-shuffle=SEED` to repeat a test order. No live cluster is involved.

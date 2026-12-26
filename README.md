@@ -96,7 +96,8 @@ other way.
 | [docs/development.md](docs/development.md) | building, releasing and where the code is |
 
 `examples/` has a service behind the ingress with a secret, a container
-on a volume, a nightly backup and one exporter per node.
+on a volume, a nightly backup, one exporter per node and a CI workflow
+that tests and builds with everything and packages with zgap.
 
 ## Build
 

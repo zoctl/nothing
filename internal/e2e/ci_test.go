@@ -1,0 +1,152 @@
+package e2e
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// Exercise the shipped workflow with real tools, no network, and no install.
+// The optional tools need permission to start everything's own OS sandbox.
+func TestBuildWorkflow(t *testing.T) {
+	if os.Getenv("NOTHING_TEST_BUILD_TOOLS") != "1" {
+		t.Skip("set NOTHING_TEST_BUILD_TOOLS=1 with everything and zgap installed")
+	}
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		flags := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com"}
+		cmd := exec.CommandContext(t.Context(), "git", append(flags, args...)...)
+		cmd.Dir = repo
+		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL="}
+		b, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v: %s", args[0], err, b)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	git("init", "-q", "--template=", "-b", "main")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("everything.hcl", "")
+	write("BUILD.hcl", `genrule "app" {
+  srcs = ["message"]
+  outs = ["app"]
+  cmd = "cp message app"
+}
+test "check" {
+  srcs = [":app"]
+  cmd = "grep -qx good app"
+}
+`)
+	write("zgap.yaml", `zgap: 1
+name: app
+version: 1.0.0
+components:
+  - name: app
+    files:
+      - from: .everything/out/app
+        to: /opt/app/message
+`)
+	write("message", "good\n")
+	git("add", ".")
+	git("commit", "-qm", "passing")
+	good := git("rev-parse", "HEAD")
+	write("message", "bad\n")
+	git("commit", "-qam", "failing branch tip")
+	bad := git("rev-parse", "HEAD")
+	git("checkout", "-qb", "other")
+	git("commit", "-q", "--allow-empty", "-m", "not on main")
+	other := git("rev-parse", "HEAD")
+
+	data, err := os.ReadFile("../../examples/ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, err := spec.ParseYAML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](objects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, home := t.TempDir(), t.TempDir()
+	zgap, err := exec.LookPath("zgap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, j := range w.Spec.Jobs {
+		j.Run.User = ""
+		if j.Run.Env == nil {
+			j.Run.Env = spec.StringMap{}
+		}
+		j.Run.Env["HOME"] = home
+		j.Run.Env["PATH"] = filepath.Dir(zgap) + ":/usr/bin:/bin:/usr/sbin:/sbin"
+		switch name {
+		case "checkout":
+			j.Run.Env["REPO"] = repo
+		case "test", "build":
+			j.Run.Env["EVERYTHING_CACHE"] = cache
+		}
+		w.Spec.Jobs[name] = j
+	}
+	c := newCluster(t, 1)
+	c.startNode("n1", map[string]string{"ci": "app"})
+	c.apply("kind: Workflow\nname: build\nspec: " + string(w.SpecJSON()))
+	for _, tc := range []struct {
+		ref, failed string
+		cached      bool
+	}{
+		{ref: "main", failed: "checkout"},
+		{ref: good[:12], failed: "checkout"},
+		{ref: other, failed: "checkout"},
+		{ref: bad, failed: "test"},
+		{ref: good},
+		{ref: good, cached: true},
+	} {
+		name := c.startRun("build", map[string]string{"ref": tc.ref})
+		r := c.runEnds(name, 30*time.Second)
+		want := spec.RunSucceeded
+		if tc.failed != "" {
+			want = spec.RunFailed
+		}
+		if r.Status.Phase != want || tc.failed != "" && (r.Status.Jobs[tc.failed].Phase != spec.JobFailed || r.Status.Jobs["package"].Phase != spec.JobSkipped) {
+			for job := range w.Spec.Jobs {
+				for _, in := range c.instances("Job/" + spec.RunJobName(name, job, 0)) {
+					t.Logf("%s: %s", job, c.logs(in.Name))
+				}
+			}
+			t.Fatalf("%s: expected failure at %q, got %s %s", name, tc.failed, r.Status.Phase, r.Status.Message)
+		}
+		if tc.cached {
+			for _, job := range []string{"test", "build"} {
+				ins := c.instances("Job/" + spec.RunJobName(name, job, 0))
+				if len(ins) != 1 {
+					t.Fatal(summary(ins))
+				}
+				if got := c.logs(ins[0].Name); !strings.Contains(got, ": 0 ran,") || !strings.Contains(got, "cached") {
+					t.Fatalf("%s missed cache: %s", job, got)
+				}
+			}
+		}
+		if tc.failed != "" {
+			continue
+		}
+		pkg, err := os.ReadFile(filepath.Join(c.dir, "n1", "workspaces", name, "app.zgap"))
+		if err != nil || len(pkg) == 0 || r.Status.Jobs["package"].Outputs["sha256"] != fmt.Sprintf("%x", sha256.Sum256(pkg)) {
+			t.Fatalf("%s: package or digest missing: %v", name, err)
+		}
+	}
+}

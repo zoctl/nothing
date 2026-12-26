@@ -173,8 +173,10 @@ Over the API, a producer holding the run token
 
 With `workspace: true` every job of a run goes on the node its first job
 got, and they share a directory there, `$NOTHING_WORKSPACE` and
-`${workspace}` (`/nothing/workspace` in a container). It goes when the
-run's jobs do. A run whose node is lost fails: the files were there.
+`${workspace}` (`/nothing/workspace` in a container). Losing the node
+fails the run. Deleting the jobs or [agent gc](cluster.md) can remove
+the files even while you still have the run's status. `rerun -failed`
+runs every job again for a workflow with a workspace.
 
 ## Starting one
 
@@ -206,6 +208,43 @@ cluster token changes it.
 
 `nothing_workflow_last_success_timestamp_seconds{workflow}` is the metric
 to alert on; `docs/api.md` has the rest.
+
+## Build and package
+
+[examples/ci.yaml](../examples/ci.yaml) takes the `ref` from either
+push hook below. It checks out the full commit ID only if it's on the
+fixed repository's `main` history. A newer push won't change which
+commit it builds. A force push that removes it can fail checkout.
+
+```sh
+nothing apply -f examples/ci.yaml
+nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout of the app repository
+```
+
+- Use a dedicated `ci: app` node with an unprivileged `builder` user,
+  read access to `/srv/git/app.git` and a private writable cache at
+  `/var/cache/app-build`. Install Git, `sha256sum`,
+  [everything](https://github.com/zoctl/everything) and
+  [zgap](https://github.com/zoctl/zgap) on the node's `PATH`.
+  Protect `main` and trust its whole history. A run token can select
+  older commits. Don't share this worker, its credentials or its cache
+  with untrusted builds.
+- Adapt `//:app` to the target to ship. `everything test //...` has to
+  pass before `everything build //:app`. Put `zgap.yaml` in the app
+  repository's root and take its files from the build outputs, for
+  example `from: .everything/out/app`. Use a package OS and architecture
+  that match the outputs.
+- `EVERYTHING_CACHE` keeps action results, toolchains and module caches
+  across checkouts on that node. For distributed builds, add
+  `EVERYTHING_REMOTE_EXEC: grpcs://build.example.com:443` and
+  `EVERYTHING_REMOTE_TOKEN: "${secret.ci.build}"` to `&cache` for both
+  jobs. Use a dedicated `write` credential and trusted workers. See
+  [everything's remote setup](https://github.com/zoctl/everything/blob/main/docs/remote.md).
+- `zgap create` and `zgap verify` leave `app.zgap` in the workspace.
+  A following job with `needs: [package]` can use `$NOTHING_WORKSPACE/app.zgap`
+  and `${jobs.package.outputs.sha256}`. Export it before the run ends
+  for durable storage. The digest checks the bytes, not who built them.
+  The example doesn't deploy or give builds access to deployment credentials.
 
 ## Git post-receive hook
 

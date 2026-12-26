@@ -1,0 +1,65 @@
+# A trusted main branch on a dedicated build node. See docs/workflows.md.
+kind: Workflow
+name: build
+spec:
+  inputs: {ref: ""}
+  workspace: true
+  concurrency: queue
+  deadline: 30m
+  keep: 10
+  keepFor: 24h
+  jobs:
+    checkout:
+      placement: &builder {nodes: {ci: app}}
+      retries: 0
+      run:
+        user: builder
+        env: {REF: "${inputs.ref}", REPO: /srv/git/app.git}
+        exec: sh -eu -c
+        args:
+          - |
+            case "$REF" in ''|*[!0-9a-f]*) exit 1;; esac
+            case "$${#REF}" in 40|64) ;; *) exit 1;; esac
+            cd "$NOTHING_WORKSPACE"
+            git clone --no-local --no-checkout --no-tags --single-branch -b main "$REPO" src
+            cd src
+            test "$(git rev-parse --verify "$REF^{commit}")" = "$REF"
+            git merge-base --is-ancestor "$REF" refs/remotes/origin/main
+            git checkout --detach "$REF"
+            test "$(git rev-parse HEAD)" = "$REF"
+    test:
+      needs: [checkout]
+      placement: *builder
+      retries: 0
+      run:
+        user: builder
+        env: &cache {EVERYTHING_CACHE: /var/cache/app-build}
+        exec: everything
+        args: [-C, "${workspace}/src", test, //...]
+    build:
+      needs: [test]
+      placement: *builder
+      retries: 0
+      run:
+        user: builder
+        env: *cache
+        exec: everything
+        args: [-C, "${workspace}/src", build, "//:app"]
+    package:
+      needs: [build]
+      placement: *builder
+      retries: 0
+      run:
+        user: builder
+        exec: sh -eu -c
+        args:
+          - |
+            cd "$NOTHING_WORKSPACE/src"
+            mkdir ../dist
+            zgap create -o ../dist .
+            set -- ../dist/*.zgap
+            test "$#" = 1 && test -f "$1" || exit 1
+            zgap verify "$1"
+            mv "$1" ../app.zgap
+            digest=$(sha256sum < ../app.zgap)
+            printf 'sha256=%s\n' "$${digest%% *}" >> "$NOTHING_OUTPUT"
