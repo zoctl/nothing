@@ -90,9 +90,11 @@ fresh Raft voters with in-memory transport. It checks replication past the
 seed index, the drill budget and removal of temporary directories.
 
 `go test -race ./internal/node ./internal/agent ./cmd/nothing -run Handoff`
-checks the [supervisor handoff](cluster.md#hand-off-one-running-service).
+checks the [supervisor handoff](cluster.md#hand-off-running-services).
 The node test signals the supervisor helper during a watch, replaces the
 helper with exec and checks the same child's logs, exit, restart and stop.
+`TestMultiHandoff` repeats this with three instances of two Services. It
+also checks that changing the last launch prevents all three adoptions.
 It uses an in-memory leader and tests the agent's descriptor protocol
 separately. `TestSocketHandoffExec` checks descriptor inheritance through
 exec and cleanup on failure with files in place of systemd listeners. The
@@ -129,7 +131,7 @@ cgroup, run as root **only in a disposable Linux environment** with a
 writable cgroup v2 mount, `clone3`, `/bin/sh`, `mkfifo` and `nobody`:
 
 ```sh
-NOTHING_TEST_HANDOFF_CGROUP=1 go test ./internal/node -run '^TestChildHandoff$' -count=1
+NOTHING_TEST_HANDOFF_CGROUP=1 go test ./internal/node -run '^Test(Child|Multi)Handoff$' -count=1
 ```
 
 Nightly CI repeats the Raft, supervisor, scheduler and end-to-end suites

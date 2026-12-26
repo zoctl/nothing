@@ -59,6 +59,7 @@ func trackChild(cmd *exec.Cmd, pipe *os.File, l *launch, wait func() error) *han
 		defer output.mu.Unlock()
 		if ac := h.attached; ac != nil {
 			ac.runtime.Cleanup(ac.id, l.Dir)
+			l.handoff.owned.Delete(ac.id)
 		}
 		// Only this cgroup, never a process group number after reaping its leader.
 		l.Cgroup.remove(l.ID)
@@ -89,6 +90,37 @@ func (o *childOutput) copyLogs() {
 // Stop copying between writes. A failed exec resumes on the same pipe,
 // including bytes written during the attempt. Only the duplicate survives exec.
 func (o *childOutput) handoff(ctx context.Context, replace func(fd int) error) error {
+	return passOutputs(ctx, []*childOutput{o}, func(fds []int) error { return replace(fds[0]) })
+}
+
+// Pause every reader before taking ForkLock once. Never wait for a log
+// writer while holding it or allow a concurrent fork to inherit a duplicate.
+func passOutputs(ctx context.Context, outputs []*childOutput, replace func([]int) error) error {
+	var pause func(int) error
+	pause = func(i int) error {
+		if i < len(outputs) {
+			return outputs[i].pause(ctx, func() error { return pause(i + 1) })
+		}
+		syscall.ForkLock.Lock()
+		defer syscall.ForkLock.Unlock()
+		fds := make([]int, len(outputs))
+		for i, o := range outputs {
+			fd, err := o.duplicate()
+			if err != nil {
+				return err
+			}
+			defer syscall.Close(fd)
+			fds[i] = fd
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return replace(fds)
+	}
+	return pause(0)
+}
+
+func (o *childOutput) pause(ctx context.Context, next func() error) error {
 	if !o.mu.TryLock() {
 		return errors.New("child exiting")
 	}
@@ -121,26 +153,27 @@ func (o *childOutput) handoff(ctx context.Context, replace func(fd int) error) e
 		go func() { resume(<-o.done) }()
 		return ctx.Err()
 	}
+	return next()
+}
+
+func (o *childOutput) duplicate() (int, error) {
 	raw, err := o.pipe.SyscallConn()
 	if err != nil {
-		return err
+		return -1, err
 	}
-	// Do not let another fork inherit the log reader.
-	syscall.ForkLock.Lock()
-	defer syscall.ForkLock.Unlock()
 	var fd int
 	var dupErr error
 	if err := raw.Control(func(f uintptr) { fd, dupErr = syscall.Dup(int(f)) }); err != nil {
-		return err
+		return -1, err
 	}
 	if dupErr != nil {
-		return dupErr
+		return -1, dupErr
 	}
-	defer syscall.Close(fd)
 	if fd < 3 {
-		return errors.New("missing standard descriptors")
+		syscall.Close(fd)
+		return -1, errors.New("missing standard descriptors")
 	}
-	return replace(fd)
+	return fd, nil
 }
 
 // Only accept a direct child in its own process group. Called

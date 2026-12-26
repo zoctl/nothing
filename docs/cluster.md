@@ -100,7 +100,7 @@ On Linux, set `requireEmptyCgroup: true` in `agent.yaml` to require a
 working cgroup v2 setup. Don't combine it with `cgroup: off`. Upgrade
 both parts before adding the key: older versions reject unknown fields.
 
-Except during a [trial](#try-a-supervisor-once), [handoff](#hand-off-one-running-service)
+Except during a [trial](#try-a-supervisor-once), [handoff](#hand-off-running-services)
 or [rescue](#survive-one-supervisor-crash), the supervisor still tries to
 stop leftover runs on startup. After that
 sweep it requires `populated 0` in the node's `cgroup.events` before the
@@ -179,15 +179,18 @@ supervisor slots, download binaries or roll back a bad installation. If a
 node fails to come back, fix that node before the window closes or start a
 new Job after recovery.
 
-## Hand off one running Service
+## Hand off running Services
 
-On a dedicated Linux split node, `-handoff web` lets the supervisor
-replace itself while keeping one `web` process. It stays the parent of
-that process or its attached `ctr` client, with the same PID and log pipe.
+On a dedicated Linux split node, `-handoff web,api` lets the supervisor
+replace itself while keeping the running instances of `web` and `api`.
+List up to 32 distinct Service names, separated by commas without spaces.
+`-handoff web` also covers multiple replicas. The node must have 1 to 32
+live instances, all eligible. The supervisor stays the parent of each
+foreground process or attached `ctr` client, with the same PID and log pipe.
 This is a planned upgrade, not crash recovery. Try it on a disposable
 node first.
 
-Set up the node **before** placing the Service. Use a root supervisor,
+Set up the node **before** placing the Services. Use a root supervisor,
 cluster TLS without `plain` and the full node credential. Set
 `requireEmptyCgroup: true` and `runtimes: [exec]`. Omit `tcpRoutes`.
 Don't enable idle upgrades or slots. The package defaults don't qualify.
@@ -199,57 +202,60 @@ drop-in:
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/nothing agent -part supervisor -config /etc/nothing/agent.yaml -handoff web
+ExecStart=/usr/local/bin/nothing agent -part supervisor -config /etc/nothing/agent.yaml -handoff web,api
 ```
 
 Reload systemd and start the supervisor on the empty node. This mode
-uses leader watches even after startup. Run a single foreground `exec`
-process with an explicit non-root `user` and non-root primary group. It
+uses leader watches even after startup. Run one foreground `exec` process
+per instance with an explicit non-root `user` and non-root primary group. It
 must start directly in its cgroup v2 leaf (`clone3`); there's no fallback
 to moving it later. The supervisor owns `.logs` (0700), signals the main
 process and cleans up the leaf after exit. Use a fresh instance, not a
 work directory with logs owned by the workload.
 
-For a single foreground container instead, use `runtimes: [containerd]`
-and `containerd: {ctr: /usr/bin/ctr, namespace: web-only}`. Use an absolute
+For foreground containers, use `runtimes: [containerd]` or
+`runtimes: [exec, containerd]` for a mix. Set
+`containerd: {ctr: /usr/bin/ctr, namespace: web-only}`. Use an absolute
 path and a private namespace (a DNS label other than `default`, not
 `k8s.io`). Keep the containerd daemon, address and `ctr` unchanged across
-the upgrade. Reserve the node and namespace for this Service. Set
+the upgrade. Reserve the node and namespace for the listed Services. Set
 `runtime: containerd`, a digest-pinned `image` (`@sha256:`) and a numeric
 non-root `user` such as `1001:1001`. The supervisor starts `ctr run --rm`
-with a fresh ID. Both supervisors must see just that container and one
-running task. They check the image, instance label, cgroup, task PID and
+with a fresh ID. Both supervisors must see exactly the expected containers
+and one running task per container. They check the image, instance label, cgroup, task PID and
 start times of both task and client. Signals go through `ctr` to that ID.
 Record both PIDs before upgrading and compare them afterward.
 
-Use an always-restarting Service without sidecars, fetches,
+Use only always-restarting Services without sidecars, fetches,
 files, volumes, roles, workspace, deadline, preview, offline start or
 partition policy. Don't use `${...}` references, even for ports. The
 process can read `PORT_<NAME>` from its environment. Other unfinished
 assignments prevent a handoff. The flag doesn't reserve the node or block
 scheduling.
 
-1. `nothing node cordon NODE` (don't drain). Wait for one ready instance,
-   no other unfinished or lost assignments, no offline plan and no pending
-   reports. Record the child PID, start time and restart count.
+1. `nothing node cordon NODE` (don't drain). Wait for all instances
+   to be ready, no other unfinished or lost assignments, no offline plan
+   and no pending reports. Record each PID, start time and restart count.
 2. Atomically replace the installed binary with a verified build of a
    different version that supports handoff. Restart only `nothing.service`.
    Keep the config, credentials, CA, user, data and cgroup paths unchanged.
    Check control and installed versions with `nothing upgrade status`.
    Confirm `IDLE UPGRADE` says `handoff` and check the running unit's
-   `-handoff` argument against the Service name.
+   `-handoff` argument against the Service names. Multiple instances, a
+   list of names or mixed runtimes require both builds to support sets.
 3. Once control is healthy, run
    `systemctl kill --kill-whom=main --signal=SIGUSR2 nothing-supervisor.service`
    once on the node. Don't send the signal to an ordinary supervisor or
    repeat it during startup. Never supply `-inherit` yourself.
 4. Check `journalctl -u nothing-supervisor` for `supervisor handoff: resumed`,
-   the supervisor version, child PID, logs, readiness and restart count.
+   the supervisor version and each child's PID, logs, readiness and restart count.
    Check DNS and a real Route if configured. Only then run
    `nothing node uncordon NODE`.
 
 Both images ask the leader for a full view and check the cordon, node
-identity, assignment, task, log directory and single PID in the node's
-cgroup tree. Each check has a five-second context. These checks don't lock
+identity and complete cgroup tree, including a single PID per task leaf.
+The replacement checks every assignment, task and log directory before
+resuming any runner. Each image has a five-second context for the set. These checks don't lock
 the cluster. Keep other changes off the node. Callbacks, probes and log
 copying pause during exec; a full pipe can block the child. Probe counters,
 grace periods and restart backoff start over.
@@ -257,7 +263,7 @@ grace periods and restart backoff start over.
 With socket activation both builds must support handing off listeners.
 The old supervisor checks the new control's capability before exec. The
 replacement checks the inherited sockets against the config again. It
-starts serving after adopting the child and getting a fresh routing watch.
+starts serving after adopting the children and getting a fresh routing watch.
 The ports stay bound, but accepted connections close, in-flight requests
 can be lost and the new ingress starts with fresh counters and health checks.
 
@@ -275,8 +281,9 @@ handoff builds can also kill leftovers on restart. Check the installed
 binary before relying on these safeguards.
 
 In containerd handoff mode the supervisor also checks the private namespace
-before cold startup and each fresh launch. `ctr containers ls -q` must list nothing
-and `ctr tasks ls` must print only the `TASK PID STATUS` header. Both
+before cold startup and each fresh launch. On cold startup `ctr containers ls -q`
+must list nothing and `ctr tasks ls` must print only the `TASK PID STATUS`
+header. Later launches allow only running tasks the supervisor owns. Both
 commands share a five-second timeout. A failed check or even a stopped
 task without a container blocks startup or launch. These checks don't
 lock the namespace or fence processes that `ctr` can't see. Neither path
@@ -296,7 +303,7 @@ kernel makes the main process the parent of the foreground command or
 attached `ctr run --rm` client. It can then supervise the same PID, read
 the same log pipe and collect the exit status itself.
 
-Start on an empty, dedicated Linux node. Follow the [handoff requirements](#hand-off-one-running-service)
+Start on an empty, dedicated Linux node. Follow the [handoff requirements](#hand-off-running-services)
 for either `runtimes: [exec]` or `runtimes: [containerd]`, including
 full TLS credentials and `requireEmptyCgroup: true`. Use
 `dns: {listen: "off"}`, no ingress, no TCP routes and no socket activation.
@@ -545,7 +552,7 @@ systemctl status nothing-supervisor.socket nothing-supervisor.service
 
 Check the listeners you configured against real backends. For later
 upgrades restart only the service, or on eligible nodes without TCP
-routes use the signal above for a [planned handoff](#hand-off-one-running-service).
+routes use the signal above for a [planned handoff](#hand-off-running-services).
 Stopping just the service leaves traffic able to start it again. For
 maintenance, stop both with `systemctl stop nothing-supervisor.socket
 nothing-supervisor.service`. Stop both before changing the socket unit

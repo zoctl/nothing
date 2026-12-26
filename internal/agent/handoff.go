@@ -35,9 +35,10 @@ type handoffState struct {
 // cluster trust roots. Only a private pipe carries the digest across exec.
 func handoffConfig(c *Config, activated *sockets) ([32]byte, error) {
 	ctr := c.Containerd
-	attached := slices.Equal(c.Runtimes, []string{spec.RuntimeContainerd}) && ctr != nil && filepath.IsAbs(ctr.Ctr) && spec.ValidName(ctr.Namespace, 63) == nil && ctr.Namespace != "default" && ctr.Namespace != "k8s.io"
+	mixed := len(c.Runtimes) == 2 && slices.Contains(c.Runtimes, spec.RuntimeExec) && slices.Contains(c.Runtimes, spec.RuntimeContainerd)
+	attached := (mixed || slices.Equal(c.Runtimes, []string{spec.RuntimeContainerd})) && ctr != nil && filepath.IsAbs(ctr.Ctr) && spec.ValidName(ctr.Namespace, 63) == nil && ctr.Namespace != "default" && ctr.Namespace != "k8s.io"
 	if c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || !c.RequireEmptyCgroup || !(slices.Equal(c.Runtimes, []string{spec.RuntimeExec}) || attached) || c.DNS == nil || len(c.TCPRoutes) != 0 {
-		return [32]byte{}, errors.New("handoff needs full node TLS without plain, requireEmptyCgroup, only exec or only containerd with absolute ctr and private namespace, and no TCP routes")
+		return [32]byte{}, errors.New("handoff needs full node TLS without plain, requireEmptyCgroup, exec and/or containerd with absolute ctr and private namespace, and no TCP routes")
 	}
 	if activated == nil && (c.DNS.Listen != "off" || c.Ingress != nil) || activated != nil && !activated.complete(c) {
 		return [32]byte{}, errors.New("handoff needs systemd socket activation for DNS or ingress")
@@ -118,7 +119,8 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 		defer image.Close()
 		// Pin the open executable, not the path a later install could replace.
 		path := fmt.Sprintf("/proc/self/fd/%d", image.Fd())
-		target, err := handoffTarget(image, self, version, controlVersion, child.Container.ID != "", activated != nil)
+		multi := len(child.Peers) > 0 || strings.Contains(service, ",") || len(c.Runtimes) > 1
+		target, err := handoffTarget(image, self, version, controlVersion, handoffCapability(child.Container.ID != "", activated != nil, multi))
 		if err != nil {
 			return err
 		}
@@ -140,7 +142,20 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 	return servePart(ctx, c, version, "supervisor", nil, h, activated, nil)
 }
 
-func handoffTarget(image *os.File, self os.FileInfo, version, control string, attached, sockets bool) (string, error) {
+func handoffCapability(attached, sockets, multi bool) string {
+	if multi {
+		return ".handoff-set"
+	}
+	if sockets {
+		return ".handoff-sockets"
+	}
+	if attached {
+		return ".handoff-ctr"
+	}
+	return ".handoff"
+}
+
+func handoffTarget(image *os.File, self os.FileInfo, version, control, capability string) (string, error) {
 	fi, err := image.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0111 == 0 || os.SameFile(self, fi) {
 		return "", errors.New("expected a different installed executable")
@@ -150,12 +165,6 @@ func handoffTarget(image *os.File, self os.FileInfo, version, control string, at
 		return "", errors.New("expected a different control version")
 	}
 	want := handoffStamp(fi, string(b))
-	capability := ".handoff"
-	if sockets {
-		capability = ".handoff-sockets" // supports both exec and attached ctr
-	} else if attached {
-		capability = ".handoff-ctr"
-	}
 	stamp, err := os.ReadFile(control + capability)
 	if err != nil || string(stamp) != want {
 		return "", errors.New("control has not confirmed handoff support for this executable")
@@ -168,44 +177,89 @@ func handoffTarget(image *os.File, self os.FileInfo, version, control string, at
 const handoffLimit = 4096
 
 func (x *handoffState) pass(exec func(string) error) error {
-	b, err := json.Marshal(x)
-	if err != nil || len(b) > handoffLimit {
-		return errors.New("invalid handoff record")
+	// Use a separate bounded record per child. Keep the original pair
+	// format for older supervisors that only understand one assignment.
+	children := append([]node.Transfer{x.Child}, x.Child.Peers...)
+	if len(children) > node.MaxHandoff {
+		return errors.New("too many handoff records")
 	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	_, err = w.Write(b)
-	w.Close()
-	if err != nil {
-		return err
-	}
-	state := int(r.Fd())
-	return x.Child.PassOutput(func(output int) error {
-		// PassOutput holds ForkLock through the two dups and exec.
-		fd, err := syscall.Dup(state)
+	states := make([]int, len(children))
+	for i, child := range children {
+		part := *x
+		part.Child = child
+		part.Child.Peers = nil
+		b, err := json.Marshal(part)
+		if err != nil || len(b) > handoffLimit {
+			return errors.New("invalid handoff record")
+		}
+		r, w, err := os.Pipe()
 		if err != nil {
 			return err
 		}
-		defer syscall.Close(fd)
-		if fd < 3 {
-			return errors.New("missing standard descriptors")
+		defer r.Close()
+		_, err = w.Write(b)
+		w.Close()
+		if err != nil {
+			return err
 		}
-		return exec(strconv.Itoa(fd) + ":" + strconv.Itoa(output))
+		states[i] = int(r.Fd())
+	}
+	return x.Child.PassOutputs(func(outputs []int) error {
+		if len(outputs) != len(states) {
+			return errors.New("missing handoff output")
+		}
+		var pairs []string
+		for i, state := range states {
+			fd, err := syscall.Dup(state)
+			if err != nil {
+				return err
+			}
+			defer syscall.Close(fd)
+			if fd < 3 {
+				return errors.New("missing standard descriptors")
+			}
+			pairs = append(pairs, strconv.Itoa(fd)+":"+strconv.Itoa(outputs[i]))
+		}
+		return exec(strings.Join(pairs, ","))
 	})
 }
 
 func readHandoff(fds string) (*handoffState, error) {
-	left, right, _ := strings.Cut(fds, ":")
-	fd, e := strconv.Atoi(left)
-	out, f := strconv.Atoi(right)
-	if e != nil || f != nil || fd < 3 || out < 3 || fd == out {
-		return nil, errors.New("invalid handoff descriptors")
+	pairs := strings.Split(fds, ",")
+	if len(pairs) > node.MaxHandoff {
+		return nil, errors.New("too many handoff descriptors")
 	}
-	syscall.CloseOnExec(fd)
-	syscall.CloseOnExec(out)
+	seen := map[int]bool{}
+	var x *handoffState
+	for _, pair := range pairs {
+		left, right, _ := strings.Cut(pair, ":")
+		fd, e := strconv.Atoi(left)
+		out, f := strconv.Atoi(right)
+		if e != nil || f != nil || fd < 3 || out < 3 || fd == out || seen[fd] || seen[out] {
+			return nil, errors.New("invalid handoff descriptors")
+		}
+		seen[fd], seen[out] = true, true
+		syscall.CloseOnExec(out)
+		part, err := readHandoffPart(fd, out)
+		if err != nil {
+			return nil, err
+		}
+		if len(part.Child.Peers) != 0 {
+			return nil, errors.New("nested handoff record")
+		}
+		if x == nil {
+			x = part
+			continue
+		}
+		if x.Parent != part.Parent || x.Service != part.Service || x.Config != part.Config || x.Stamp != part.Stamp || x.Child.Index != part.Child.Index || x.Child.NodeUID != part.Child.NodeUID {
+			return nil, errors.New("inconsistent handoff records")
+		}
+		x.Child.Peers = append(x.Child.Peers, part.Child)
+	}
+	return x, nil
+}
+
+func readHandoffPart(fd, out int) (*handoffState, error) {
 	defer syscall.Close(fd)
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO || syscall.SetNonblock(fd, true) != nil {

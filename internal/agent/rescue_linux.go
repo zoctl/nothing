@@ -32,8 +32,8 @@ func RunRescue(ctx context.Context, config, version, service string, child bool)
 	}
 	load := func() (*Config, [32]byte, error) {
 		c, err := Load(config)
-		if err != nil {
-			return nil, [32]byte{}, errors.New("rescue requires a valid agent config")
+		if err != nil || len(c.Runtimes) != 1 {
+			return nil, [32]byte{}, errors.New("rescue requires a valid single-runtime agent config")
 		}
 		id, err := handoffConfig(c, nil)
 		return c, id, err

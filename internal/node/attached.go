@@ -50,18 +50,69 @@ const attachedPrefix = "nothing-handoff-"
 
 var emptyTaskList = regexp.MustCompile(`^TASK[ \t]+PID[ \t]+STATUS$`)
 
-// An empty container list alone doesn't confirm the task list is empty.
-// Check both on cold startup and every fresh launch, including restarts.
+// A cold start owns nothing. A fresh launch may share the namespace only
+// with attached clients already tracked by this supervisor.
 func (c containerd) requireEmpty(ctx context.Context) error {
+	_, err := c.inventory(ctx, func(string) bool { return false })
+	return err
+}
+
+func (c containerd) inventory(ctx context.Context, allowed func(string) bool) (map[string]int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	bad := errors.New("containerd handoff needs a confirmed empty namespace")
-	if out, err := c.ctl(ctx, "containers", "ls", "-q"); err != nil || out != "" {
-		return bad
+	bad := errors.New("containerd handoff needs a confirmed empty namespace except for owned running tasks")
+	ids, err := c.ctl(ctx, "containers", "ls", "-q")
+	if err != nil {
+		return nil, bad
 	}
-	tasks, err := c.ctl(ctx, "tasks", "ls")
-	if err != nil || ctx.Err() != nil || !emptyTaskList.MatchString(tasks) {
-		return bad
+	tasks := map[string]int{}
+	for _, id := range strings.Fields(ids) {
+		if _, ok := tasks[id]; ok || !allowed(id) {
+			return nil, bad
+		}
+		tasks[id] = 0
+	}
+	text, err := c.ctl(ctx, "tasks", "ls")
+	lines := strings.Split(text, "\n")
+	if err != nil || ctx.Err() != nil || !emptyTaskList.MatchString(lines[0]) || len(lines) != len(tasks)+1 {
+		return nil, bad
+	}
+	for _, line := range lines[1:] {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[2] != "RUNNING" {
+			return nil, bad
+		}
+		pid, err := strconv.Atoi(f[1])
+		prev, ok := tasks[f[0]]
+		if !ok || prev != 0 || err != nil || pid <= 1 {
+			return nil, bad
+		}
+		tasks[f[0]] = pid
+	}
+	return tasks, nil
+}
+
+func (a *Agent) attachedTasks(ctx context.Context) (map[string]int, error) {
+	for _, rt := range a.runtimes() {
+		if c, ok := rt.(containerd); ok {
+			return c.inventory(ctx, func(string) bool { return true })
+		}
+	}
+	return nil, nil
+}
+
+func checkContainers(tasks map[string]int, children []Transfer) error {
+	seen := map[string]bool{}
+	for _, x := range children {
+		if id := x.Container.ID; id != "" {
+			if seen[id] || x.Container.PID <= 1 || tasks[id] != x.Container.PID {
+				return errors.New("unexpected attached task")
+			}
+			seen[id] = true
+		}
+	}
+	if len(tasks) != len(seen) {
+		return errors.New("unexpected extra container")
 	}
 	return nil
 }
@@ -70,7 +121,13 @@ func (c containerd) prepareAttached(l *launch) error {
 	if l.Cgroup == nil {
 		return errors.New("containerd handoff requires a cgroup")
 	}
-	if err := c.requireEmpty(context.Background()); err != nil {
+	if _, err := c.inventory(context.Background(), func(id string) bool {
+		if l.handoff == nil {
+			return false
+		}
+		_, ok := l.handoff.owned.Load(id)
+		return ok
+	}); err != nil {
 		return err
 	}
 	uid, gid, _ := numericUser(l.User)
@@ -102,20 +159,17 @@ func (a *Agent) inheritedContainer(in *spec.Instance, x containerIdentity) (*att
 	return &attachedContainer{runtime: c, id: x.ID}, nil
 }
 
-func (a *Agent) inspectChild(ctx context.Context, in *spec.Instance, child int, ac *attachedContainer) (containerIdentity, int, error) {
+func (a *Agent) inspectChild(ctx context.Context, in *spec.Instance, child int, ac *attachedContainer, tasks map[string]int) (containerIdentity, int, error) {
 	var x containerIdentity
 	r := &in.Spec.Template.Run
 	if r.RuntimeOf() == spec.RuntimeExec && ac == nil {
 		return x, child, nil
 	}
-	bad := errors.New("cannot confirm sole attached containerd task")
+	bad := errors.New("cannot confirm attached containerd task")
 	if ac == nil || r.RuntimeOf() != spec.RuntimeContainerd {
 		return x, 0, bad
 	}
 	c := ac.runtime
-	if ids, err := c.ctl(ctx, "containers", "ls", "-q"); err != nil || ids != ac.id {
-		return x, 0, bad
-	}
 	info, err := c.ctl(ctx, "containers", "info", ac.id)
 	var meta struct {
 		ID, Image string
@@ -124,13 +178,8 @@ func (a *Agent) inspectChild(ctx context.Context, in *spec.Instance, child int, 
 	if err != nil || json.Unmarshal([]byte(info), &meta) != nil || meta.ID != ac.id || meta.Image != NormalizeImage(r.Image) || meta.Labels["nothing.id"] != "nothing-"+in.Name+"-main" {
 		return x, 0, bad
 	}
-	tasks, err := c.ctl(ctx, "tasks", "ls")
-	fields := strings.Fields(tasks)
-	if err != nil || len(fields) != 6 || strings.Join(fields[:3], " ") != "TASK PID STATUS" || fields[3] != ac.id || fields[5] != "RUNNING" {
-		return x, 0, bad
-	}
-	pid, err := strconv.Atoi(fields[4])
-	if err != nil || pid <= 1 || pid == child {
+	pid := tasks[ac.id]
+	if pid <= 1 || pid == child {
 		return x, 0, bad
 	}
 	x = containerIdentity{Namespace: c.namespace, ID: ac.id, PID: pid, Started: a.processStart(pid), ClientStarted: a.processStart(child)}

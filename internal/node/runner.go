@@ -870,6 +870,9 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	l := &launch{ID: "nothing-" + in.Name + "-" + tk.name, Args: args, Image: tk.run.Image, Exec: tk.run.Exec != "", Env: env, Dir: r.dir,
 		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log, Cgroup: r.cg}
 	l.transfer = r.transfer
+	if l.transfer {
+		l.handoff = r.a.cfg.Handoff
+	}
 	if len(record) > 0 && len(record) <= maxLaunchSecrets {
 		l.secretVersions = record
 	}

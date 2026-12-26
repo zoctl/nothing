@@ -192,6 +192,10 @@ func handoffTaskPID(t *testing.T, a *Agent, attached bool) string {
 	return "999999"
 }
 
+func TestMultiHandoff(t *testing.T) {
+	t.Setenv("NOTHING_TEST_PEERS", "1")
+	TestChildHandoff(t)
+}
 func TestChildHandoff(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -253,6 +257,19 @@ func TestChildHandoff(t *testing.T) {
 	}
 	w := Watch{Index: 10, Objects: []*spec.Object{n.Object(), in.Object()}}
 	a := handoffAgent(t, dir, &w)
+	var peers []*spec.Instance
+	if os.Getenv("NOTHING_TEST_PEERS") == "1" {
+		a.cfg.Handoff.Service = "app,web"
+		for i, name := range []string{"app-1", "web-0"} {
+			p := *in
+			p.Name = name
+			if i == 1 {
+				p.Owner = "Service/web"
+			}
+			peers = append(peers, &p)
+			w.Objects = append(w.Objects, p.Object())
+		}
+	}
 	if attached {
 		c := fakeAttached(t, dir)
 		a.cfg.Runtimes = []Runtime{c}
@@ -283,6 +300,18 @@ func TestChildHandoff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(peers) > 0 {
+			if len(x.Peers) != len(peers) {
+				t.Fatal("missing children")
+			}
+			var fds []int
+			if err := json.Unmarshal([]byte(os.Getenv("NOTHING_TEST_PEER_FDS")), &fds); err != nil || len(fds) != len(peers) {
+				t.Fatal("bad peer descriptors", err)
+			}
+			for i, fd := range fds {
+				x.Peers[i].FD = fd
+			}
+		}
 		regular, err := os.Open(exe)
 		if err != nil {
 			t.Fatal(err)
@@ -312,6 +341,24 @@ func TestChildHandoff(t *testing.T) {
 			if a.adopt(ctx, ctx, &bad) == nil || len(a.runners) != 0 {
 				t.Fatal("accepted changed state")
 			}
+		}
+		if len(peers) > 0 {
+			// An invalid last member must not publish the first two.
+			bad := x
+			bad.Peers = append([]Transfer(nil), x.Peers...)
+			bad.Peers[1].Launch[0]++
+			bad.FD, err = syscall.Dup(x.FD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad.Peers[0].FD, err = syscall.Dup(x.Peers[0].FD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.adopt(ctx, ctx, &bad); err == nil || !strings.Contains(err.Error(), "launch changed") || len(a.runners) != 0 {
+				t.Fatal("partial adoption", err)
+			}
+			w.Objects[1], w.Objects[3] = w.Objects[3], w.Objects[1]
 		}
 		if err := a.adopt(ctx, ctx, &x); err != nil {
 			t.Fatal(err)
@@ -348,6 +395,30 @@ func TestChildHandoff(t *testing.T) {
 			return !s.Ready && s.Restarts == 1 && s.Tasks["main"].ExitCode == 17
 		})
 		waitFor(t, "one new launch", func() bool { return strings.Count(readLog(t, a, in.Name, "main"), "before:") == 2 })
+		for i, p := range peers {
+			a.mu.Lock()
+			other := a.runners[p.Name]
+			a.mu.Unlock()
+			other.mu.Lock()
+			ready := other.status.Ready && other.status.Restarts == 0
+			task := other.tasks["main"]
+			other.mu.Unlock()
+			task.mu.Lock()
+			h := task.h
+			task.mu.Unlock()
+			want := x.Peers[i].PID
+			if !ready || h == nil || h.cmd.Process.Pid != want {
+				t.Fatal("replaced peer", p.Name)
+			}
+			if err := h.signal(syscall.SIGUSR1); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "peer log", func() bool {
+				return strings.HasPrefix(readLog(t, a, p.Name, "main"), fmt.Sprintf("before:%d\nafter:%d\nbefore:", want, want))
+			})
+			other.stop("test stop")
+			<-other.done
+		}
 		r.stop("test stop")
 		<-r.done
 		got := readLog(t, a, in.Name, "main")
@@ -375,6 +446,16 @@ func TestChildHandoff(t *testing.T) {
 	})
 	in.Version++
 	w.Objects[1] = in.Object()
+	for i, p := range peers {
+		waitFor(t, "ready peer", func() bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			p.Status = a.dirty[p.Name].Status
+			return p.Status.Ready && strings.HasPrefix(readLog(t, a, p.Name, "main"), "before:")
+		})
+		p.Version++
+		w.Objects[2+i] = p.Object()
+	}
 	a.sync(ctx, w.Objects)
 	a.cfg.Handoff.Replace = func(context.Context, Transfer) error { t.Fatal("unexpected exec"); return nil }
 	if a.handoff(ctx, 10) == nil {
@@ -384,7 +465,22 @@ func TestChildHandoff(t *testing.T) {
 	clear(a.dirty)
 	a.mu.Unlock()
 	if !real {
-		pid := handoffTaskPID(t, a, attached)
+		var pid string
+		for _, proc := range a.running() {
+			if proc.instance == in.Name {
+				pid = strconv.Itoa(proc.pid)
+				continue
+			}
+			group := filepath.Join(base, proc.instance)
+			handoffFile(t, filepath.Join(a.cfg.Handoff.proc, strconv.Itoa(proc.pid), "cgroup"), "0::/n1/"+proc.instance+"/"+proc.id+"\n")
+			handoffFile(t, filepath.Join(group, "cgroup.procs"), "")
+			handoffFile(t, filepath.Join(group, "cgroup.kill"), "")
+			handoffFile(t, filepath.Join(group, proc.id, "cgroup.kill"), "")
+			handoffFile(t, filepath.Join(group, proc.id, "cgroup.procs"), strconv.Itoa(proc.pid)+"\n")
+		}
+		if attached {
+			pid = handoffTaskPID(t, a, true)
+		}
 		id := "nothing-" + in.Name + "-main"
 		handoffFile(t, filepath.Join(a.cfg.Handoff.proc, pid, "cgroup"), "0::/n1/"+in.Name+"/"+id+"\n")
 		leaf := filepath.Join(base, in.Name, id)
@@ -412,7 +508,7 @@ func TestChildHandoff(t *testing.T) {
 		}
 	}
 	a.cfg.Handoff.Replace = func(ctx context.Context, x Transfer) error {
-		return x.PassOutput(func(int) error { return syscall.Exec(filepath.Join(dir, "missing"), args, nil) })
+		return x.PassOutputs(func([]int) error { return syscall.Exec(filepath.Join(dir, "missing"), args, nil) })
 	}
 	if err := a.handoff(ctx, 10); err != syscall.ENOENT {
 		t.Fatalf("failed exec: %v", err)
@@ -421,7 +517,10 @@ func TestChildHandoff(t *testing.T) {
 		state, _ := json.Marshal(x)
 		view, _ := json.Marshal(w)
 		env := append(os.Environ(), "NOTHING_TEST_TRANSFER="+string(state), "NOTHING_TEST_VIEW="+string(view))
-		return x.PassOutput(func(fd int) error { return syscall.Exec(exe, args, append(env, "NOTHING_TEST_FD="+strconv.Itoa(fd))) })
+		return x.PassOutputs(func(fds []int) error {
+			other, _ := json.Marshal(fds[1:])
+			return syscall.Exec(exe, args, append(env, "NOTHING_TEST_FD="+strconv.Itoa(fds[0]), "NOTHING_TEST_PEER_FDS="+string(other)))
+		})
 	}
 	// Interrupt a real long poll rather than calling handoff directly. The
 	// watcher must fetch a fresh, full leader view before replacing itself.

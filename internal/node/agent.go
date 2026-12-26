@@ -58,7 +58,7 @@ type Config struct {
 	// also stop new admissions until the supervisor exits.
 	TrafficIdle func(final bool) bool
 	FleetOnly   bool     // require an explicit maintenance cursor for the installed version
-	Handoff     *Handoff // planned supervisor replacement with one attached child
+	Handoff     *Handoff // planned replacement or a single-child rescue
 	// AcceptTrial commits the supervisor slot before any work starts.
 	AcceptTrial          func(context.Context) error
 	ReportSecretVersions bool

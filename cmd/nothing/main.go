@@ -41,7 +41,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
 
   nothing agent [-config FILE] [-part control|supervisor]   run this node's agent
   nothing agent -part supervisor -slots DIR [-slot-notify] [-config FILE]  start a pinned Linux supervisor
-  nothing agent -part supervisor -handoff SERVICE [-config FILE]  allow Linux exec or containerd handoff
+  nothing agent -part supervisor -handoff SERVICE[,SERVICE...] [-config FILE]  allow planned Linux handoff
   nothing agent -part supervisor -rescue SERVICE [-config FILE]  allow one Linux supervisor crash
   nothing apply [-n NAMESPACE] [-dry] -f FILE|DIR|-...  create or change what the YAML describes
   nothing check -f FILE|DIR|-...         check YAML without a cluster
@@ -228,7 +228,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		slots := fs.String("slots", "", "private Linux supervisor slot directory")
 		notify := fs.Bool("slot-notify", false, "notify systemd when slot startup checks pass")
 		trial := fs.String("trial", "", "internal: confirm a one-shot supervisor trial")
-		handoff := fs.String("handoff", "", "enable planned supervisor handoff for one exec or containerd Service")
+		handoff := fs.String("handoff", "", "comma-separated Services eligible for planned supervisor handoff")
 		rescue := fs.String("rescue", "", "keep a Linux parent for one Service")
 		child := fs.Bool("rescue-child", false, "internal: supervised rescue process")
 		inherit := fs.String("inherit", "", "internal: inherited supervisor descriptors")
@@ -256,8 +256,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 			return agent.RunRescue(ctx, *path, version, *rescue, *child)
 		}
 		if transferring || inheriting {
-			if *part != "supervisor" || slotFlags != 0 || spec.ValidName(*handoff, 50) != nil || inheriting && *inherit == "" {
-				return errors.New("use -handoff SERVICE only with -part supervisor and without slots or trial")
+			if *part != "supervisor" || slotFlags != 0 || !node.ValidHandoffServices(*handoff) || inheriting && *inherit == "" {
+				return errors.New("use -handoff SERVICE[,SERVICE...] only with -part supervisor and without slots or trial")
 			}
 			return agent.RunHandoff(ctx, *path, version, *handoff, *inherit)
 		}

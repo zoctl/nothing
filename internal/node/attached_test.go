@@ -71,6 +71,36 @@ esac
 	return containerd{ctr: path, namespace: "private"}
 }
 
+func TestHandoffInventory(t *testing.T) {
+	dir := t.TempDir()
+	c := fakeAttached(t, dir)
+	handoffFile(t, filepath.Join(dir, "id"), "a\nb\n")
+	handoffFile(t, filepath.Join(dir, "tasks"), "TASK PID STATUS\nb 42 RUNNING\na 43 RUNNING\n")
+	l := &launch{Cgroup: &cgroup{}, User: attachedRun().User, Dir: dir, handoff: &Handoff{}}
+	l.handoff.owned.Store("a", true)
+	if c.prepareAttached(l) == nil {
+		t.Fatal("launched alongside unowned container")
+	}
+	l.handoff.owned.Store("b", true)
+	if err := c.prepareAttached(l); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := c.inventory(t.Context(), func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	children := []Transfer{{Container: containerIdentity{ID: "a", PID: 43}}, {}, {Container: containerIdentity{ID: "b", PID: 42}}}
+	if err := checkContainers(tasks, children); err != nil {
+		t.Fatal(err)
+	}
+	if checkContainers(tasks, children[:1]) == nil {
+		t.Fatal("missed extra task")
+	}
+	children[2] = children[0]
+	if checkContainers(tasks, children) == nil {
+		t.Fatal("accepted duplicate ID")
+	}
+}
 func TestHandoffContainerRestrictions(t *testing.T) {
 	for _, change := range []func(*spec.Run){
 		func(r *spec.Run) { r.User = "0:1" },

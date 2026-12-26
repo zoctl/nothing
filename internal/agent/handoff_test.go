@@ -62,6 +62,10 @@ func TestHandoffContainerdConfig(t *testing.T) {
 	if _, err := handoffConfig(&c, nil); err != nil {
 		t.Fatal(err)
 	}
+	c.Runtimes = []string{"exec", "containerd"}
+	if _, err := handoffConfig(&c, nil); err != nil {
+		t.Fatal(err)
+	}
 	for _, ns := range []string{"", "k8s.io", "default", "../bad", "isolated"} {
 		c.Containerd.Namespace = ns
 		if ns == "isolated" {
@@ -96,7 +100,7 @@ func TestHandoffTarget(t *testing.T) {
 		if err := os.WriteFile(control+".handoff", []byte(stamp), 0600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := handoffTarget(image, old, "v1", control, false, false)
+		got, err := handoffTarget(image, old, "v1", control, handoffCapability(false, false, false))
 		if stamp == handoffStamp(fi, "v2") {
 			if err != nil || got != stamp {
 				t.Fatal("target refused", err)
@@ -105,17 +109,17 @@ func TestHandoffTarget(t *testing.T) {
 			t.Fatal("wrong image accepted")
 		}
 	}
-	if _, err := handoffTarget(image, old, "v1", control, true, false); err == nil {
+	if _, err := handoffTarget(image, old, "v1", control, handoffCapability(true, false, false)); err == nil {
 		t.Fatal("accepted exec-only target for containerd")
 	}
 	if err := os.WriteFile(control+".handoff-ctr", []byte(handoffStamp(fi, "v2")), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handoffTarget(image, old, "v1", control, true, false); err != nil {
+	if _, err := handoffTarget(image, old, "v1", control, handoffCapability(true, false, false)); err != nil {
 		t.Fatal(err)
 	}
 	for _, attached := range []bool{false, true} {
-		if _, err := handoffTarget(image, old, "v1", control, attached, true); err == nil {
+		if _, err := handoffTarget(image, old, "v1", control, handoffCapability(attached, true, false)); err == nil {
 			t.Fatal("accepted target without socket handoff support")
 		}
 	}
@@ -123,14 +127,17 @@ func TestHandoffTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, attached := range []bool{false, true} {
-		if _, err := handoffTarget(image, old, "v1", control, attached, true); err != nil {
+		if _, err := handoffTarget(image, old, "v1", control, handoffCapability(attached, true, false)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := handoffTarget(image, fi, "v1", control, false, false); err == nil {
+	if _, err := handoffTarget(image, old, "v1", control, handoffCapability(true, true, true)); err == nil {
+		t.Fatal("accepted single-child target")
+	}
+	if _, err := handoffTarget(image, fi, "v1", control, ".handoff"); err == nil {
 		t.Fatal("same image")
 	}
-	if _, err := handoffTarget(image, old, "v2", control, false, false); err == nil {
+	if _, err := handoffTarget(image, old, "v2", control, ".handoff"); err == nil {
 		t.Fatal("same version")
 	}
 }
@@ -148,7 +155,7 @@ func TestHandoffPipe(t *testing.T) {
 	defer r.Close()
 	defer w.Close()
 	out := int(r.Fd())
-	x := handoffState{Parent: os.Getpid(), Service: "web", Stamp: "v2", Child: node.Transfer{PID: 42, PassOutput: func(pass func(int) error) error { return pass(out) }}}
+	x := handoffState{Parent: os.Getpid(), Service: "web", Stamp: "v2", Child: node.Transfer{PID: 42, PassOutputs: func(pass func([]int) error) error { return pass([]int{out}) }}}
 	x.Config[0] = 9
 	err = x.pass(func(pair string) error {
 		// readHandoff takes ownership, so read a separate duplicate in this process.
@@ -168,6 +175,30 @@ func TestHandoffPipe(t *testing.T) {
 		return syscall.ENOENT
 	})
 	if !errors.Is(err, syscall.ENOENT) {
+		t.Fatal(err)
+	}
+	x.Child.Peers = []node.Transfer{{PID: 43}}
+	x.Child.PassOutputs = func(pass func([]int) error) error { return pass([]int{out, int(w.Fd())}) }
+	if err := x.pass(func(pairs string) error {
+		var copies []string
+		for _, pair := range strings.Split(pairs, ",") {
+			left, right, _ := strings.Cut(pair, ":")
+			fd, _ := strconv.Atoi(left)
+			dup, err := syscall.Dup(fd)
+			if err != nil {
+				return err
+			}
+			copies = append(copies, strconv.Itoa(dup)+":"+right)
+		}
+		got, err := readHandoff(strings.Join(copies, ","))
+		if err != nil {
+			return err
+		}
+		if got.Child.PID != 42 || len(got.Child.Peers) != 1 || got.Child.Peers[0].PID != 43 || got.Child.Peers[0].FD != int(w.Fd()) {
+			t.Fatal("lost peer")
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	x.Service = strings.Repeat("x", handoffLimit)

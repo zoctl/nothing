@@ -48,6 +48,7 @@ type launch struct {
 	// for none, for a runtime that takes them itself (Apple's container).
 	CPU, Memory    int
 	transfer       bool // retain the log pipe for planned supervisor re-exec
+	handoff        *Handoff
 	attached       *attachedContainer
 	secretVersions map[string]uint64 // immutable after expansion, not part of the restart signature
 }
@@ -369,7 +370,15 @@ func (c containerd) Start(l *launch) (*handle, error) {
 	cmd.Stdout, cmd.Stderr = l.Stdout, l.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if l.transfer {
-		return startChild(cmd, l)
+		if l.handoff == nil {
+			return nil, errors.New("missing container ownership tracker")
+		}
+		l.handoff.owned.Store(l.attached.id, true)
+		h, err := startChild(cmd, l)
+		if err != nil {
+			l.handoff.owned.Delete(l.attached.id)
+		}
+		return h, err
 	}
 	signal := func(cmd *exec.Cmd, sig syscall.Signal) error {
 		_, err := run(context.Background(), c.ctr, "-n", c.namespace, "tasks", "kill", "-s", sigName(sig), l.ID)

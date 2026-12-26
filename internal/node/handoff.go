@@ -9,15 +9,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-// Handoff transfers an owned child, never one found by scanning the host.
+// Handoff transfers owned children, never processes found by scanning the host.
 // Replace either execs in place or sends a checkpoint to a live subreaper.
 type Handoff struct {
 	Service  string
@@ -28,7 +30,8 @@ type Handoff struct {
 	// BeforeSync raises the subreaper's minimum leader index before
 	// reconciling a newer view. Nil after the one takeover.
 	BeforeSync func(uint64) error
-	proc       string // tests supply a private proc tree
+	owned      sync.Map // attached container IDs from launch through cleanup
+	proc       string   // tests supply a private proc tree
 }
 
 // Transfer crosses a private pipe or socket. The new image gets the
@@ -39,12 +42,29 @@ type Transfer struct {
 	Log              logIdentity
 	PID              int
 	Container        containerIdentity
-	FD               int                         `json:"-"` // incoming only
-	PassOutput       func(func(int) error) error `json:"-"` // outgoing only
+	FD               int                           `json:"-"` // incoming only
+	PassOutput       func(func(int) error) error   `json:"-"` // outgoing only
+	Peers            []Transfer                    `json:",omitempty"`
+	PassOutputs      func(func([]int) error) error `json:"-"`
+}
+
+// Bound descriptors, lock depth and the time spent between reconciliations.
+const MaxHandoff = 32
+
+func ValidHandoffServices(names string) bool {
+	seen := map[string]bool{}
+	for name := range strings.SplitSeq(names, ",") {
+		if spec.ValidName(name, 50) != nil || seen[name] || len(seen) >= MaxHandoff {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
 }
 
 func (h *Handoff) accepts(in *spec.Instance) bool {
-	if h == nil || in.Owner != spec.KindService+"/"+h.Service {
+	name, ok := strings.CutPrefix(in.Owner, spec.KindService+"/")
+	if h == nil || !ok || !slices.Contains(strings.Split(h.Service, ","), name) {
 		return false
 	}
 	s := &in.Spec
@@ -67,22 +87,56 @@ func (a *Agent) handoffView(ctx context.Context, floor uint64) (*supervisorView,
 }
 
 func (a *Agent) checkedHandoffView(v *supervisorView, floor uint64) (*supervisorView, error) {
-	if v.index < floor || v.node.Spec.Drain || !v.node.Status.Ready || len(v.live) != 1 {
-		return nil, errors.New("expected a current, ready cordoned node with one live assignment")
+	if v.index < floor || v.node.Spec.Drain || !v.node.Status.Ready || len(v.live) == 0 || len(v.live) > MaxHandoff || a.cfg.Handoff.Rescue && len(v.live) != 1 {
+		return nil, errors.New("expected a current ready cordoned node with transferable assignments")
 	}
-	in := v.live[0]
-	s := &in.Status
-	main := s.Tasks["main"]
-	if !a.cfg.Handoff.accepts(in) || spec.ValidName(in.Name, 253) != nil || in.Spec.Generation == 0 || in.Spec.Desired != spec.DesiredRun ||
-		s.Phase != spec.PhaseRunning || !s.Ready || s.Started.IsZero() || !s.Finished.IsZero() || len(s.Roles) != 0 ||
-		len(s.Tasks) != 1 || main.State != "running" || main.Started.IsZero() || len(main.SecretVersions) != 0 {
-		return nil, errors.New("expected one ready instance of the configured Service")
+	// Watch object order can change across the exec.
+	slices.SortFunc(v.live, func(a, b *spec.Instance) int { return strings.Compare(a.Name, b.Name) })
+	// Instances created in one Raft batch share a UID. Names must be unique.
+	for i, in := range v.live {
+		if i > 0 && in.Name == v.live[i-1].Name {
+			return nil, errors.New("duplicate assignment")
+		}
+		s := &in.Status
+		main := s.Tasks["main"]
+		if !a.cfg.Handoff.accepts(in) || spec.ValidName(in.Name, 253) != nil || in.Spec.Generation == 0 || in.Spec.Desired != spec.DesiredRun ||
+			s.Phase != spec.PhaseRunning || !s.Ready || s.Started.IsZero() || !s.Finished.IsZero() || len(s.Roles) != 0 ||
+			len(s.Tasks) != 1 || main.State != "running" || main.Started.IsZero() || len(main.SecretVersions) != 0 {
+			return nil, fmt.Errorf("%s: expected a ready instance of an allowed Service", in.Name)
+		}
 	}
 	return v, nil
 }
 
 // Read only: instance() would rewrite limits and leaf() would kill the run.
 // Require the entire subtree, not just a PID that matches a display name.
+func (a *Agent) handoffRoot(live []*spec.Instance) error {
+	dir := filepath.Join(a.cg.mount, a.cg.base)
+	b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	if err != nil || len(bytes.TrimSpace(b)) != 0 {
+		return errors.New("unexpected process in node root")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) != len(live) {
+		return errors.New("unexpected cgroup count")
+	}
+	for i, in := range live {
+		if names[i] != in.Name {
+			return errors.New("unexpected cgroup in node subtree")
+		}
+	}
+	return nil
+}
+
 func (a *Agent) handoffGroup(in *spec.Instance, pid int) (*cgroup, error) {
 	c := a.cg
 	id := "nothing-" + in.Name + "-main"
@@ -96,7 +150,8 @@ func (a *Agent) handoffGroup(in *spec.Instance, pid int) (*cgroup, error) {
 	if err != nil || strings.TrimSuffix(string(data), "\n") != "0::"+g.path(id) {
 		return nil, errors.New("child outside its expected cgroup")
 	}
-	for _, child := range []string{in.Name, id, ""} {
+	dir = g.dir
+	for _, child := range []string{id, ""} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, err
@@ -180,65 +235,88 @@ func (a *Agent) checkpoint(ctx context.Context, w *Watch, floor uint64) error {
 }
 
 func (a *Agent) transferChild(ctx context.Context, v *supervisorView) error {
-	in := v.live[0]
+	if err := a.handoffRoot(v.live); err != nil {
+		return err
+	}
 	seen := a.seen[seenKey{spec.KindNode, a.cfg.Name}]
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := a.runners[in.Name]
-	if seen.uid != v.node.UID || r == nil || len(a.runners) != 1 || len(a.partitions) != 0 || len(a.dirty) != 0 || a.sending != 0 || a.closing {
+	if seen.uid != v.node.UID || len(a.runners) != len(v.live) || len(a.partitions) != 0 || len(a.dirty) != 0 || a.sending != 0 || a.closing {
 		return errors.New("node changed, other runners or reports outstanding")
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	tk := r.tasks["main"]
-	if r.uid != in.UID || r.gen != in.Spec.Generation || r.in.Version != in.Version || r.isStopped() || r.leaving || r.again || r.deleted || tk == nil || len(r.tasks) != 1 {
-		return errors.New("runner changed or stopping")
-	}
-	// Compare wire timestamps without monotonic readings. Include the entire
-	// local spec and status, not just the last watch's task restart counts.
-	local := *r.in
-	local.Status = r.status
-	b, err := json.Marshal(local)
+	tasks, err := a.attachedTasks(ctx)
 	if err != nil {
 		return err
 	}
-	remote, err := json.Marshal(in)
-	if err != nil || !bytes.Equal(b, remote) {
-		return errors.New("leader and runner disagree")
+	var children []Transfer
+	var outputs []*childOutput
+	for _, in := range v.live {
+		r := a.runners[in.Name]
+		if r == nil {
+			return errors.New("missing runner")
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		tk := r.tasks["main"]
+		if r.uid != in.UID || r.gen != in.Spec.Generation || r.in.Version != in.Version || r.isStopped() || r.leaving || r.again || r.deleted || tk == nil || len(r.tasks) != 1 {
+			return errors.New("runner changed or stopping")
+		}
+		// Compare wire timestamps without monotonic readings. Include the entire
+		// local spec and status, not just the last watch's task restart counts.
+		local := *r.in
+		local.Status = r.status
+		b, err := json.Marshal(local)
+		if err != nil {
+			return err
+		}
+		remote, err := json.Marshal(in)
+		if err != nil || !bytes.Equal(b, remote) {
+			return errors.New("leader and runner disagree")
+		}
+		tk.mu.Lock()
+		defer tk.mu.Unlock()
+		h := tk.h
+		if h == nil || h.output == nil || tk.restarting || tk.ended || !tk.started.Equal(in.Status.Tasks["main"].Started) {
+			return errors.New("main task changed or not transferable")
+		}
+		pid := h.cmd.Process.Pid
+		identity, taskPID, err := a.inspectChild(ctx, in, pid, h.attached, tasks)
+		if err != nil {
+			return err
+		}
+		g, err := a.handoffGroup(in, taskPID)
+		if err != nil {
+			return err
+		}
+		if r.cg == nil || *g != *r.cg {
+			return errors.New("runner cgroup changed")
+		}
+		if err := checkLogDir(r.dir, tk.log.identity); err != nil {
+			return err
+		}
+		if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid || h.cmd.Process.Signal(syscall.Signal(0)) != nil {
+			return errors.New("main process gone or group changed")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		children = append(children, Transfer{
+			Index: v.floor, NodeUID: v.node.UID,
+			Instance: sha256.Sum256(b), Launch: sha256.Sum256([]byte(tk.sig)),
+			Log: tk.log.identity, PID: pid, Container: identity,
+		})
+		outputs = append(outputs, h.output)
 	}
-	tk.mu.Lock()
-	defer tk.mu.Unlock()
-	h := tk.h
-	if h == nil || h.output == nil || tk.restarting || tk.ended || !tk.started.Equal(in.Status.Tasks["main"].Started) {
-		return errors.New("main task changed or not transferable")
-	}
-	pid := h.cmd.Process.Pid
-	identity, taskPID, err := a.inspectChild(ctx, in, pid, h.attached)
-	if err != nil {
+	if err := checkContainers(tasks, children); err != nil {
 		return err
 	}
-	g, err := a.handoffGroup(in, taskPID)
-	if err != nil {
-		return err
+	x := children[0]
+	x.Peers = children[1:]
+	x.PassOutputs = func(pass func([]int) error) error { return passOutputs(ctx, outputs, pass) }
+	if len(children) == 1 {
+		x.PassOutput = func(pass func(int) error) error { return outputs[0].handoff(ctx, pass) }
 	}
-	if r.cg == nil || *g != *r.cg {
-		return errors.New("runner cgroup changed")
-	}
-	if err := checkLogDir(r.dir, tk.log.identity); err != nil {
-		return err
-	}
-	if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid || h.cmd.Process.Signal(syscall.Signal(0)) != nil {
-		return errors.New("main process gone or group changed")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return a.cfg.Handoff.Replace(ctx, Transfer{
-		Index: v.floor, NodeUID: v.node.UID,
-		Instance: sha256.Sum256(b), Launch: sha256.Sum256([]byte(tk.sig)),
-		Log: tk.log.identity, PID: pid, Container: identity,
-		PassOutput: func(exec func(int) error) error { return h.output.handoff(ctx, exec) },
-	})
+	return a.cfg.Handoff.Replace(ctx, x)
 }
 
 func (a *Agent) adopt(ctx, runs context.Context, x *Transfer) error {
@@ -248,60 +326,107 @@ func (a *Agent) adopt(ctx, runs context.Context, x *Transfer) error {
 	if err != nil {
 		return err
 	}
-	in := v.live[0]
-	b, err := json.Marshal(in)
-	if err != nil || v.node.UID != x.NodeUID || sha256.Sum256(b) != x.Instance {
-		return errors.New("node or assignment changed across exec")
+	children := append([]Transfer{*x}, x.Peers...)
+	if len(children) != len(v.live) {
+		return errors.New("assignment count changed across exec")
 	}
-	r := newRunner(a, in)
-	ac, err := a.inheritedContainer(in, x.Container)
+	if err := a.handoffRoot(v.live); err != nil {
+		return err
+	}
+	tasks, err := a.attachedTasks(ctx)
 	if err != nil {
 		return err
 	}
-	identity, taskPID, err := a.inspectChild(ctx, in, x.PID, ac)
-	if err != nil || identity != x.Container {
-		return errors.New("container identity changed across exec")
-	}
-	r.cg, err = a.handoffGroup(in, taskPID)
-	if err != nil {
+	if err := checkContainers(tasks, children); err != nil {
 		return err
 	}
-	run := &in.Spec.Template.Run
-	tk := &task{name: "main", run: run, rt: a.runtimeFor(run), started: in.Status.Tasks["main"].Started}
-	if tk.rt == nil {
-		return errors.New("runtime unavailable")
+	// Validate the entire set before starting any copier, waiter or runner.
+	type adoption struct {
+		r    *runner
+		tk   *task
+		l    *launch
+		p    *os.Process
+		pipe *os.File
 	}
-	tk.log, err = handoffLog(r.dir, a.cfg.LogMax, &x.Log)
-	if err != nil {
-		return err
-	}
-	l, err := r.launchFor(in, tk)
-	if err != nil || !l.transfer || sha256.Sum256([]byte(l.signature())) != x.Launch {
-		tk.log.Close()
-		return errors.New("launch changed across exec")
+	var pending []adoption
+	committed := false
+	defer func() {
+		if !committed {
+			for _, d := range pending {
+				d.tk.log.Close()
+				d.pipe.Close()
+				d.p.Release()
+			}
+		}
+	}()
+	for i, in := range v.live {
+		x := children[i]
+		b, err := json.Marshal(in)
+		if err != nil || v.node.UID != x.NodeUID || sha256.Sum256(b) != x.Instance {
+			return errors.New("node or assignment changed across exec")
+		}
+		r := newRunner(a, in)
+		ac, err := a.inheritedContainer(in, x.Container)
+		if err != nil {
+			return err
+		}
+		identity, taskPID, err := a.inspectChild(ctx, in, x.PID, ac, tasks)
+		if err != nil || identity != x.Container {
+			return errors.New("container identity changed across exec")
+		}
+		r.cg, err = a.handoffGroup(in, taskPID)
+		if err != nil {
+			return err
+		}
+		run := &in.Spec.Template.Run
+		tk := &task{name: "main", run: run, rt: a.runtimeFor(run), started: in.Status.Tasks["main"].Started}
+		if tk.rt == nil {
+			return errors.New("runtime unavailable")
+		}
+		tk.log, err = handoffLog(r.dir, a.cfg.LogMax, &x.Log)
+		if err != nil {
+			return err
+		}
+		l, err := r.launchFor(in, tk)
+		if err != nil || !l.transfer || sha256.Sum256([]byte(l.signature())) != x.Launch {
+			tk.log.Close()
+			return errors.New("launch changed across exec")
+		}
+		if err := ctx.Err(); err != nil {
+			tk.log.Close()
+			return err
+		}
+		p, pipe, err := inheritedChild(x.PID, x.FD)
+		if err != nil {
+			tk.log.Close()
+			return fmt.Errorf("inherited child: %w", err)
+		}
+		l.attached = ac
+		pending = append(pending, adoption{r, tk, l, p, pipe})
 	}
 	if err := ctx.Err(); err != nil {
-		tk.log.Close()
 		return err
 	}
-	p, pipe, err := inheritedChild(x.PID, x.FD)
-	if err != nil {
-		tk.log.Close()
-		return fmt.Errorf("inherited child: %w", err)
-	}
-	if ac != nil {
-		l.attached = ac
-		key := imageKey(tk.rt, run.Image)
-		a.holdImage(key)
-		r.images[key] = true
-	}
-	tk.sig = l.signature()
-	tk.h = resumeChild(p, pipe, l)
-	r.tasks[tk.name] = tk
+	committed = true
 	x.Index = v.floor
+	for _, d := range pending {
+		if ac := d.l.attached; ac != nil {
+			a.cfg.Handoff.owned.Store(ac.id, true)
+			key := imageKey(d.tk.rt, d.tk.run.Image)
+			a.holdImage(key)
+			d.r.images[key] = true
+		}
+	}
 	a.mu.Lock()
-	a.runRunner(runs, r)
+	for _, d := range pending {
+		d.tk.sig = d.l.signature()
+		d.tk.h = resumeChild(d.p, d.pipe, d.l)
+		d.r.tasks[d.tk.name] = d.tk
+		a.runRunner(runs, d.r)
+	}
 	a.mu.Unlock()
-	a.cfg.Logf("supervisor handoff: resumed %s pid %d", in.Name, x.PID)
+	for _, d := range pending {
+		a.cfg.Logf("supervisor handoff: resumed %s pid %d", d.r.name, d.p.Pid)
+	}
 	return nil
 }

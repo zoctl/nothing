@@ -811,7 +811,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		var rts []node.Runtime
 		rts, later = c.runtimes(ctx, logf)
 		// A nil list would make node.New auto-detect other runtimes.
-		if handoff != nil && len(rts) != 1 {
+		if handoff != nil && len(rts) != len(c.Runtimes) {
 			return errors.New("handoff runtime unavailable")
 		}
 		ncfg := node.Config{
@@ -970,7 +970,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 			if err := os.WriteFile(controlVersion+".pid", []byte(fmt.Sprint(os.Getpid())), 0600); err == nil {
 				defer os.Remove(controlVersion + ".pid")
 				// An older control can report a version but not accept the handoff flags.
-				for _, capability := range []string{".handoff", ".handoff-ctr", ".handoff-sockets"} {
+				for _, capability := range []string{".handoff", ".handoff-ctr", ".handoff-sockets", ".handoff-set"} {
 					if err := os.WriteFile(controlVersion+capability, []byte(handoffStamp(fi, version)), 0600); err == nil {
 						defer os.Remove(controlVersion + capability)
 					}
