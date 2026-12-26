@@ -69,6 +69,24 @@ membership. Press `/` to search across kinds, owners, labels and status.
   the latest 256,000 characters. Close it or navigate away to disconnect.
   Treat logs, configs, workflow inputs and workload specs as private.
 
+## Maintenance
+
+Open Maintenance for [rolling Jobs](objects.md#rolling-maintenance) and
+[supervisor upgrades](cli.md#upgrade-status). The page refreshes with the
+overview. It doesn't start upgrades or change scheduling.
+
+- A Job shows how many targets finished, the window end and the last step.
+  A preflight check can run on a different node from the target. Follow the
+  instance link for that attempt. The lists refresh separately, so an
+  assignment may be unavailable. For dry runs, the helper still has to
+  simulate the update.
+- Check Finished maintenance jobs for failures. A failed or cancelled Job
+  can still hold nodes. Use Capacity for current reservations and Cluster
+  events for recent changes.
+- Each node shows its control, supervisor and installed versions, the last
+  idle check and the same status as `nothing upgrade status`. Matching labels
+  don't establish that it's safe to restart.
+
 ## Incident timeline
 
 In Live logs, choose the replica and task, optionally filter or pause the

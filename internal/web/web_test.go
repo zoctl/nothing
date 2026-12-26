@@ -136,6 +136,57 @@ assert.doesNotMatch(fields["#view"].innerHTML,/web-1|No active instances/);
 `)
 }
 
+func TestMaintenanceView(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const location = {hash:"#Maintenance"};
+const fields = {"#find":{value:""}, "#view":{dataset:{}}, nav:{}, "#errors":{}};
+document.querySelector = s => fields[s];
+document.querySelectorAll = () => [];
+const job = {kind:"Job", name:"patch", generation:2, version:5,
+  spec:{maintenance:{nodes:["a","b"], dryRun:true}, run:{exec:"private"}},
+  status:{phase:"running", maintenance:{stage:"preflight", target:"b", instance:"check",
+    completed:["a"], until:"2026-10-10T02:00:00Z", bootID:"private"}}};
+const check = {kind:"Instance", name:"check", owner:"Job/patch", spec:{generation:2, node:"a"}};
+state = {Node:[{kind:"Node", name:"b", spec:{drain:true}},
+    {kind:"Node", name:"a", spec:{unschedulable:true}, status:{ready:true, address:"leader", version:"v2",
+      supervisorVersion:"v1", installedVersion:"<v2>", idleUpgrade:"reports"}}],
+  upgrades:{a:"waiting: status delivery", b:"offline"}, raft:{leader:"leader"},
+  Job:[job, {kind:"Job", name:"unrelated", spec:{}}, {...job, name:"old", version:8,
+    status:{phase:"failed", message:"<error>", maintenance:{stage:"verify", target:"a", reboot:true}}}],
+  Instance:[check]};
+function view() {
+  objects = new Map(kinds.flatMap(list).map(o => [ref(o),o]));
+  draw();
+  return fields["#view"].innerHTML;
+}
+const html = view();
+assert.match(fields.nav.innerHTML, /href="#Maintenance" class="current"/);
+assert.match(html, /href="#Job\/patch".*Dry run.*running.*1\/2 complete.*Window ends/);
+assert.match(html, /Target .*href="#Node\/b".*preflight.*href="#Instance\/check".* on .*href="#Node\/a"/);
+assert.match(html, /Job\/patch.*Finished maintenance jobs.*Job\/old.*failed.*verify.*reboot required.*&#60;error&#62;/);
+assert.match(html, /Leader.*Cordoned.*waiting: status delivery.*Control: v2.*Supervisor: v1.*Installed: &#60;v2&#62;.*Idle upgrade: reports/);
+assert.match(html, /Draining.*offline.*Supervisor: unknown/);
+assert.doesNotMatch(html, /private|<v2>|<error>|unrelated|data-action="(?!events|capacity)/);
+check.spec.generation++;
+assert.match(view(), /assignment unavailable/);
+check.spec.generation--;
+check.owner = "Job/old";
+assert.doesNotMatch(view(), /href="#Instance\/check"/);
+job.status.generation = 1;
+assert.match(view(), /Job changed.*review status/);
+assert.doesNotMatch(maintenanceJob(job), /Dry run|complete|preflight/);
+job.status = {phase:"running", message:"waiting: minAvailable"};
+assert.match(view(), /waiting: minAvailable/);
+state = {errors:{Job:"failed", Node:"failed"}};
+const partial = view();
+assert.match(partial, /Maintenance jobs unavailable.*Nodes unavailable/);
+assert.doesNotMatch(partial, /patch|No active|No nodes|status delivery/);
+state = {Job:[], Node:[]};
+assert.match(view(), /No active maintenance jobs listed.*No nodes listed/);
+`)
+}
+
 func TestUpgradeState(t *testing.T) {
 	h := testHandler(func(r *http.Request) *http.Response {
 		if r.URL.Path == "/v1/objects/Node" {

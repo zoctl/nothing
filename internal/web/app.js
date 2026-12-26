@@ -479,6 +479,14 @@ function serviceGraphs(o) {
     "</div>"
   );
 }
+function versionLabels(s) {
+  return [
+    `Control: ${s.version || "unknown"}`,
+    `Supervisor: ${s.supervisorVersion || "unknown"}`,
+    `Installed: ${s.installedVersion || "unknown"}`,
+    `Idle upgrade: ${s.idleUpgrade || "unknown"}`,
+  ];
+}
 function detail(o) {
   const k = o.kind,
     n = o.name,
@@ -499,10 +507,7 @@ function detail(o) {
         s.ip,
         s.os,
         s.arch,
-        `Control: ${s.version || "unknown"}`,
-        `Supervisor: ${s.supervisorVersion || "unknown"}`,
-        `Installed: ${s.installedVersion || "unknown"}`,
-        s.idleUpgrade && `Idle upgrade: ${s.idleUpgrade}`,
+        ...versionLabels(s),
         state.upgrades?.[n],
         u?.uptime ? Math.floor(u.uptime / 3600) + "h uptime" : null,
         u?.procs ? u.procs + " processes" : null,
@@ -563,6 +568,54 @@ function detail(o) {
     extra = `<section><h2>Git set ${esc(o.labels.gitset)}</h2>${source}${hold}</section>` + extra;
   }
   return `<div class="eyebrow"><a href="#${k}">${k}s</a> / g${o.generation || 0}</div><h1>${esc(n)}</h1>${o.owner ? `<a class="pill" href="#${esc(o.owner)}">${esc(o.owner)}</a>` : ""}<section class="row">${actions}</section>${bad ? `<section class="warn">${esc(bad)}</section>` : ""}${extra}${related.length ? `<section><h2>Related · ${related.length}</h2>${rows(related)}</section>` : ""}${fold("Status", s, true)}${fold("Spec", p)}${fold("Metadata", { ...o, spec: undefined, status: undefined })}`;
+}
+function maintenanceJob(j) {
+  const m = j.spec.maintenance, s = j.status || {}, p = s.maintenance || {};
+  if (s.generation && s.generation !== j.generation)
+    return `<div class="item"><strong>${reportLink(ref(j))}</strong><span class="warn">Job changed, review status</span></div>`;
+  const step = [];
+  if (p.target) step.push("Target " + reportLink("Node/" + p.target));
+  if (p.stage) step.push(esc(p.stage));
+  if (p.reboot) step.push("reboot required");
+  if (p.instance) {
+    // A check can run on the primary instead of the target. Don't attribute
+    // an unrelated assignment to this step when the lists disagree.
+    const key = "Instance/" + p.instance, i = objects.get(key);
+    if (i?.owner === ref(j) && validID(j.generation) && i.spec?.generation === j.generation && i.spec.node)
+      step.push(reportLink(key) + " on " + reportLink("Node/" + i.spec.node));
+    else step.push(esc(key) + " (assignment unavailable)");
+  }
+  return `<div class="item"><strong>${reportLink(ref(j))}</strong>` +
+    (m.dryRun ? `<span class="pill">Dry run</span>` : "") +
+    `<span class="${s.phase === "failed" ? "bad" : ""}">${esc(s.phase || "pending")}</span>` +
+    `<span>${p.completed?.length || 0}/${m.nodes?.length ?? "?"} complete</span>` +
+    (p.until ? `<small>Window ends ${esc(date(p.until))}</small>` : "") +
+    (step.length ? `<div class="sub">${step.join(" · ")}</div>` : "") +
+    (s.message && (!p.instance || s.phase === "failed") ? `<div class="sub warn">${esc(s.message)}</div>` : "") +
+    `</div>`;
+}
+function maintenance() {
+  const jobs = list("Job").filter((j) => j.spec?.maintenance).sort((a, b) => b.version - a.version);
+  const failures = jobs.filter((j) => j.status?.phase === "failed").length;
+  const active = [], finished = [];
+  for (const j of jobs) {
+    const done = ["succeeded", "cancelled", "failed"].includes(j.status?.phase);
+    (done ? finished : active).push(maintenanceJob(j));
+  }
+  const fleet = nodes().slice().sort((a, b) => a.name.localeCompare(b.name)).map((n) => {
+    const s = n.status || {}, status = state.upgrades?.[n.name] || "Upgrade status unavailable";
+    const flags = [leader(n) && "Leader", n.spec?.drain ? "Draining" : n.spec?.unschedulable && "Cordoned"];
+    return `<a class="item" href="#${esc(ref(n))}"><strong>${esc(n.name)}</strong>` +
+      flags.filter(Boolean).map((f) => `<span class="pill">${f}</span>`).join("") +
+      `<span>${esc(status)}</span><div class="sub">${versionLabels(s).map(esc).join(" · ")}</div></a>`;
+  });
+  return `<h1>Maintenance</h1><div class="row">${btn("capacity", "Capacity")}${btn("events", "Cluster events")}</div>` +
+    `<section><h2>Rolling maintenance</h2><small>Last reported steps. Even a failed or cancelled Job can hold nodes. Check Capacity for reservations.</small>` +
+    (state.errors?.Job ? `<p class="warn">Maintenance jobs unavailable</p>` :
+      (active.join("") || `<p class="empty">No active maintenance jobs listed</p>`) +
+      (finished.length ? `<details><summary>Finished maintenance jobs · ${finished.length}${failures ? ` <span class="bad">(${failures} failed)</span>` : ""}</summary>${finished.join("")}</details>` : "")) +
+    `</section><section><h2>Supervisor upgrades</h2><small>Reported versions, not a check that it's safe to restart.</small>` +
+    (state.errors?.Node ? `<p class="warn">Nodes unavailable</p>` : fleet.join("") || `<p class="empty">No nodes listed</p>`) + `</section>`;
 }
 function topology(focus = "") {
   // Group the edges once per draw. Keep dangling references visible
@@ -640,7 +693,7 @@ function draw() {
   ]
     .filter(Boolean)
     .join("\n");
-  $("nav").innerHTML = ["", "Topology", ...kinds]
+  $("nav").innerHTML = ["", "Topology", "Maintenance", ...kinds]
     .map((k) => {
       const inventory = kinds.includes(k);
       return `<a href="#${k}" class="${kind === k ? "current" : ""}">${inventory ? k + "s" : k || "Overview"} <b>${inventory ? list(k).length : ""}</b></a>`;
@@ -664,6 +717,7 @@ function draw() {
       );
   else if (!r) html = overview();
   else if (kind === "Topology") html = topology(r.slice("Topology/".length));
+  else if (r === "Maintenance") html = maintenance();
   else if (r === "Issues")
     html = "<h1>Investigate</h1>" + rows([...objects.values()].filter(issue));
   else if (obj()) html = detail(obj());

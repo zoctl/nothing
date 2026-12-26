@@ -149,8 +149,8 @@ nav a.current {
   color: var(--mint);
   background: #203934;
 }
-nav a:nth-child(5),
-nav a:nth-child(10) {
+nav a[href="#Instance"],
+nav a[href="#Route"] {
   margin-top: 18px;
 }
 nav b,
