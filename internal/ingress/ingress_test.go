@@ -147,7 +147,7 @@ func TestDownAndTLS(t *testing.T) {
 	if len(logs) != 1 || !strings.Contains(logs[0], `no secret "missing"`) {
 		t.Fatalf("logs %v", logs)
 	}
-	if _, err := r.transport("s", map[string]string{"ca": "junk"}, "x"); err == nil {
+	if _, err := r.transport("s", map[string]string{"ca": "junk"}, "x", false); err == nil {
 		t.Fatal("bad ca accepted")
 	}
 }

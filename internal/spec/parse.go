@@ -93,6 +93,9 @@ func parseDoc(raw any) (*Object, error) {
 	if kind == KindRoute {
 		fields, _ := d.Spec.(map[string]any)
 		for k, raw := range fields {
+			if strings.EqualFold(k, "grpc") && raw == nil {
+				return nil, errors.New("grpc must be a boolean")
+			}
 			if !strings.EqualFold(k, "limits") {
 				continue
 			}

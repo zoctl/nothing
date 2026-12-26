@@ -155,7 +155,7 @@ func TestCanaryWritesAreNotRetried(t *testing.T) {
 func TestCanaryTransportDoesNotReplayWrites(t *testing.T) {
 	var mu sync.Mutex
 	var writes []*http.Request
-	tr := newTransport(nil)
+	tr := Config{}.newTransport(nil)
 	defer tr.CloseIdleConnections()
 	tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()

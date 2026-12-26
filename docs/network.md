@@ -44,6 +44,41 @@ With `backendTLS: SECRET`, ingress checks the instance's certificate for
 `serverName` (by default `SERVICE.nothing`) under the Secret's `ca` and
 presents its `cert` and `key` if supplied. It never falls back to HTTP.
 
+### Route gRPC
+
+Upgrade the servers and ingress supervisors first. On each ingress agent,
+set `ingress: {listen: ":8080", h2c: true}` and restart the supervisor.
+This adds cleartext HTTP/2 alongside HTTP/1 on the same port for all
+Routes. Clients must speak HTTP/2 from the first byte, not use an HTTP/1
+Upgrade request. Keep this listener private. For public clients, terminate
+TLS at a proxy that speaks HTTP/2 to ingress. The agent's `tls` block
+protects the cluster API, not this listener.
+
+```yaml
+kind: Route
+name: echo
+spec:
+  host: rpc.example.com
+  path: /example.Echo
+  service: echo
+  port: rpc
+  grpc: true
+```
+
+A call to `/example.Echo/Chat` goes to a ready `echo` instance on its
+`rpc` port. The path and authority stay intact. `grpc: true` accepts
+HTTP/2 POST with `application/grpc` or a codec suffix such as `+proto`,
+not gRPC-Web. The backend must speak cleartext HTTP/2 unless you set
+`backendTLS`. With TLS, it must negotiate `h2`. There is no HTTP/1
+fallback.
+
+Ingress picks a backend once per RPC and opens a dedicated connection.
+It streams both ways, forwards response trailers and never retries the
+call, even on a failed dial. A canary split counts calls, not messages.
+`backendTimeout` runs until response headers. The circuit breaker sees
+HTTP status, not `grpc-status` in trailers. Ingress errors use ordinary
+HTTP status codes. Set client deadlines and check the final RPC status.
+
 ### Limit requests on a Route
 
 Upgrade the servers and restart every ingress supervisor before relying

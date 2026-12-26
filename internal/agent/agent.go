@@ -126,6 +126,7 @@ type TLS struct {
 type Listen struct {
 	Listen string `json:"listen"`
 	Domain string `json:"domain,omitempty"` // DNS only: nothing
+	H2C    bool   `json:"h2c,omitempty"`    // ingress only: HTTP/2 without TLS
 }
 
 type Tuning struct {
@@ -256,6 +257,8 @@ func (c *Config) fill() error {
 	}
 	if c.DNS == nil {
 		c.DNS = &Listen{Listen: "127.0.0.1:5354"}
+	} else if c.DNS.H2C {
+		return errors.New("h2c is only supported on ingress")
 	}
 	if g := c.Cgroup; g != "" && g != "off" && (!strings.HasPrefix(g, "/") || g == "/" || path.Clean(g) != g) {
 		return fmt.Errorf("cgroup %q: a path like /nothing, or off", g)
@@ -277,6 +280,16 @@ func (c *Config) fill() error {
 		}
 	}
 	return nil
+}
+
+func (l *Listen) ingressServer(handler http.Handler) *http.Server {
+	s := &http.Server{Addr: cmp.Or(l.Listen, ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	if l.H2C {
+		s.Protocols = new(http.Protocols)
+		s.Protocols.SetHTTP1(true)
+		s.Protocols.SetUnencryptedHTTP2(true)
+	}
+	return s
 }
 
 func (c *Config) scheme() string {
@@ -525,7 +538,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 
 		if c.Ingress != nil {
 			router = ingress.New(ingress.Config{Logf: logf})
-			ingressSrv = &http.Server{Addr: cmp.Or(c.Ingress.Listen, ":8080"), Handler: router, ReadHeaderTimeout: 10 * time.Second}
+			ingressSrv = c.Ingress.ingressServer(router)
 		}
 		zone = dns.New(c.DNS.Domain, 0)
 		var rts []node.Runtime

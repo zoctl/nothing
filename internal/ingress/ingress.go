@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -35,8 +36,9 @@ type Config struct {
 	Logf func(format string, args ...any)
 	// TryFor is how long a request keeps trying other instances (5s).
 	TryFor time.Duration
-	// Transport replaces the dialing transport (tests).
-	Transport http.RoundTripper
+	// Tests can replace the cleartext transports or dial in memory.
+	Transport   http.RoundTripper
+	DialContext func(context.Context, string, string) (net.Conn, error)
 }
 
 type route struct {
@@ -46,6 +48,7 @@ type route struct {
 	percent uint64
 	turns   *splitTurns
 	gate    *routeGate
+	grpc    bool
 	timeout time.Duration
 }
 
@@ -81,8 +84,14 @@ type Router struct {
 
 	mu       sync.Mutex
 	plain    http.RoundTripper
-	secure   map[string]*http.Transport // by secret contents and server name
+	h2c      http.RoundTripper
+	secure   map[tlsKey]*http.Transport
 	lastWarn string
+}
+
+type tlsKey struct {
+	ca, cert, key, serverName string
+	grpc                      bool
 }
 
 func New(cfg Config) *Router {
@@ -92,18 +101,26 @@ func New(cfg Config) *Router {
 	if cfg.TryFor == 0 {
 		cfg.TryFor = 5 * time.Second
 	}
-	r := &Router{cfg: cfg, plain: cfg.Transport, secure: map[string]*http.Transport{}}
-	if r.plain == nil {
-		r.plain = newTransport(nil)
+	r := &Router{cfg: cfg, plain: cfg.Transport, h2c: cfg.Transport, secure: map[tlsKey]*http.Transport{}}
+	if cfg.Transport == nil {
+		r.plain = cfg.newTransport(nil)
+		h2 := cfg.newTransport(nil)
+		h2.Protocols = new(http.Protocols)
+		h2.Protocols.SetUnencryptedHTTP2(true)
+		r.h2c = h2
 	}
 	empty := map[string][]*route{}
 	r.routes.Store(&empty)
 	return r
 }
 
-func newTransport(tc *tls.Config) *http.Transport {
+func (cfg Config) newTransport(tc *tls.Config) *http.Transport {
+	dial := cfg.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
 	return &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dial,
 		TLSClientConfig:       tc,
 		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       90 * time.Second,
@@ -112,15 +129,15 @@ func newTransport(tc *tls.Config) *http.Transport {
 	}
 }
 
-// splitWrite belongs to one ReverseProxy call. Transport can replay even
+// singleWrite belongs to one RPC or split Route write. Transport can replay even
 // a POST with an Idempotency-Key on a reused connection. A ClientConn
 // uses the selected backend's TLS settings but can't redial.
-type splitWrite struct {
+type singleWrite struct {
 	transport *http.Transport
 	conn      *http.ClientConn
 }
 
-func (s *splitWrite) RoundTrip(req *http.Request) (*http.Response, error) {
+func (s *singleWrite) RoundTrip(req *http.Request) (*http.Response, error) {
 	t := s.transport
 	if proxy := t.Proxy; proxy != nil {
 		// NewClientConn asks Proxy about a synthetic GET. Route by the
@@ -139,7 +156,7 @@ func (s *splitWrite) RoundTrip(req *http.Request) (*http.Response, error) {
 	return conn.RoundTrip(req)
 }
 
-func (s *splitWrite) close() {
+func (s *singleWrite) close() {
 	if s.conn != nil {
 		s.conn.Close()
 	}
@@ -253,7 +270,7 @@ func (r *Router) Update(objs []*spec.Object) {
 			if serverName == "" {
 				serverName = service + ".nothing"
 			}
-			t, err := r.transport(rt.Spec.BackendTLS, secrets[rt.Spec.BackendTLS], serverName)
+			t, err := r.transport(rt.Spec.BackendTLS, secrets[rt.Spec.BackendTLS], serverName, rt.Spec.GRPC)
 			if err != nil {
 				// Never in the clear instead: the route asked for TLS.
 				r.warn("ingress: route %s: %v", rt.Name, err)
@@ -262,6 +279,8 @@ func (r *Router) Update(objs []*spec.Object) {
 				x.rt, x.scheme = t, "https"
 				used[t] = true
 			}
+		} else if rt.Spec.GRPC {
+			x.rt = r.h2c
 		}
 		ins := instances[spec.KindService+"/"+service]
 		if len(ins) > 0 {
@@ -310,7 +329,7 @@ func (r *Router) Update(objs []*spec.Object) {
 	splits := make(map[string]*splitTurns)
 	gates := make(map[string]*routeGate)
 	for _, rt := range routes {
-		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service)}
+		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service), grpc: rt.Spec.GRPC}
 		if l := rt.Spec.Limits; l != nil {
 			x.timeout = l.BackendTimeout.D()
 			if l.RequestsPerSecond > 0 || l.MaxInFlight > 0 {
@@ -353,11 +372,11 @@ func (r *Router) Update(objs []*spec.Object) {
 }
 
 // transport is the TLS transport for a secret's ca, cert and key.
-func (r *Router) transport(secret string, data map[string]string, serverName string) (*http.Transport, error) {
+func (r *Router) transport(secret string, data map[string]string, serverName string, grpc bool) (*http.Transport, error) {
 	if data == nil {
 		return nil, fmt.Errorf("no secret %q", secret)
 	}
-	key := data["ca"] + "\x00" + data["cert"] + "\x00" + data["key"] + "\x00" + serverName
+	key := tlsKey{data["ca"], data["cert"], data["key"], serverName, grpc}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if t := r.secure[key]; t != nil {
@@ -375,7 +394,18 @@ func (r *Router) transport(secret string, data map[string]string, serverName str
 		}
 		tc.Certificates = []tls.Certificate{cert}
 	}
-	t := newTransport(tc)
+	t := r.cfg.newTransport(tc)
+	if grpc {
+		t.Protocols = new(http.Protocols)
+		t.Protocols.SetHTTP2(true)
+		// A peer with no ALPN must never receive the RPC over HTTP/1.
+		tc.VerifyConnection = func(cs tls.ConnectionState) error {
+			if cs.NegotiatedProtocol != "h2" {
+				return errors.New("gRPC backend did not negotiate HTTP/2")
+			}
+			return nil
+		}
+	}
 	r.secure[key] = t
 	return t, nil
 }
@@ -424,6 +454,18 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "No service here.", http.StatusNotFound)
 		return
 	}
+	if matched.grpc {
+		if req.ProtoMajor != 2 || req.Method != http.MethodPost {
+			http.Error(w, "gRPC requires HTTP/2 POST.", http.StatusBadRequest)
+			return
+		}
+		media, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+		codec, tagged := strings.CutPrefix(media, "application/grpc+")
+		if err != nil || media != "application/grpc" && !(tagged && codec != "") {
+			http.Error(w, "Expected application/grpc.", http.StatusUnsupportedMediaType)
+			return
+		}
+	}
 	if gate := matched.gate; gate != nil {
 		if !gate.enter() {
 			w.Header().Set("Retry-After", "1")
@@ -453,7 +495,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// buffered body (a log or metrics push). Never replay a stream.
 	bodiless := req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
 	var body []byte
-	if !bodiless && req.ContentLength > 0 && req.ContentLength <= maxReplay {
+	if !matched.grpc && !bodiless && req.ContentLength > 0 && req.ContentLength <= maxReplay {
 		b, err := io.ReadAll(io.LimitReader(req.Body, req.ContentLength))
 		req.Body.Close()
 		if err != nil {
@@ -467,10 +509,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		body = b
 	}
 	repeatable := bodiless && (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions)
-	retry := repeatable || (matched.canary == nil && (bodiless || body != nil))
+	retry := repeatable || (!matched.grpc && matched.canary == nil && (bodiless || body != nil))
 	transport := rt.rt
-	if t, ok := transport.(*http.Transport); ok && matched.canary != nil && !repeatable {
-		write := &splitWrite{transport: t}
+	if t, ok := transport.(*http.Transport); ok && (matched.grpc || matched.canary != nil) && !repeatable {
+		write := &singleWrite{transport: t}
 		defer write.close() // after the proxy finishes streaming the response
 		transport = write
 	}
@@ -525,6 +567,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target)
 				pr.Out.Host = req.Host
+				if matched.grpc {
+					pr.Out.Header.Set("Te", "trailers")
+				}
 				pr.SetXForwarded()
 			},
 			Transport:     transport,

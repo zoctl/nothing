@@ -369,6 +369,7 @@ type RouteSpec struct {
 	CanaryPercent int          `json:"canaryPercent,omitempty"`
 	CanarySteps   []CanaryStep `json:"canarySteps,omitempty"`
 	Port          string       `json:"port,omitempty"`
+	GRPC          bool         `json:"grpc,omitempty"`
 	BackendTLS    string       `json:"backendTLS,omitempty"`
 	ServerName    string       `json:"serverName,omitempty"`
 	Limits        *RouteLimits `json:"limits,omitempty"`
