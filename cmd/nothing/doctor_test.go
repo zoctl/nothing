@@ -33,6 +33,11 @@ func doctorCluster() map[string]string {
 
 func runDoctor(t *testing.T, responses map[string]string, args ...string) (string, error) {
 	t.Helper()
+	return runDiagnostic(t, responses, "doctor", args...)
+}
+
+func runDiagnostic(t *testing.T, responses map[string]string, cmd string, args ...string) (string, error) {
+	t.Helper()
 	seen := map[string]bool{}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
@@ -49,7 +54,12 @@ func runDoctor(t *testing.T, responses map[string]string, args ...string) (strin
 	})
 	c := &api.Client{Addrs: []string{"http://cluster"}, Token: "private-data", HTTP: &http.Client{Transport: handlerTransport{h}}}
 	var out bytes.Buffer
-	err := doctor(t.Context(), &out, c, args)
+	var err error
+	if cmd == "doctor" {
+		err = doctor(t.Context(), &out, c, args)
+	} else {
+		err = diagnose(t.Context(), &out, c, cmd, args)
+	}
 	if strings.Contains(out.String()+fmt.Sprint(err), "private-data") {
 		t.Fatal("private data in output or error")
 	}

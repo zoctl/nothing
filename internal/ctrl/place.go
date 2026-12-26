@@ -202,6 +202,12 @@ func (v *View) place(owner string, t *spec.Template) (node string, ports map[str
 }
 
 func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]bool) (node string, ports map[string]int, why string) {
+	return v.rankPlacement(owner, t, reserved, nil)
+}
+
+// The optional trace records exactly the filters and final order used for
+// one new assignment. Don't pay for a per-node report on the controller path.
+func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string]bool, trace map[string]NodeFit) (node string, ports map[string]int, why string) {
 	type cand struct {
 		name      string
 		score     int
@@ -245,27 +251,25 @@ func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]b
 			}
 			return h
 		})
+		switch {
+		case r != "":
+		case reserved[name]:
+			r = "reserved for maintenance"
+		case h.siblings > 0 && t.Placement.Spread == "node":
+			r = "one per node"
+		case key != "" && occupied[unknownDomain]:
+			r = "waiting for node loss to commit"
+		case key != "":
+			if value := NodeLabels(n)[key]; occupied[value] {
+				r = "failure domain " + key + "=" + value + " already in use"
+			}
+		}
 		if r != "" {
 			reasons[r]++
-			continue
-		}
-		if reserved[name] {
-			reasons["reserved for maintenance"]++
-			continue
-		}
-		if h.siblings > 0 && t.Placement.Spread == "node" {
-			reasons["one per node"]++
-			continue
-		}
-		if key != "" {
-			if occupied[unknownDomain] {
-				reasons["waiting for node loss to commit"]++
-				continue
+			if trace != nil {
+				trace[name] = rejection(n, t, h, r)
 			}
-			if value := NodeLabels(n)[key]; occupied[value] {
-				reasons["failure domain "+key+"="+value+" already in use"]++
-				continue
-			}
+			continue
 		}
 		c := cand{name: name, score: h.siblings * 100}
 		if len(t.Placement.Prefer) > 0 && t.Placement.Prefer.Matches(NodeLabels(n)) {
@@ -301,6 +305,11 @@ func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]b
 		}
 		return a.total < b.total
 	})
+	if trace != nil {
+		for i, c := range cands {
+			trace[c.name] = NodeFit{Node: c.name, Rank: i + 1}
+		}
+	}
 	node = cands[0].name
 	return node, v.ports(node, t), ""
 }

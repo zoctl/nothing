@@ -78,7 +78,11 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 // Keep the HTTP status (including main's 401 hint), not the response
 // body or a transport error containing a URL.
 func doctorReadError(what string, err error) error {
-	msg := "doctor: could not read " + what
+	return diagnosticReadError("doctor", what, err)
+}
+
+func diagnosticReadError(cmd, what string, err error) error {
+	msg := cmd + ": could not read " + what
 	var ae *api.Error
 	if errors.As(err, &ae) {
 		return &api.Error{Status: ae.Status, Message: msg}
@@ -162,12 +166,7 @@ func (r *doctorReport) checkService(s *spec.Service, nodes map[string]*spec.Node
 	if s.Spec.Every {
 		// As in maintenanceHealth, count eligible nodes before checking
 		// resources: a node without room is a missing copy.
-		want = 0
-		for _, n := range nodes {
-			if n.Status.Ready && !n.Spec.Drain && !n.Spec.Unschedulable && s.Spec.Placement.Nodes.Matches(ctrl.NodeLabels(n)) {
-				want++
-			}
-		}
+		want = eligibleNodes(s, nodes)
 	}
 	if doctorUnplaced(status.Message) || (s.Spec.Every && status.Replicas < want && status.Message != "") {
 		r.add("unplaced", s.Ref(), "unable to place a copy")
@@ -175,6 +174,16 @@ func (r *doctorReport) checkService(s *spec.Service, nodes map[string]*spec.Node
 	if status.Replicas != want || status.Updated != want || status.Ready != want {
 		r.add("rollout", s.Ref(), fmt.Sprintf("want %d, running %d, updated %d, ready %d", want, status.Replicas, status.Updated, status.Ready))
 	}
+}
+
+func eligibleNodes(s *spec.Service, nodes map[string]*spec.Node) int {
+	count := 0
+	for _, n := range nodes {
+		if n.Status.Ready && !n.Spec.Drain && !n.Spec.Unschedulable && s.Spec.Placement.Nodes.Matches(ctrl.NodeLabels(n)) {
+			count++
+		}
+	}
+	return count
 }
 
 // Match the scheduler messages counted by nothing_unplaced.

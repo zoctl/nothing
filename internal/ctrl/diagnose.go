@@ -1,0 +1,157 @@
+package ctrl
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+// NodeCapacity counts claims, not live use. Zero reported capacity means
+// unknown, not a hard limit of zero. Missing nodes can still have claims.
+type NodeCapacity struct {
+	Node           string `json:"node"`
+	State          string `json:"state"`
+	Maintenance    bool   `json:"reservedForMaintenance"`
+	CPU            int    `json:"cpu"`
+	ReservedCPU    int    `json:"reservedCPU"`
+	Memory         int    `json:"memory"`
+	ReservedMemory int    `json:"reservedMemory"`
+	FreePorts      int    `json:"freeDynamicPorts"`
+}
+
+func (v *View) claims() map[string]*held {
+	on := make(map[string]*held, len(v.Nodes))
+	for name := range v.Nodes {
+		on[name] = &held{}
+	}
+	for _, in := range v.Instances {
+		if !holds(in) {
+			continue
+		}
+		name := in.Spec.Node
+		if on[name] == nil {
+			on[name] = &held{}
+		}
+		on[name].add(in, "")
+	}
+	return on
+}
+
+func (v *View) Capacity() []NodeCapacity {
+	reserved := v.maintenanceReservations()
+	on := v.claims()
+	rows := make([]NodeCapacity, 0, len(on))
+	for _, name := range sorted(on) {
+		h := on[name]
+		row := NodeCapacity{Node: name, State: "missing", Maintenance: reserved[name], ReservedCPU: h.cpu, ReservedMemory: h.mem}
+		if n := v.Nodes[name]; n != nil {
+			row.CPU, row.Memory = n.Status.CPU, n.Status.Memory
+			switch {
+			case !n.Status.Ready:
+				row.State = "not ready"
+			case n.Spec.Drain:
+				row.State = "draining"
+			case n.Spec.Unschedulable:
+				row.State = "cordoned"
+			default:
+				row.State = "ready"
+			}
+			row.FreePorts = PortMax - PortMin + 1
+			for p := range h.ports {
+				if p >= PortMin && p <= PortMax {
+					row.FreePorts--
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// NodeFit is either the first rejection, the one-based rank among nodes
+// that fit, or (for every) an unranked fit or an existing assignment.
+type NodeFit struct {
+	Node     string `json:"node"`
+	Rejected string `json:"rejected,omitempty"`
+	Hint     string `json:"hint,omitempty"`
+	Rank     int    `json:"rank,omitempty"`
+	Assigned bool   `json:"assigned,omitempty"`
+}
+
+// Report only the first blocker, not a promise that clearing it is enough.
+func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
+	f := NodeFit{Node: n.Name, Rejected: reason}
+	switch {
+	case reason == "not enough cpu":
+		f.Hint = fmt.Sprintf("short by %d millicores; check reservations and node size", h.cpu+t.Resources.CPU-n.Status.CPU)
+	case reason == "not enough memory":
+		f.Hint = fmt.Sprintf("short by %d MiB; check reservations and node size", h.mem+t.Resources.Memory-n.Status.Memory)
+	case reason == "not ready":
+		f.Hint = "check agent health and connectivity"
+	case reason == "cordoned":
+		f.Hint = "check the drain or cordon before accepting new work"
+	case reason == "labels don't match":
+		f.Hint = "compare placement.nodes with the node labels"
+	case reason == "one per node":
+		f.Hint = "add another matching node"
+	case strings.HasPrefix(reason, "failure domain "):
+		f.Hint = "use a node in a different failure domain"
+	case strings.HasPrefix(reason, "missing failure domain label "):
+		f.Hint = "check the node's failure domain label"
+	case reason == "reserved for maintenance":
+		f.Hint = "wait for maintenance to release this host"
+	case reason == "waiting for node loss to commit":
+		f.Hint = "check quorum and node health"
+	case strings.HasPrefix(reason, "port "):
+		f.Hint = "check existing claims or request a dynamic port"
+	case reason == "no free ports":
+		f.Hint = "free ports in the dynamic range"
+	case strings.HasPrefix(reason, "no volume "):
+		f.Hint = "check the agent's volume configuration"
+	case strings.HasPrefix(reason, "no "):
+		f.Hint = "check the agent's available runtimes"
+	}
+	return f
+}
+
+// ExplainPlacement considers one more copy, not whether the controller
+// wants one. Existing stable ordinals are never candidates for relocation.
+func (v *View) ExplainPlacement(owner string, t *spec.Template, every bool) []NodeFit {
+	var reserved map[string]bool
+	if strings.HasPrefix(owner, spec.KindJob+"/") {
+		reserved = v.maintenanceReservations()
+	}
+	fits := make([]NodeFit, 0, len(v.Nodes))
+	if !every {
+		trace := make(map[string]NodeFit, len(v.Nodes))
+		v.rankPlacement(owner, t, reserved, trace)
+		for _, name := range sorted(trace) {
+			fits = append(fits, trace[name])
+		}
+		return fits
+	}
+	// Every checks each host independently. Don't reject an existing copy
+	// because it holds its own ports or memory.
+	assigned := map[string]bool{}
+	usage := v.claims()
+	for _, in := range v.Instances {
+		if in.Owner == owner && running(in) {
+			assigned[in.Spec.Node] = true
+		}
+	}
+	for _, name := range sorted(v.Nodes) {
+		f := NodeFit{Node: name, Assigned: assigned[name]}
+		switch {
+		case f.Assigned:
+		case reserved[name]:
+			f = rejection(v.Nodes[name], t, usage[name], "reserved for maintenance")
+		default:
+			if reason := fitsOnNode(v.Nodes[name], t, func() *held { return usage[name] }); reason != "" {
+				f = rejection(v.Nodes[name], t, usage[name], reason)
+			}
+		}
+		fits = append(fits, f)
+	}
+	return fits
+}

@@ -247,6 +247,46 @@ read exits 1 with an error on stderr and no partial report on stdout.
 `Raft` or `cluster`) and `detail`. `findings` is `[]` when healthy.
 Neither format prints specs, status messages or job output.
 
+## Placement and dependencies
+
+```sh
+nothing why-pending
+nothing explain service web
+nothing explain job build
+nothing explain instance web-7f3a1
+nothing capacity -o json
+nothing dependencies service web
+```
+
+These read-only commands accept `-o json`. They check that the answering
+server reports `caught_up` before reading the objects. Reads can span
+changes. A read failure exits nonzero without a partial report. A wait or
+rejection isn't an error. Use `doctor` for a health check with an exit code.
+
+- `why-pending` lists reported placement and startup waits, including
+  pending retries, changes awaiting controller status and stable instances
+  waiting to restart in place. Check `doctor` for running but unready copies.
+- `explain service` and `explain job` use this CLI's scheduler to try one
+  more copy against current claims. Rank 1 would win. A rejected node shows
+  the first blocker and a hint, including any CPU or memory shortfall.
+  Clearing one blocker can reveal another. This isn't a record of a past
+  decision or a prediction of rollout, retry or queue order. `every` checks
+  hosts separately without ranking them; existing assignments include stops
+  still in progress. Maintenance jobs use their own checks instead.
+- `explain instance` shows the assignment, node health, owner generation
+  and restarts. A stable ordinal waits for its node, even if a new ordinal
+  could fit elsewhere.
+- `capacity` shows reservations, not measured usage: millicores and MiB
+  held against each node's totals (`?` or JSON zero means unknown), free
+  ports in the scheduler's dynamic range, and maintenance reservations
+  against ordinary jobs. Stopping instances still hold resources. Stable
+  ordinals keep their claims even on a missing node. The CLI uses its local
+  clock for maintenance expiry. Free ports aren't a check of OS listeners.
+- `dependencies service` lists Secret and Config names from template
+  references, volume names, and Routes pointing to the service as primary
+  or canary. It doesn't read those Secrets or Configs, check their keys,
+  or infer dependencies from application traffic.
+
 ## Resilience
 
 `nothing resilience` tests losing each node in turn.
