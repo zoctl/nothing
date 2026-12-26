@@ -135,30 +135,16 @@ func (obs *scaleObservation) sample(ctx context.Context, c *api.Client, s *spec.
 			return err
 		}
 	}
-	// Bracket all readings with membership and Service reads. A replacement
-	// can have the same name, and labels don't advance the generation.
-	after, err := scaleMembers(ctx, c, s, stable)
-	if err != nil {
+	if err := recheckScaleMembers(ctx, c, s, cur, stable, members); err != nil {
 		return err
-	}
-	if !maps.Equal(members, after) {
-		return fmt.Errorf("%s instances changed during sampling", s.Ref())
-	}
-	var now spec.Object
-	if _, err := c.Get(ctx, "/v1/objects/"+s.Ref(), &now); err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(*cur, now) {
-		return fmt.Errorf("%s changed during sampling", s.Ref())
 	}
 	var cores float64
 	for name, a := range first {
-		b := last[name]
-		dt := b.at.Sub(a.at)
-		if time.Since(b.at) > scaleFresh || dt < sample/2 || dt-sample > scaleFresh || b.id != a.id || b.usec < a.usec {
-			return fmt.Errorf("%s: stale CPU readings, cgroup changed or counter reset", name)
+		used, err := last[name].coresSince(name, a, sample)
+		if err != nil {
+			return err
 		}
-		cores += float64(b.usec-a.usec) / 1e6 / dt.Seconds()
+		cores += used
 	}
 	reserved := float64(s.Spec.Resources.CPU) * float64(len(members)) / 1000
 	util := 100 * cores / reserved
@@ -172,6 +158,26 @@ func (obs *scaleObservation) sample(ctx context.Context, c *api.Client, s *spec.
 		if m.ready.After(obs.stableSince) {
 			obs.stableSince = m.ready
 		}
+	}
+	return nil
+}
+
+// Bracket all readings with membership and Service reads. A replacement
+// can have the same name, and labels don't advance the generation.
+func recheckScaleMembers(ctx context.Context, c *api.Client, s *spec.Service, cur *spec.Object, stable time.Duration, members map[string]scaleMember) error {
+	after, err := scaleMembers(ctx, c, s, stable)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(members, after) {
+		return fmt.Errorf("%s instances changed during sampling", s.Ref())
+	}
+	var now spec.Object
+	if _, err := c.Get(ctx, "/v1/objects/"+s.Ref(), &now); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(*cur, now) {
+		return fmt.Errorf("%s changed during sampling", s.Ref())
 	}
 	return nil
 }
@@ -218,9 +224,18 @@ func scaleMembers(ctx context.Context, c *api.Client, s *spec.Service, stable ti
 const scaleFresh = 10 * time.Second
 
 type scaleCounter struct {
-	at   time.Time
-	id   string
-	usec uint64
+	at     time.Time
+	id     string
+	usec   uint64
+	memory *uint64
+}
+
+func (b scaleCounter) coresSince(name string, a scaleCounter, sample time.Duration) (float64, error) {
+	dt := b.at.Sub(a.at)
+	if time.Since(b.at) > scaleFresh || dt < sample/2 || dt-sample > scaleFresh || b.id != a.id || b.usec < a.usec {
+		return 0, fmt.Errorf("%s: stale CPU readings, cgroup changed or counter reset", name)
+	}
+	return float64(b.usec-a.usec) / 1e6 / dt.Seconds(), nil
 }
 
 func scaleCounters(ctx context.Context, c *api.Client, members map[string]scaleMember) (map[string]scaleCounter, error) {
@@ -253,7 +268,7 @@ func scaleCounters(ctx context.Context, c *api.Client, members map[string]scaleM
 				return nil, fmt.Errorf("%s: stale CPU sample or clock skew", in.Name)
 			}
 			seen[cpu.ID] = true
-			counters[in.Name] = scaleCounter{cpu.Time, cpu.ID, *cpu.UsageUsec}
+			counters[in.Name] = scaleCounter{at: cpu.Time, id: cpu.ID, usec: *cpu.UsageUsec, memory: in.CgroupMemory}
 		}
 	}
 	if len(counters) != len(members) {

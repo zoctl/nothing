@@ -265,6 +265,46 @@ failed read, changed generation, missing current status or a short healthy
 observation at the deadline isn't a reason to roll back. If the write loses
 its reply, check the generation before doing anything else.
 
+## Size a Service
+
+```sh
+nothing recommend web
+nothing recommend -interval 1m -count 60 -o json web > web-sizing.json
+```
+
+`recommend` watches a fixed-replica Service and suggests CPU and memory
+[reservations](objects.md#resources) per replica. It only reads. Start it
+before a representative load. It takes a baseline and then 20 to 1440
+intervals (`-count`, default 20), waiting 5s to 5m between reads
+(`-interval`, default 30s). Allow about ten minutes with the defaults.
+Each read of `/v1/top` asks every ready agent. Don't run a copy for every
+Service at once.
+
+The Service and all its replicas must be stable and ready for at least two
+minutes before the first reading. As with [autoscaling](#autoscale-a-service),
+use one run per instance in a managed Linux cgroup v2, with synchronized
+clocks. Enable memory accounting and upgrade servers and supervisors first.
+A missing, zero or stale counter or memory reading, a replaced cgroup or
+a change seen when the CLI rechecks the Service and its instances at the
+end discards the window. Equal positive CPU counters mean idle. Reads can
+lag the leader. No samples are stored in Raft.
+
+`-o json` includes the history, starting with a memory-only baseline.
+Each point has the CLI read time and the highest `memory.current` in bytes
+(including page cache, not `top`'s process RSS). After the baseline it also
+has the highest average CPU in millicores over that interval. The two maxima
+can come from different replicas.
+
+- CPU uses the nearest-rank 95th percentile of those interval maxima.
+  Memory uses the highest reading, baseline included. Both add 25% and
+  round up to whole millicores (minimum 10) or MiB.
+- The report omits a suggestion above an explicit limit, CPU when p95 is
+  idle, and memory if it would introduce or lower a hard cap. Check the
+  notes before editing the manifest. Short bursts between readings, startup
+  demand and work blocked by existing limits can all be missed. Check node
+  capacity and any CPU autoscaling target before rolling out a change. A
+  first reservation below 1000m reduces the default Linux CPU share.
+
 ## Autoscale a Service
 
 ```sh

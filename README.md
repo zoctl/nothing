@@ -28,9 +28,10 @@ kinds, no pods or deployments, no CRDs.
 The cluster writes `Node`, `Instance` and `Run` objects itself.
 
 Runs are processes (`exec`) or containers: containerd through `ctr` on
-Linux, and Apple's `container` on macOS. An instance's `resources` place
-it, and on Linux a cgroup holds it to them: memory is a hard cap, CPU a
-share, and `limit` caps CPU or lets memory burst.
+Linux, and Apple's `container` on macOS. An instance can reserve CPU,
+memory, disk space and IOPS for placement. Linux cgroups enforce only CPU
+and memory: memory is a hard cap, CPU a share, and `limit` caps CPU or lets
+memory burst.
 
 ## Install
 
@@ -88,7 +89,7 @@ other way.
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement, node pressure, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, build artifacts, push hooks, GitHub commit status and PR previews |
 | [docs/web.md](docs/web.md) | private operator UI, placement, Git drift, backup drills, Secret rotation checks, events, health graphs, logs and changes |
-| [docs/cli.md](docs/cli.md) | the commands, Git drift and sync, autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
+| [docs/cli.md](docs/cli.md) | the commands, Git drift and sync, Service sizing and autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups, growth limits and estimated hourly budgets |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |

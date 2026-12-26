@@ -36,12 +36,13 @@ type Usage struct {
 // InstanceUsage is what one instance's processes use. Procs is 0 when
 // they can't be seen from the node (Apple's container runs a VM).
 type InstanceUsage struct {
-	Name      string     `json:"name"`
-	UID       uint64     `json:"uid"`
-	CPU       float64    `json:"cpu"`    // live process sum for display, not a cumulative counter
-	Memory    uint64     `json:"memory"` // resident bytes
-	Procs     int        `json:"procs"`
-	CgroupCPU *CgroupCPU `json:"cgroupCPU,omitempty"`
+	Name         string     `json:"name"`
+	UID          uint64     `json:"uid"`
+	CPU          float64    `json:"cpu"`    // live process sum for display, not a cumulative counter
+	Memory       uint64     `json:"memory"` // resident bytes
+	Procs        int        `json:"procs"`
+	CgroupCPU    *CgroupCPU `json:"cgroupCPU,omitempty"`
+	CgroupMemory *uint64    `json:"cgroupMemory,omitempty"` // memory.current in bytes, including cache
 }
 
 // proc is one process in the node's table.
@@ -224,7 +225,7 @@ func attribute(runs []runProc, procs []proc) []InstanceUsage {
 	for _, name := range order {
 		a := accs[name]
 		if a.run.cg != nil && a.Procs > 0 {
-			a.CgroupCPU = sampleCgroup(a.run, a.seen, byPid)
+			a.CgroupCPU, a.CgroupMemory = sampleCgroup(a.run, a.seen, byPid)
 		}
 		out = append(out, a.InstanceUsage)
 	}

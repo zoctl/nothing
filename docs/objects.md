@@ -435,6 +435,9 @@ the supervisor also enforces these two resources:
 | `limit.memory` | a cap above the reservation, for a run that bursts: it's placed by `memory` and killed past this |
 | `limit.cpu` | a cap: throttled past it, idle node or not |
 
+Use [`nothing recommend`](cli.md#size-a-service) to estimate CPU and memory
+reservations for a Service from a window of cgroup readings.
+
 An instance without `resources` has no cap. Every run of an instance,
 sidecars too, shares its cgroup, and anything a run starts stays in it:
 the agent gives each instance one under its node's (`/nothing/<node>/`,

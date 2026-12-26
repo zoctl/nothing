@@ -48,6 +48,19 @@ func TestTopCgroupCPU(t *testing.T) {
 	if first.CPU != 9 || first.Procs != 2 || c == nil || c.ID == "" || c.Time.Before(before) || c.UsageUsec == nil || *c.UsageUsec != 10000000 {
 		t.Fatalf("first: %+v, counter %+v", first, c)
 	}
+	if first.CgroupMemory != nil {
+		t.Fatal("missing memory.current reported")
+	}
+	for _, raw := range []string{"-1", "1 2", "max", "18446744073709551616", "0", "4294967296\n"} {
+		if err := os.WriteFile(filepath.Join(g.dir, "memory.current"), []byte(raw), 0644); err != nil {
+			t.Fatal(err)
+		}
+		got := read(main)
+		want, ok := map[string]uint64{"0": 0, "4294967296\n": 1 << 32}[raw]
+		if got.CgroupCPU == nil || (got.CgroupMemory != nil) != ok || ok && *got.CgroupMemory != want {
+			t.Fatalf("memory.current %q: %+v", raw, got)
+		}
+	}
 	// The worker exited. The process sum drops but cpu.stat keeps its work.
 	write("usage_usec 12000001\n")
 	second := read(main)
@@ -74,7 +87,7 @@ func TestTopCgroupCPU(t *testing.T) {
 		main.cgroup + main.cgroup,
 		"0::/nothing/n1/web/nothing-web-main/other",
 	} {
-		if got := read(main, proc{pid: 12, ppid: 10, cgroup: cg}); got.CgroupCPU != nil || got.Procs != 2 {
+		if got := read(main, proc{pid: 12, ppid: 10, cgroup: cg}); got.CgroupCPU != nil || got.CgroupMemory != nil || got.Procs != 2 {
 			t.Errorf("ambiguous %q: %+v", cg, got)
 		}
 	}

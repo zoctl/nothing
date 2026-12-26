@@ -23,16 +23,16 @@ type CgroupCPU struct {
 // Inode numbers can recur across boots. Don't pair samples across agents.
 var counterSession = sync.OnceValue(rand.Text)
 
-func sampleCgroup(r runProc, seen map[int]bool, byPID map[int]*proc) *CgroupCPU {
+func sampleCgroup(r runProc, seen map[int]bool, byPID map[int]*proc) (*CgroupCPU, *uint64) {
 	// The looser matches used for display aren't proof that all the work
 	// belongs to the one managed v2 run. Never open paths from /proc.
 	if r.exec && !seen[r.pid] {
-		return nil
+		return nil, nil
 	}
 	want := "0::" + r.cg.path(r.id)
 	for pid := range seen {
 		if strings.TrimSuffix(byPID[pid].cgroup, "\n") != want {
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -42,22 +42,30 @@ func sampleCgroup(r runProc, seen map[int]bool, byPID map[int]*proc) *CgroupCPU 
 	leaf := filepath.Join(dir, r.id)
 	instance, err := os.Lstat(dir)
 	if err != nil || !instance.IsDir() {
-		return nil
+		return nil, nil
 	}
 	run, err := os.Lstat(leaf)
 	if err != nil || !run.IsDir() {
-		return nil
+		return nil, nil
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "cpu.stat"))
 	at := time.Now()
 	if err != nil {
-		return nil
+		return nil, nil
+	}
+	// Read inside the same identity checks. CPU-only users don't require
+	// a memory controller, so keep a missing gauge distinct from zero.
+	var memory *uint64
+	if raw, err := os.ReadFile(filepath.Join(dir, "memory.current")); err == nil {
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil {
+			memory = &n
+		}
 	}
 	if after, err := os.Lstat(leaf); err != nil || !os.SameFile(run, after) {
-		return nil
+		return nil, nil
 	}
 	if after, err := os.Lstat(dir); err != nil || !os.SameFile(instance, after) {
-		return nil
+		return nil, nil
 	}
 	var usage *uint64
 	for line := range strings.SplitSeq(string(b), "\n") {
@@ -66,19 +74,19 @@ func sampleCgroup(r runProc, seen map[int]bool, byPID map[int]*proc) *CgroupCPU 
 			continue
 		}
 		if len(f) != 2 || usage != nil {
-			return nil
+			return nil, nil
 		}
 		n, err := strconv.ParseUint(f[1], 10, 64)
 		if err != nil {
-			return nil
+			return nil, nil
 		}
 		usage = &n
 	}
 	if usage == nil {
-		return nil
+		return nil, nil
 	}
 	s := instance.Sys().(*syscall.Stat_t)
 	t := run.Sys().(*syscall.Stat_t)
 	id := fmt.Sprintf("%s:%d:%d:%d", counterSession(), s.Dev, s.Ino, t.Ino)
-	return &CgroupCPU{ID: id, Time: at, UsageUsec: usage}
+	return &CgroupCPU{ID: id, Time: at, UsageUsec: usage}, memory
 }

@@ -14,7 +14,7 @@ func TestTopPreservesCgroupCounters(t *testing.T) {
 			{"name":"absent","cgroupCPU":{"id":"a"}},
 			{"name":"null","cgroupCPU":{"id":"b","usageUsec":null}},
 			{"name":"zero","cgroupCPU":{"id":"c","usageUsec":0}},
-			{"name":"valid","cgroupCPU":{"id":"d","usageUsec":9007199254740993}}
+			{"name":"valid","cpu":1,"memory":500,"cgroupMemory":4294967296,"cgroupCPU":{"id":"d","usageUsec":9007199254740993}}
 		]}`)
 	})}}
 	s := &Server{cfg: Config{Scheme: "http", HTTP: &http.Client{Transport: m}}}
@@ -32,7 +32,8 @@ func TestTopPreservesCgroupCounters(t *testing.T) {
 	}
 	in := top.Usage.Instances
 	if in[0].CPU != 42 || in[0].CgroupCPU != nil || in[1].CgroupCPU.UsageUsec != nil || in[2].CgroupCPU.UsageUsec != nil ||
-		*in[3].CgroupCPU.UsageUsec != 0 || *in[4].CgroupCPU.UsageUsec != 9007199254740993 {
+		*in[3].CgroupCPU.UsageUsec != 0 || *in[4].CgroupCPU.UsageUsec != 9007199254740993 ||
+		in[0].CgroupMemory != nil || in[4].CgroupMemory == nil || *in[4].CgroupMemory != 1<<32 || in[4].Memory != 500 {
 		t.Fatalf("counter changed in transit: %s", body)
 	}
 }

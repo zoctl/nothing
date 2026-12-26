@@ -50,6 +50,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
+  nothing recommend [-interval 30s] [-count 20] [-o json] SERVICE   sample CPU and memory for sizing
   nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m]
                     [--max-growth N] [--scale-down-delay D] [--scheduled-min 'N=CRON']
                     [--metrics FILE --per-replica NAME=N|--threshold NAME=N] [--apply] SERVICE
@@ -268,6 +269,10 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return deleteCmd(ctx, out, cli(), args)
 	case "guard":
 		return guardRollout(ctx, out, cli(), args)
+	case "recommend":
+		c := cli()
+		c.HTTP.Timeout = 10 * time.Second
+		return recommend(ctx, out, c, args)
 	case "autoscale":
 		c := cli()
 		c.HTTP.Timeout = 10 * time.Second
