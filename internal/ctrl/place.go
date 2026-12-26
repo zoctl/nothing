@@ -24,19 +24,19 @@ func NodeLabels(n *spec.Node) map[string]string {
 	return l
 }
 
-// schedulable nodes take general assignments. A dedicated workspace
-// worker doesn't count toward every-node targets or spare capacity.
+// Dedicated workers don't count toward every-node targets or ordinary spare capacity.
 func schedulable(n *spec.Node) bool {
-	return n.Status.Ready && !n.Spec.Unschedulable && !n.Spec.Drain && n.Status.WorkspaceRun == ""
+	return n.Status.Ready && !n.Spec.Unschedulable && !n.Spec.Drain && n.Status.WorkspaceRun == "" && !n.Status.RecoveryOnly
 }
 
 // fits says why t can't go on n, or "" when it can, given what's already
 // there.
 func (v *View) fits(n *spec.Node, t *spec.Template) string {
-	return v.fitsOnNode(n, t, func() *held { return v.usage(n.Name) })
+	return v.fitsOnNode(n, t, false, func() *held { return v.usage(n.Name) })
 }
 
 const waitingForPlacement = "waiting for placement heartbeat"
+const recoveryReserved = "reserved for node loss"
 
 func needsPlacementHeartbeat(t *spec.Template) bool {
 	return len(t.Placement.Avoid) != 0 || t.Resources.ReservesStorage()
@@ -44,7 +44,7 @@ func needsPlacementHeartbeat(t *spec.Template) bool {
 
 func (v *View) pinPlacement(node string, t *spec.Template) {
 	_, worker := v.WorkerGrants[node]
-	if needsPlacementHeartbeat(t) || worker || v.Nodes[node].Status.WorkspaceRun != "" {
+	if needsPlacementHeartbeat(t) || worker || v.Nodes[node].Status.WorkspaceRun != "" || v.Nodes[node].Status.RecoveryOnly {
 		v.pinNode(node)
 	}
 }
@@ -78,17 +78,20 @@ func (v *View) fitsBeside(n *spec.Node, t *spec.Template, on func() *held) strin
 	if len(t.Placement.DomainKeys()) != 0 {
 		return "can't verify failure domain from one node"
 	}
-	return v.fitsOnNode(n, t, on)
+	return v.fitsOnNode(n, t, false, on)
 }
 
 // fitsOnNode checks local requirements. Ask what the instances hold only
 // when the node itself would do.
-func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) string {
+func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, recovery bool, on func() *held) string {
 	if !n.Status.Ready {
 		return "not ready"
 	}
 	if n.Spec.Unschedulable || n.Spec.Drain {
 		return "cordoned"
+	}
+	if n.Status.RecoveryOnly && !recovery {
+		return recoveryReserved
 	}
 	if pin := n.Status.WorkspaceRun; pin != "" {
 		if t.WorkspaceKey() != pin {
@@ -115,7 +118,7 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 	}
 	// Elections seed Seen from the store. Confirm opt-in offers and
 	// readings with this leader. Offline reports have no clock.
-	if needsPlacementHeartbeat(t) && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
+	if (needsPlacementHeartbeat(t) || n.Status.RecoveryOnly) && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
 		return waitingForPlacement
 	}
 	for _, condition := range t.Placement.Avoid {
@@ -312,12 +315,12 @@ func (v *View) place(owner string, t *spec.Template) (node string, ports map[str
 }
 
 func (v *View) placeExcept(owner string, t *spec.Template, reserved map[string]bool) (node string, ports map[string]int, why string) {
-	return v.rankPlacement(owner, t, reserved, nil)
+	return v.rankPlacement(owner, t, reserved, false, nil)
 }
 
 // The optional trace records exactly the filters and final order used for
 // one new assignment. Don't pay for a per-node report on the controller path.
-func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string]bool, trace map[string]NodeFit) (node string, ports map[string]int, why string) {
+func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string]bool, recovery bool, trace map[string]NodeFit) (node string, ports map[string]int, why string) {
 	type cand struct {
 		name          string
 		score         int
@@ -345,7 +348,7 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
 		h := none
-		r := v.fitsOnNode(n, t, func() *held {
+		r := v.fitsOnNode(n, t, recovery, func() *held {
 			if on == nil {
 				on = make(map[string]*held, len(v.Nodes))
 				for _, in := range v.Instances {
@@ -434,6 +437,10 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
 		a, b := cands[i], cands[j]
+		// Keep the reserve available for a replacement with no other fit.
+		if recovery && v.Nodes[a.name].Status.RecoveryOnly != v.Nodes[b.name].Status.RecoveryOnly {
+			return !v.Nodes[a.name].Status.RecoveryOnly
+		}
 		if a.score != b.score {
 			return a.score < b.score
 		}

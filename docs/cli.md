@@ -275,7 +275,8 @@ owner, and how many ready replicas the owner would keep (`remaining`)
 against `minAvailable`. Check `requested: false` before approving.
 
 - `web` must be short of a replica, `priorityClass: high`, with no node
-  that fits. The leader simulates placement after the named stop, including
+  that fits and no pending [node loss replacement](objects.md#recovery-nodes).
+  The leader simulates placement after the named stop, including
   earlier high-priority Services. `web` must get the freed slot.
 - `cache` must have [opted in](objects.md#placement), be fully ready and
   keep at least its floor. Both Services need fixed, current replicas, all
@@ -862,6 +863,10 @@ fall below `minAvailable`, lose a mounted volume or leave a replica unplaced.
 `--require-quorum` gates only on voter count, for control upgrades where
 workloads stay up.
 
+The simulator tries [recovery nodes](objects.md#recovery-nodes) after
+ordinary nodes for lost replicas. `capacity` marks them `recovery only`.
+They don't count toward spare percentages, even when empty.
+
 `nothing resilience --lose-domain rack=east --minimum-spare 20%` requires
 at least 20% of both CPU and memory to remain unreserved after placing
 replacements. To check storage offers too, set separate minimums:
@@ -1163,7 +1168,8 @@ nothing snapshot recover -isolated -in backup.enc -key-file recovery.key \
   under the fresh token, advancing its generation. Without Secrets there's
   no way to authenticate the old token. This doesn't rotate credentials
   inside Secrets, Configs, KV data or workload specs.
-- Recovery clears Node statuses, disables [staged canaries](network.md#stage-a-canary),
+- Recovery clears Node statuses and pending Service replacement counts,
+  disables [staged canaries](network.md#stage-a-canary),
   marks unfinished and lost Instances stopped in the copy, and cancels
   unfinished maintenance Jobs. Fixed splits and stable
   node bindings remain. If the backup has Pools, recovery refuses unless

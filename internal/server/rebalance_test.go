@@ -58,7 +58,7 @@ spec:
 	move := func() (*ctrl.View, []store.Op) {
 		t.Helper()
 		v, ops := plan()
-		if len(ops) != 2 || !v.Atomic || !v.ResourceMove || len(v.PlacementNodes) != 2 || s.checkPlacement(v) != nil {
+		if len(ops) != 2 || !v.Atomic || !v.CheckPlacementIndex || len(v.PlacementNodes) != 2 || s.checkPlacement(v) != nil {
 			t.Fatalf("expected a checked pair of writes, got %d ops, nodes %v", len(ops), v.PlacementNodes)
 		}
 		return v, ops

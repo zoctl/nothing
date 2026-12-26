@@ -1026,6 +1026,9 @@ func rowsWithServices(kind, title string, objs []*spec.Object, services map[stri
 			} else if n.Spec.Unschedulable {
 				ready += ",cordoned"
 			}
+			if n.Status.RecoveryOnly {
+				ready += ",recovery-only"
+			}
 			row(n.Name, ready, n.Status.IP, strings.Join(n.Status.Runtimes, ","), dash(strings.Join(n.Status.Limits, ",")), n.Status.OS+"/"+n.Status.Arch,
 				dash(n.Status.Version), dash(n.Status.SupervisorVersion), dash(n.Status.InstalledVersion),
 				dash(spec.Selector(n.Labels).String()), dash(n.Status.Message))

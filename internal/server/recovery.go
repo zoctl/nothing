@@ -55,11 +55,23 @@ func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (
 // Keep the specs (including stable node bindings) and completed job output.
 func resetRecoveryStatus(st *store.Store, b *store.Batch) error {
 	const reason = "cluster recovered from snapshot"
-	for _, kind := range []string{spec.KindNode, spec.KindInstance, spec.KindJob, spec.KindRoute} {
+	for _, kind := range []string{spec.KindNode, spec.KindInstance, spec.KindJob, spec.KindRoute, spec.KindService} {
 		objects, _ := st.List(kind, nil)
 		for _, o := range objects {
 			var status any
 			switch kind {
+			case spec.KindService:
+				// Pending replacements belong to the old inventory. Preserve
+				// other status, including fields from a newer server.
+				var fields map[string]json.RawMessage
+				if len(o.Status) != 0 && json.Unmarshal(o.Status, &fields) != nil {
+					return errors.New("invalid Service status in checkpoint")
+				}
+				if _, ok := fields["recovering"]; !ok {
+					continue
+				}
+				delete(fields, "recovering")
+				status = fields
 			case spec.KindRoute:
 				if len(o.Status) == 0 {
 					continue

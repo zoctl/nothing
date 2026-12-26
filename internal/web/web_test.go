@@ -150,7 +150,7 @@ const job = {kind:"Job", name:"patch", generation:2, version:5,
 const check = {kind:"Instance", name:"check", owner:"Job/patch", spec:{generation:2, node:"a"}};
 state = {Node:[{kind:"Node", name:"b", spec:{drain:true}},
     {kind:"Node", name:"a", spec:{unschedulable:true}, status:{ready:true, address:"leader", version:"v2",
-      supervisorVersion:"v1", installedVersion:"<v2>", idleUpgrade:"reports"}}],
+      recoveryOnly:true, supervisorVersion:"v1", installedVersion:"<v2>", idleUpgrade:"reports"}}],
   upgrades:{a:"waiting: status delivery", b:"offline"}, raft:{leader:"leader"},
   Job:[job, {kind:"Job", name:"unrelated", spec:{}}, {...job, name:"old", version:8,
     status:{phase:"failed", message:"<error>", maintenance:{stage:"verify", target:"a", reboot:true}}}],
@@ -165,7 +165,7 @@ assert.match(fields.nav.innerHTML, /href="#Maintenance" class="current"/);
 assert.match(html, /href="#Job\/patch".*Dry run.*running.*1\/2 complete.*Window ends/);
 assert.match(html, /Target .*href="#Node\/b".*preflight.*href="#Instance\/check".* on .*href="#Node\/a"/);
 assert.match(html, /Job\/patch.*Finished maintenance jobs.*Job\/old.*failed.*verify.*reboot required.*&#60;error&#62;/);
-assert.match(html, /Leader.*Cordoned.*waiting: status delivery.*Control: v2.*Supervisor: v1.*Installed: &#60;v2&#62;.*Idle upgrade: reports/);
+assert.match(html, /Leader.*Cordoned.*Recovery only.*waiting: status delivery.*Control: v2.*Supervisor: v1.*Installed: &#60;v2&#62;.*Idle upgrade: reports/);
 assert.match(html, /Draining.*offline.*Supervisor: unknown/);
 assert.doesNotMatch(html, /private|<v2>|<error>|unrelated|data-action="(?!events|capacity)/);
 check.spec.generation++;

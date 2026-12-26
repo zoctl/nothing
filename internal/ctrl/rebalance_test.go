@@ -223,7 +223,7 @@ func TestResourceMoveFilters(t *testing.T) {
 			}
 			ops := Run(v)
 			if tc.block == nil {
-				if !v.ResourceMove || !v.Atomic || len(ops) != 2 || len(v.PlacementNodes) != 2 {
+				if !v.CheckPlacementIndex || !v.Atomic || len(ops) != 2 || len(v.PlacementNodes) != 2 {
 					t.Fatalf("move: %d ops, nodes %v", len(ops), v.PlacementNodes)
 				}
 			} else if len(ops) != 0 {

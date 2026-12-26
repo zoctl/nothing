@@ -40,6 +40,7 @@ type Config struct {
 	Memory         int               // MiB to offer; 0 for no limit
 	Disk           int32             // MiB offered to placement, not free space
 	IOPS           int32
+	RecoveryOnly   bool
 	Pressure       map[string]int // resource to percentage that counts as high pressure
 	Version        string         // running supervisor (also control in standalone mode)
 	DataDir        string         // instances live in <DataDir>/instances
@@ -434,7 +435,7 @@ func (a *Agent) heartbeat() Heartbeat {
 	return Heartbeat{Labels: a.cfg.Labels, Status: spec.NodeStatus{
 		Address: a.cfg.Address, IP: a.cfg.IP, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
-		Disk: a.cfg.Disk, IOPS: a.cfg.IOPS,
+		Disk: a.cfg.Disk, IOPS: a.cfg.IOPS, RecoveryOnly: a.cfg.RecoveryOnly,
 		Limits: a.cg.controllers(), Ready: true,
 		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
 		Pressure:    readPressure(a.cfg.Pressure, a.cfg.DataDir),

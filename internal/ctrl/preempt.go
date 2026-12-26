@@ -27,6 +27,9 @@ func (v *View) PlanPreemption(service, instance string) (Preemption, []store.Op,
 	if high == nil || high.Spec.PriorityClass != "high" || !unplaced(high.Status.Message) || high.Status.Replicas >= high.Spec.ReplicaCount() {
 		return plan, nil, errors.New("need a high priority Service waiting for a replica")
 	}
+	if pendingRecovery(high) > 0 {
+		return plan, nil, errors.New("waiting for node loss recovery")
+	}
 	if victim == nil || !live(victim) || victim.UID == 0 || !strings.HasPrefix(victim.Owner, "Service/") {
 		return plan, nil, errors.New("need a live Service instance")
 	}

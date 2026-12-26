@@ -49,8 +49,8 @@ func TestPressureSampling(t *testing.T) {
 }
 
 func TestStorageHeartbeat(t *testing.T) {
-	a := &Agent{cfg: Config{Disk: 2048, IOPS: 150}}
-	if st := a.heartbeat().Status; st.Disk != 2048 || st.IOPS != 150 {
-		t.Fatal(st.Disk, st.IOPS)
+	a := &Agent{cfg: Config{Disk: 2048, IOPS: 150, RecoveryOnly: true}}
+	if st := a.heartbeat().Status; st.Disk != 2048 || st.IOPS != 150 || !st.RecoveryOnly {
+		t.Fatal(st.Disk, st.IOPS, st.RecoveryOnly)
 	}
 }

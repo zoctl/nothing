@@ -71,6 +71,8 @@ func (v *View) Capacity() []NodeCapacity {
 				row.State = "cordoned"
 			case n.Status.WorkspaceRun != "":
 				row.State = "workspace " + n.Status.WorkspaceRun
+			case n.Status.RecoveryOnly:
+				row.State = "recovery only"
 			default:
 				row.State = "ready"
 			}
@@ -128,6 +130,8 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = "use a node in a different failure domain"
 	case strings.HasPrefix(reason, "missing failure domain label "):
 		f.Hint = "check the node's failure domain label"
+	case reason == recoveryReserved:
+		f.Hint = "use a general node for work other than lost Service replicas"
 	case reason == "reserved for maintenance":
 		f.Hint = "wait for maintenance to release this host"
 	case reason == "waiting for node loss to commit":
@@ -154,7 +158,12 @@ func (v *View) ExplainPlacement(owner string, t *spec.Template, every bool) []No
 	fits := make([]NodeFit, 0, len(v.Nodes))
 	if !every {
 		trace := make(map[string]NodeFit, len(v.Nodes))
-		v.rankPlacement(owner, t, reserved, trace)
+		recovery := false
+		if name, ok := strings.CutPrefix(owner, spec.KindService+"/"); ok {
+			s := v.Services[name]
+			recovery = s != nil && pendingRecovery(s) > 0
+		}
+		v.rankPlacement(owner, t, reserved, recovery, trace)
 		for _, name := range sorted(trace) {
 			fits = append(fits, trace[name])
 		}
@@ -176,7 +185,7 @@ func (v *View) ExplainPlacement(owner string, t *spec.Template, every bool) []No
 		case reserved[name]:
 			f = rejection(v.Nodes[name], t, usage[name], "reserved for maintenance")
 		default:
-			if reason := v.fitsOnNode(v.Nodes[name], t, func() *held { return usage[name] }); reason != "" {
+			if reason := v.fitsOnNode(v.Nodes[name], t, false, func() *held { return usage[name] }); reason != "" {
 				f = rejection(v.Nodes[name], t, usage[name], reason)
 			}
 		}

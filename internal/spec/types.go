@@ -312,7 +312,8 @@ type ServiceStatus struct {
 	Generation uint64 `json:"generation,omitempty"` // the spec the instances are moving to
 	Replicas   int    `json:"replicas"`             // running
 	Ready      int    `json:"ready"`
-	Updated    int    `json:"updated"` // running the current generation
+	Updated    int    `json:"updated"`              // running the current generation
+	Recovering int    `json:"recovering,omitempty"` // lost copies still eligible for a recovery-only node
 	Message    string `json:"message,omitempty"`
 	// Moving is an extra instance started on a preferred node, or on one
 	// that evens the nodes out, to take over from one elsewhere once it's
@@ -455,6 +456,7 @@ type NodeSpec struct {
 }
 
 type NodeStatus struct {
+	RecoveryOnly bool              `json:"recoveryOnly,omitempty"`
 	WorkspaceRun string            `json:"workspaceRun,omitempty"` // reserved for exactly this Run name/UID
 	Address      string            `json:"address"`                // the agent's API, for logs
 	IP           string            `json:"ip"`

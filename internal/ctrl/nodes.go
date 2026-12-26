@@ -26,7 +26,11 @@ func (v *View) SupervisorIdle(name string) bool {
 func nodes(v *View) {
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
+		if n.Status.RecoveryOnly && v.losses == nil && !v.incomplete {
+			v.losses = make(map[string]int)
+		}
 		if n.Status.Ready && v.Now.Sub(v.Seen[name]) > v.TTL {
+			v.ExpiredNodes = append(v.ExpiredNodes, name)
 			n.Status.Ready, n.Status.Since, n.Status.Message = false, v.Now, "missed its heartbeats"
 			save(v, n)
 		}
@@ -39,6 +43,11 @@ func nodes(v *View) {
 		}
 		n := v.Nodes[in.Spec.Node]
 		if n == nil || !n.Status.Ready {
+			if v.losses != nil && live(in) {
+				if name, ok := strings.CutPrefix(in.Owner, spec.KindService+"/"); ok && v.recoverable(v.Services[name], in) {
+					v.losses[name]++
+				}
+			}
 			in.Status.Phase, in.Status.Ready, in.Status.Finished = spec.PhaseLost, false, v.Now
 			in.Status.Message = "node " + in.Spec.Node + " is down"
 			if n == nil {

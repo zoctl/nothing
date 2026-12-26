@@ -491,7 +491,7 @@ func (s *Server) tick(ctx context.Context) error {
 		return nil
 	}
 	b := &store.Batch{Ops: ops, Atomic: v.Atomic}
-	if len(v.PlacementNodes) != 0 || len(v.DisruptionServices) != 0 {
+	if v.CheckPlacementIndex || len(v.PlacementNodes) != 0 || len(v.DisruptionServices) != 0 {
 		b.BeforeAppend = func() error { return s.checkPlacement(v) }
 	}
 	r, err := s.apply(ctx, b)
@@ -521,6 +521,14 @@ func (s *Server) checkPlacement(v *ctrl.View) error {
 		if n == nil || n.Version != version || time.Since(v.Seen[name]) > v.TTL {
 			return store.ErrConflict
 		}
+		if node := v.Nodes[name]; node.Status.RecoveryOnly {
+			s.mu.Lock()
+			fresh := s.heartbeatFreshLocked(node, v.LeaderTerm, time.Now(), nil)
+			s.mu.Unlock()
+			if !fresh {
+				return store.ErrConflict
+			}
+		}
 		grant, scoped := v.WorkerGrants[name]
 		if scoped && (!grant.Confirmed || grant.Revision != s.workerKeys.revision.Load() ||
 			!time.Now().Before(grant.Expires) || !v.Seen[name].After(v.LeaderSince)) {
@@ -540,8 +548,18 @@ func (s *Server) checkPlacement(v *ctrl.View) error {
 			return store.ErrConflict
 		}
 	}
-	if v.ResourceMove && s.placementIndex() > v.Index {
-		return store.ErrConflict
+	if v.CheckPlacementIndex {
+		if s.placementIndex() > v.Index {
+			return store.ErrConflict
+		}
+		// An unchanged heartbeat can cancel a loss without a Raft write.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, name := range v.ExpiredNodes {
+			if s.beats[name].After(v.Seen[name]) {
+				return store.ErrConflict
+			}
+		}
 	}
 	return nil
 }

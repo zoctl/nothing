@@ -48,13 +48,13 @@ func TestRenderTop(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	prev := topFixture(t0, 100, 400, 10, 50)
 	cur := topFixture(t0.Add(2*time.Second), 101, 408, 11, 50.5)
-
+	cur.nodes[0].Status.RecoveryOnly = true
 	lines := renderTop(cur, prev, &topOpts{sort: "cpu"}, nil)
 	out := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"nodes 1/2 ready", "● 2 running  ● 1 pending  ● 1 succeeded", "leader n1 of 3 servers",
 		"● n1  ★", "█▌░", " 12.5%", "1.0G/4.0G", "load 1.50 1.00 0.50", "4 cpus", "up 1d1h", "120 procs", "2 instances",
-		"● n2     not ready  1 instance  cordoned", "CPU%▼",
+		"● n2     not ready  1 instance  cordoned", "CPU%▼", "recovery only",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)

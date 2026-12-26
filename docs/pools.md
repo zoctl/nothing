@@ -6,6 +6,9 @@ service or job finds no node and a new machine would take it, the leader
 raises the group's size, up to `max` and any [growth limits](#growth-limits).
 A node running nothing but
 `every` work for `idle` is drained and its machine ended, down to `min`.
+Keep [recovery nodes](objects.md#recovery-nodes) out of the group's labels.
+The controller won't select one as idle, and a matching reserve can block
+a provider-selected removal for the whole Pool.
 A [maintenance reservation](objects.md#rolling-maintenance) keeps the
 node out of the idle count. Even after `drain` expires, the leader waits
 for the reservation to clear before removing it. Shrink operations where

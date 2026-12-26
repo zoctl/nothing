@@ -115,7 +115,7 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domain
 	// resize would let the provider pick which machine to remove.
 	if st.Desired < before.Desired && v.PoolHeld(p, "") {
 		st.Desired, st.Changed = before.Desired, before.Changed
-		msg = append(msg, "shrink deferred for maintenance")
+		msg = append(msg, "shrink deferred for a reserved node")
 	}
 	if limit < sp.Max && (st.Desired > limit || st.Desired == limit && need > room) {
 		msg = append(msg, fmt.Sprintf("hourly budget allows %d machines, %d desired", limit, st.Desired))
@@ -134,7 +134,7 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domain
 	}
 	var oldest string
 	for _, n := range ready {
-		if reserved[n.Name] || v.busy(n.Name) || (v.Leader != "" && n.Status.Address == v.Leader) {
+		if reserved[n.Name] || n.Status.RecoveryOnly || v.busy(n.Name) || (v.Leader != "" && n.Status.Address == v.Leader) {
 			delete(st.Idle, n.Name)
 			continue
 		}
@@ -163,12 +163,17 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]domain
 	st.Message = strings.Join(msg, "; ")
 }
 
-// PoolHeld protects a maintenance reservation even after a drain
+// PoolHeld protects maintenance and recovery nodes even after a drain
 // timeout. For a provider-selected removal, check the whole Pool.
 func (v *View) PoolHeld(p *spec.Pool, node string) bool {
 	reserved := v.maintenanceReservations()
 	if node != "" {
-		return reserved[node]
+		return reserved[node] || v.Nodes[node] != nil && v.Nodes[node].Status.RecoveryOnly
+	}
+	for _, n := range v.Nodes {
+		if n.Status.RecoveryOnly && spec.Selector(p.Spec.Labels).Matches(NodeLabels(n)) {
+			return true
+		}
 	}
 	for name := range reserved {
 		n := v.Nodes[name]

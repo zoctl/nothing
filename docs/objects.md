@@ -273,6 +273,33 @@ the cluster, only while nothing else is changing. Services with
 can't run an extra one, never move this way. Load rebalancing skips
 `every`, `stable` and Services with `failureDomain` or `failureDomains`.
 
+### Recovery nodes
+
+Set `recoveryOnly: true` in an agent's config to hold that node for
+replacements after node loss. Upgrade all servers first. Use a new node
+or drain an existing one first, with no stable bindings, cached offline
+work or maintenance in progress. Confirm `recovery-only` in `nothing get
+nodes` before uncordoning it. Keep it outside autoscaling Pools.
+
+- The leader tries ordinary nodes first, even ahead of a preferred reserve.
+  All hard placement requirements still apply. The reserve needs a fresh
+  heartbeat in the leader's term. Give replicas resource requests: the
+  scheduler can only account for what they reserve.
+- A replicated Service can use the reserve only for assignments of its
+  current template lost while a reserve was registered, up to the number
+  now missing. `status.recovering` counts replacements still waiting.
+  The count survives elections. A placement on any node consumes one;
+  changing the Service generation or recovering a cluster onto new
+  machines clears the count.
+- New work, scale-ups, rollout surges, voluntary moves and drains don't
+  open the reserve. Jobs (including maintenance), `every` and `stable`
+  never get new assignments there. A replacement can stay after its
+  original node returns. To free the reserve, check general capacity
+  and drain it, then uncordon it.
+- This isn't fencing. As with ordinary replacements, a disconnected
+  node might still be running the old copy. Never rely on a reserve to
+  move a single writer safely.
+
 ### Rebalancing by reservation
 
 Upgrade all servers first. Under `spec` on a stateless Service, set:

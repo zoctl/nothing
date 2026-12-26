@@ -86,7 +86,8 @@ overview. It doesn't start upgrades or change scheduling.
   events for recent changes.
 - Each node shows its control, supervisor and installed versions, the last
   idle check and the same status as `nothing upgrade status`. Matching labels
-  don't establish that it's safe to restart.
+  don't establish that it's safe to restart. Recovery only marks nodes
+  [reserved for lost replicas](objects.md#recovery-nodes).
 
 ## Incident timeline
 

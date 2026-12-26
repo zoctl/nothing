@@ -31,6 +31,7 @@ reportSecretVersions: true
 tuning: {raftEvents: true, decisionEvents: true}
 disk: 4096
 iops: 150
+recoveryOnly: true
 pressure: {cpu: 80, memory: 10, io: 20, disk: 90}
 labels: {zone: a}
 `))
@@ -45,6 +46,9 @@ labels: {zone: a}
 	}
 	if c.Disk != 4096 || c.IOPS != 150 {
 		t.Fatal(c.Disk, c.IOPS)
+	}
+	if !c.RecoveryOnly {
+		t.Fatal("missing recovery reservation")
 	}
 	if len(c.Pressure) != 4 || c.Pressure["disk"] != 90 {
 		t.Fatal(c.Pressure)

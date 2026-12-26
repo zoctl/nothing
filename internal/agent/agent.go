@@ -60,6 +60,7 @@ type Config struct {
 	Memory            int               `json:"memory,omitempty"` // MiB to offer; all when 0
 	Disk              int32             `json:"disk,omitempty"`
 	IOPS              int32             `json:"iops,omitempty"`
+	RecoveryOnly      bool              `json:"recoveryOnly,omitempty"`
 	Pressure          map[string]int    `json:"pressure,omitempty"`
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
@@ -281,6 +282,9 @@ func (c *Config) fill() error {
 		}
 		if c.TLS == nil || c.TLS.Plain {
 			return errors.New("a worker credential needs TLS without plain")
+		}
+		if c.RecoveryOnly {
+			return errors.New("recoveryOnly not available on scoped workers")
 		}
 		if len(c.TCPRoutes) > 0 {
 			return errors.New("tcpRoutes not available on scoped workers")
@@ -627,7 +631,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 		ncfg := node.Config{
 			Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
 			CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
-			Disk: c.Disk, IOPS: c.IOPS,
+			Disk: c.Disk, IOPS: c.IOPS, RecoveryOnly: c.RecoveryOnly,
 			Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
 			Pressure:             c.Pressure,
 			RequireEmptyCgroup:   c.RequireEmptyCgroup,

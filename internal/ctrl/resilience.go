@@ -122,6 +122,7 @@ func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {
 		_, _, minReady := s.Spec.RolloutPolicy()
 		l := ServiceLoss{Name: name}
 		left := 0
+		recovering := 0
 		var pinned []string
 		for _, in := range before.owned(s.Ref()) {
 			if !live(in) {
@@ -138,6 +139,9 @@ func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {
 				continue
 			}
 			l.Lost++
+			if v.recoverable(s, in) {
+				recovering++
+			}
 			for _, m := range in.Spec.Template.Volumes {
 				l.Volumes = append(l.Volumes, node+"/"+m.Volume)
 			}
@@ -162,7 +166,7 @@ func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {
 			// Don't replace surge instances or fill unrelated deficits.
 			need := min(l.Lost, s.Spec.ReplicaCount()-left)
 			for len(l.Placed) < need {
-				node, ports, why := v.place(s.Ref(), &s.Spec.Template)
+				node, ports, why := v.rankPlacement(s.Ref(), &s.Spec.Template, nil, len(l.Placed) < recovering, nil)
 				if node == "" {
 					l.Unplaced, l.Reason = need-len(l.Placed), why
 					break

@@ -606,6 +606,7 @@ function maintenance() {
   const fleet = nodes().slice().sort((a, b) => a.name.localeCompare(b.name)).map((n) => {
     const s = n.status || {}, status = state.upgrades?.[n.name] || "Upgrade status unavailable";
     const flags = [leader(n) && "Leader", n.spec?.drain ? "Draining" : n.spec?.unschedulable && "Cordoned"];
+    if (s.recoveryOnly) flags.push("Recovery only");
     return `<a class="item" href="#${esc(ref(n))}"><strong>${esc(n.name)}</strong>` +
       flags.filter(Boolean).map((f) => `<span class="pill">${f}</span>`).join("") +
       `<span>${esc(status)}</span><div class="sub">${versionLabels(s).map(esc).join(" · ")}</div></a>`;

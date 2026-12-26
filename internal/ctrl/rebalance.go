@@ -148,7 +148,7 @@ func (v *View) resourcePair(s *spec.Service, copies map[string][]*spec.Instance,
 }
 
 func (v *View) pinMove(copies map[string][]*spec.Instance, to string) {
-	v.Atomic, v.ResourceMove = true, true
+	v.Atomic, v.CheckPlacementIndex = true, true
 	for name := range copies {
 		v.pinNode(name)
 	}

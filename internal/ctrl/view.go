@@ -37,15 +37,16 @@ type View struct {
 	Atomic bool
 	// WorkerGrants has one entry per ready expiring worker, even without a key.
 	WorkerGrants map[string]WorkerGrant
-	// PlacementNodes pins Node versions for pressure, storage and worker checks.
+	// PlacementNodes pins Node versions for pressure, storage, worker and reserve checks.
 	PlacementNodes map[string]uint64
 	// DisruptionServices pins budgets shared with explicit preemptions.
 	DisruptionServices map[string]uint64
-	// A resource move depends on reservations across the whole placement
+	// A resource move or loss replacement depends on the whole placement
 	// view. The leader checks for competing writes since Index at append.
-	Index        uint64
-	ResourceMove bool
-	incomplete   bool
+	Index               uint64
+	CheckPlacementIndex bool
+	ExpiredNodes        []string // recheck late heartbeats before committing a recovery
+	incomplete          bool
 
 	Services  map[string]*spec.Service
 	Routes    map[string]*spec.Route
@@ -68,6 +69,7 @@ type View struct {
 	wrote   int
 	bal     *balance
 	budgets map[string]*budget // by Service ref, rebuilt after heartbeat checks
+	losses  map[string]int     // newly lost replicas by Service, only with a reserve
 }
 
 // WorkerGrant keeps credentials out of the controller and replicated state.
@@ -227,6 +229,7 @@ func hex5(n int) string {
 // instances. A node's committed readiness counts, not a proposed eviction.
 func (v *View) ObserveRollout(s *spec.Service) (spec.ServiceStatus, *store.RolloutRead) {
 	st := spec.ServiceStatus{Generation: s.Generation, Guard: s.Status.Guard, Moving: s.Status.Moving, MovingFrom: s.Status.MovingFrom, Moved: s.Status.Moved}
+	st.Recovering = pendingRecovery(s)
 	read := &store.RolloutRead{Instances: make(map[string]uint64), Nodes: make(map[string]uint64)}
 	_, _, minReady := s.Spec.RolloutPolicy()
 	for _, in := range v.owned(s.Ref()) {
@@ -257,7 +260,9 @@ func Run(v *View) []store.Op {
 	v.defaults()
 	v.Atomic = false
 	v.PlacementNodes = nil
-	v.ResourceMove = false
+	v.CheckPlacementIndex = false
+	v.ExpiredNodes = nil
+	v.losses = nil
 	v.DisruptionServices = nil
 	v.w = writer{at: map[string]int{}}
 	v.byOwner, v.wrote, v.bal = nil, 0, nil

@@ -44,6 +44,7 @@ func services(v *View) (candidates []*spec.Service) {
 		if before.MovingFrom != "" && (before.Generation != s.Generation || s.Spec.Rebalance == nil) {
 			s.Status.MovingFrom, s.Status.Moving = "", ""
 		}
+		s.Status.Recovering = pendingRecovery(s)
 		var msg string
 		switch {
 		case s.Spec.Every:
@@ -71,6 +72,7 @@ func (v *View) serviceStatus(s *spec.Service, before spec.ServiceStatus, msg str
 	_, _, minReady := s.Spec.RolloutPolicy()
 	st := spec.ServiceStatus{Guard: s.Status.Guard, Generation: s.Generation, Message: msg,
 		Moving: s.Status.Moving, MovingFrom: s.Status.MovingFrom, Moved: s.Status.Moved}
+	st.Recovering = s.Status.Recovering
 	for _, in := range v.owned(s.Ref()) {
 		if !live(in) {
 			continue
@@ -87,6 +89,20 @@ func (v *View) serviceStatus(s *spec.Service, before spec.ServiceStatus, msg str
 		s.Status = st
 		save(v, s)
 	}
+}
+
+// Only a lost assignment of this Service and template opens the reserve.
+// A deleted Service's instances can outlive its name.
+func (v *View) recoverable(s *spec.Service, in *spec.Instance) bool {
+	return s != nil && !s.Spec.Stable && !s.Spec.Every && in.Spec.Ordinal == nil &&
+		s.UID != 0 && in.UID >= s.UID && v.current(in, s)
+}
+
+func pendingRecovery(s *spec.Service) int {
+	if s.Status.Generation != s.Generation || s.Spec.Stable || s.Spec.Every {
+		return 0
+	}
+	return s.Status.Recovering
 }
 
 // replicas keeps Replicas instances anywhere, rolling a new generation
@@ -110,6 +126,14 @@ func (v *View) replicas(s *spec.Service) string {
 			old = append(old, in)
 		}
 	}
+	// Never use the reserve for a surge or an older, unrelated deficit.
+	// Persist any unfilled replacements across retries and leader changes.
+	s.Status.Recovering = min(max(0, n-len(cur)-len(old)), s.Status.Recovering+v.losses[s.Name])
+	if s.Status.Recovering > 0 && v.losses[s.Name] > 0 {
+		// A racing heartbeat must not leave a recovery count behind if
+		// the corresponding loss failed its version check.
+		v.Atomic, v.CheckPlacementIndex = true, true
+	}
 	if s.Status.MovingFrom != "" {
 		// Only the resource pass may retire the selected copy. A loss or
 		// drain during the surge gives control back to ordinary replacement.
@@ -122,10 +146,18 @@ func (v *View) replicas(s *spec.Service) string {
 	msg := ""
 	// Start new instances while there's room under replicas + surge.
 	for len(cur) < n && len(cur)+len(old) < n+surge {
-		in, why := v.start(s, "")
+		recovery := s.Status.Recovering > 0
+		if recovery && v.incomplete {
+			return "waiting for complete recovery inventory"
+		}
+		in, why := v.start(s, recovery)
 		if in == nil {
 			msg = why
 			break
+		}
+		if recovery {
+			s.Status.Recovering--
+			v.Atomic, v.CheckPlacementIndex = true, true
 		}
 		cur = append(cur, in)
 	}
@@ -443,13 +475,12 @@ func sortForStop(v *View, ins []*spec.Instance, minReady time.Duration, prefer s
 	})
 }
 
-// start places and saves a new instance of s; name empty picks one.
-func (v *View) start(s *spec.Service, name string) (*spec.Instance, string) {
-	node, ports, why := v.place(s.Ref(), &s.Spec.Template)
+func (v *View) start(s *spec.Service, recovery bool) (*spec.Instance, string) {
+	node, ports, why := v.rankPlacement(s.Ref(), &s.Spec.Template, nil, recovery, nil)
 	if node == "" {
 		return nil, why
 	}
-	in := v.newInstance(spec.KindService, s.Name, s.Generation, s.Labels, &s.Spec.Template, node, ports, name)
+	in := v.newInstance(spec.KindService, s.Name, s.Generation, s.Labels, &s.Spec.Template, node, ports, "")
 	save(v, in)
 	return in, ""
 }
@@ -613,7 +644,7 @@ func (v *View) stable(s *spec.Service) string {
 // off.
 func (v *View) takesBack(node string) bool {
 	n := v.Nodes[node]
-	if n == nil || !n.Status.Ready || n.Spec.Drain || n.Status.WorkspaceRun != "" || v.workerBlock(n) != "" {
+	if n == nil || !n.Status.Ready || n.Spec.Drain || n.Status.RecoveryOnly || n.Status.WorkspaceRun != "" || v.workerBlock(n) != "" {
 		return false
 	}
 	if _, worker := v.WorkerGrants[node]; worker {

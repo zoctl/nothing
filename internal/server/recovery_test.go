@@ -13,7 +13,8 @@ func TestRecoveryReset(t *testing.T) {
 	node := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "a"}, Spec: spec.NodeSpec{Unschedulable: true}, Status: spec.NodeStatus{Ready: true, Address: "10.0.0.1:4650", IP: "10.0.0.1"}}
 	job := &spec.Job{Meta: spec.Meta{Kind: spec.KindJob, Name: "maintenance"}, Spec: spec.JobSpec{Maintenance: &spec.Maintenance{}}, Status: spec.JobStatus{Phase: spec.JobRunning, Generation: 1}}
 	pool := &spec.Object{Meta: spec.Meta{Kind: spec.KindPool, Name: "workers"}}
-	ops := []store.Op{store.Put(node.Object()), store.Put(job.Object()), store.Put(pool)}
+	svc := &spec.Service{Meta: spec.Meta{Kind: spec.KindService, Name: "web"}, Status: spec.ServiceStatus{Recovering: 1, Message: "pending"}}
+	ops := []store.Op{store.Put(node.Object()), store.Put(job.Object()), store.Put(pool), store.Put(svc.Object())}
 	for _, phase := range []string{spec.PhasePending, spec.PhaseRunning, spec.PhaseLost, spec.PhaseSucceeded} {
 		in := &spec.Instance{Meta: spec.Meta{Kind: spec.KindInstance, Name: phase}, Spec: spec.InstanceSpec{Node: "a", Desired: spec.DesiredRun}, Status: spec.InstanceStatus{Phase: phase, Ready: phase == spec.PhaseRunning, Outputs: spec.StringMap{"item": "saved"}}}
 		ops = append(ops, store.Put(in.Object()))
@@ -27,7 +28,7 @@ func TestRecoveryReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !b.Atomic || len(b.Ops) != 6 || st.Get(pool.Kind, pool.Name) == nil {
+	if !b.Atomic || len(b.Ops) != 7 || st.Get(pool.Kind, pool.Name) == nil {
 		t.Fatal("bad plan or source changed")
 	}
 	r, ok := st.Apply(2, store.Encode(b)).(*store.Result)
@@ -41,6 +42,10 @@ func TestRecoveryReset(t *testing.T) {
 	j, err := spec.Decode[spec.JobSpec, spec.JobStatus](st.Get(job.Kind, job.Name))
 	if err != nil || j.Status.Generation != j.Generation || j.Status.Phase != spec.JobCancelled {
 		t.Fatal("maintenance could resume")
+	}
+	web, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](st.Get(svc.Kind, svc.Name))
+	if err != nil || web.Status.Recovering != 0 || web.Status.Message != "pending" {
+		t.Fatal("stale replacement or lost Service status")
 	}
 	instances, _ := st.List(spec.KindInstance, nil)
 	for _, o := range instances {

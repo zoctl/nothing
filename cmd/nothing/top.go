@@ -466,6 +466,8 @@ func renderTop(cur, prev *topSnap, o *topOpts, fetchErr error) []string {
 			state, note = ansiYellow, "  "+paint(ansiYellow, "draining")
 		case n.Spec.Unschedulable:
 			state, note = ansiYellow, "  "+paint(ansiYellow, "cordoned")
+		case n.Status.RecoveryOnly:
+			note = "  recovery only"
 		}
 		if !n.Status.Ready {
 			state = ansiRed
