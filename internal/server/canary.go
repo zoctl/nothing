@@ -41,9 +41,15 @@ func (s *Server) armCanaries(ops []store.Op) error {
 			continue
 		}
 		st := spec.RouteStatus{Generation: generation, Phase: "waiting"}
-		// Earlier leaders must see an unknown phase, not an automatic plan
-		// with the manual flags silently discarded by their JSON decoder.
-		if slices.ContainsFunc(route.CanarySteps, func(step spec.CanaryStep) bool { return step.Manual }) {
+		// Earlier leaders must see an unknown phase rather than discard a gate.
+		if route.CanaryMetrics != nil {
+			for _, name := range route.CanaryMetrics.Ingress {
+				if _, worker := s.cfg.Workers[name]; worker {
+					return fmt.Errorf("%s: scoped workers cannot report canary metrics", o.Ref())
+				}
+			}
+			st.Phase = "measuring"
+		} else if slices.ContainsFunc(route.CanarySteps, func(step spec.CanaryStep) bool { return step.Manual }) {
 			st.Phase = "gated"
 		}
 		for name, pin := range map[string]*spec.ServiceRevision{route.Service: &st.Primary, route.CanaryService: &st.Canary} {
@@ -106,13 +112,13 @@ func samplePool(v *ctrl.View, name, port string) canarySample {
 	return c
 }
 
-func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) spec.RouteStatus {
+func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample, tick bool) spec.RouteStatus {
 	st := r.Status
 	// Rebuild the gate from current observations, never from an approval
 	// left by a client or a previous term.
 	st.Awaiting, st.GateTerm = 0, 0
 	rollback := func(reason string) spec.RouteStatus {
-		st.Phase, st.Reason = "rolledBack", reason
+		st.Phase, st.Reason, st.MetricTerm = "rolledBack", reason, 0
 		st.Weight, st.Backends, st.PrimaryBackends, st.Since = 0, "", "", time.Time{}
 		return st
 	}
@@ -121,6 +127,7 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 	}
 	if !canary.ready {
 		if st.Weight == 0 {
+			st.Since, st.MetricTerm, st.Reason = time.Time{}, 0, ""
 			return st
 		}
 		return rollback("canary Service not ready")
@@ -137,7 +144,7 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 		st.Reason = "primary Service not ready"
 	}
 	if st.Reason != "" || primary.pending || canary.pending {
-		st.Since = time.Time{}
+		st.Since, st.MetricTerm = time.Time{}, 0
 		return st
 	}
 	if st.Phase == "promoted" {
@@ -145,22 +152,42 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 	}
 	steps := r.Spec.CanarySteps
 	next := 0
-	if st.Weight > 0 {
+	measured := st.Phase == "measuring"
+	if st.Weight > 0 || measured {
 		// Start only after the weight has committed. Never count election
 		// grace or time spent waiting for a real heartbeat as observation.
-		if st.PrimaryBackends != primary.backends || st.Since.IsZero() || st.Since.Before(v.LeaderSince) || v.Now.Before(st.Since) {
-			st.PrimaryBackends = primary.backends
+		newWindow := st.Since.IsZero() || st.Since.Before(v.LeaderSince) || v.Now.Before(st.Since) || st.PrimaryBackends != primary.backends
+		if newWindow || measured && (st.MetricTerm != v.LeaderTerm || st.Backends != canary.backends) {
+			st.PrimaryBackends, st.Backends = primary.backends, canary.backends
+			if measured {
+				st.MetricTerm = v.LeaderTerm
+				st.Reason = waitingReports
+			}
 			st.Since = v.Now
 			return st
 		}
+	}
+	var observe time.Duration
+	if st.Weight > 0 {
 		i := slices.IndexFunc(steps, func(step spec.CanaryStep) bool { return step.Weight == st.Weight })
 		if i < 0 || i+1 >= len(steps) {
 			return rollback("invalid step")
 		}
-		if v.Now.Sub(st.Since) < steps[i].Observe.D() {
+		observe = steps[i].Observe.D()
+		if !measured && v.Now.Sub(st.Since) < observe {
 			return st
 		}
 		next = i + 1
+	}
+	if measured {
+		reason, failed := s.checkTraffic(v, r, observe, tick)
+		if failed {
+			return rollback(reason)
+		}
+		if reason != "" {
+			st.Reason = reason
+			return st
+		}
 	}
 	st.Backends = canary.backends
 	if steps[next].Manual {
@@ -172,7 +199,8 @@ func advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample) sp
 
 func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
 	st.Weight, st.Since, st.Awaiting, st.GateTerm = weight, time.Time{}, 0, 0
-	if st.Phase != "gated" {
+	st.MetricTerm = 0
+	if st.Phase != "gated" && st.Phase != "measuring" {
 		st.Phase = "observing"
 	}
 	if st.Weight == 100 {
@@ -183,16 +211,17 @@ func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
 
 func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Batch {
 	_, phase := spec.CanaryTraffic(r)
-	if phase != "waiting" && phase != "observing" && phase != "promoted" && phase != "gated" {
+	if phase != "waiting" && phase != "observing" && phase != "promoted" && phase != "gated" && phase != "measuring" {
 		return nil
 	}
 	p, c := samplePool(v, r.Spec.Service, r.Spec.Port), samplePool(v, r.Spec.CanaryService, r.Spec.Port)
 	updated := *r
-	updated.Status = advanceCanary(v, r, p, c)
+	updated.Status = s.advanceCanary(v, r, p, c, approve == 0)
+	decision := updated.Status
 	if approve != 0 {
 		// Re-sampling must produce exactly the gate the operator reviewed,
 		// including both backend sets, the target weight and leader term.
-		if phase != "gated" || updated.Status != r.Status || r.Status.Awaiting != approve {
+		if (phase != "gated" && phase != "measuring") || updated.Status != r.Status || r.Status.Awaiting != approve {
 			return nil
 		}
 		updated.Status = startStep(updated.Status, approve)
@@ -224,11 +253,30 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Ba
 			}
 			reads = append(reads, store.Op{Kind: spec.KindService, Name: name, IfRollout: sample.read})
 		}
-		return s.store.CheckRollouts(reads)
+		if err := s.store.CheckRollouts(reads); err != nil {
+			return err
+		}
+		if phase == "measuring" && (updated.Status.Weight > r.Status.Weight || updated.Status.Awaiting != 0) {
+			for _, name := range r.Spec.CanaryMetrics.Ingress {
+				n := s.store.Get(spec.KindNode, name)
+				if n == nil || v.Nodes[name] == nil || n.Version != v.Nodes[name].Version {
+					return store.ErrConflict
+				}
+			}
+			fresh := *v
+			fresh.Now = time.Now().UTC()
+			if s.advanceCanary(&fresh, r, p, c, false) != decision {
+				return errTrafficChanged
+			}
+		}
+		return nil
 	}}
 }
 
 func (s *Server) observeCanaries(ctx context.Context, v *ctrl.View) error {
+	s.mu.Lock()
+	s.traffic.expire(v)
+	s.mu.Unlock()
 	for _, r := range v.Routes {
 		b := s.canaryBatch(v, r, 0)
 		if b == nil {
@@ -238,11 +286,14 @@ func (s *Server) observeCanaries(ctx context.Context, v *ctrl.View) error {
 		if err == nil {
 			err = res.Err()
 		}
+		if errors.Is(err, errTrafficChanged) {
+			continue
+		}
 		if errors.Is(err, store.ErrConflict) && !r.Status.Since.IsZero() {
 			// A concurrent health report can invalidate a reset too. Never
 			// carry this interval forward, or touch a newer Route status.
 			reset := *r
-			reset.Status.Since, reset.Status.Awaiting, reset.Status.GateTerm = time.Time{}, 0, 0
+			reset.Status.Since, reset.Status.Awaiting, reset.Status.GateTerm, reset.Status.MetricTerm = time.Time{}, 0, 0, 0
 			op := store.Status(r.Kind, r.Name, reset.StatusJSON()).IfVersion(r.Version)
 			op.UID = r.UID
 			_, err = s.apply(ctx, &store.Batch{Ops: []store.Op{op}})

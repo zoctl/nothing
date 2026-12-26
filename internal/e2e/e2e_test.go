@@ -193,12 +193,13 @@ func (c *cluster) startNode(name string, labels map[string]string) {
 	if labels == nil {
 		labels = map[string]string{"zone": name}
 	}
-	run := &agentRun{done: make(chan struct{}), router: ingress.New(ingress.Config{}), zone: dns.New("", 0)}
+	run := &agentRun{done: make(chan struct{}), router: ingress.New(ingress.Config{Node: name, Transport: c.net}), zone: dns.New("", 0)}
 	a := node.New(node.Config{
 		Name: name, IP: "127.0.0." + strings.TrimPrefix(name, "n"), Address: name + ":4650", Labels: labels,
 		Volumes: map[string]string{"data": filepath.Join(c.dir, name+"-data")}, Version: "test",
 		DataDir: filepath.Join(c.dir, name), API: &api.Client{Addrs: c.addrs(), HTTP: c.hc, Token: token},
 		Runtimes: []node.Runtime{node.ExecRuntime()}, Zone: run.zone, OnSync: run.router.Update,
+		CanaryReports:        run.router.CanaryReports,
 		ReportSecretVersions: c.reportSecretVersions,
 		HeartbeatEvery:       200 * time.Millisecond,
 		Check:                func(context.Context, *spec.Probe, string, int) error { return nil },

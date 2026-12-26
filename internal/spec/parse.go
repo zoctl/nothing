@@ -114,6 +114,22 @@ func parseDoc(raw any) (*Object, error) {
 	if kind == KindRoute {
 		fields, _ := d.Spec.(map[string]any)
 		for k, raw := range fields {
+			if strings.EqualFold(k, "canaryMetrics") {
+				m, ok := raw.(map[string]any)
+				if !ok {
+					return nil, errors.New("canaryMetrics must be an object")
+				}
+				for name, v := range m {
+					if v == nil {
+						return nil, fmt.Errorf("canaryMetrics: %s can't be null", name)
+					}
+					if strings.EqualFold(name, "maxP99") {
+						if _, ok := v.(string); !ok {
+							return nil, errors.New("maxP99 must be a duration like 500ms")
+						}
+					}
+				}
+			}
 			if strings.EqualFold(k, "grpc") && raw == nil {
 				return nil, errors.New("grpc must be a boolean")
 			}
@@ -779,6 +795,9 @@ func (r *RouteSpec) validate() error {
 		} else if r.CanaryPercent < 1 || r.CanaryPercent > 99 {
 			return errors.New("canaryPercent must be between 1 and 99")
 		}
+	}
+	if m := r.CanaryMetrics; m != nil {
+		return m.validate(r)
 	}
 	return nil
 }

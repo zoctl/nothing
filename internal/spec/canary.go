@@ -2,6 +2,7 @@ package spec
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -11,6 +12,66 @@ type CanaryStep struct {
 	Weight  int      `json:"weight"`
 	Observe Duration `json:"observe,omitempty"`
 	Manual  bool     `json:"manual,omitempty"`
+}
+
+type CanaryMetrics struct {
+	Ingress         []string `json:"ingress"`
+	MinRequests     int32    `json:"minRequests"`
+	MaxErrorPercent int      `json:"maxErrorPercent"`
+	MaxP99          Duration `json:"maxP99"`
+}
+
+func (m *CanaryMetrics) validate(r *RouteSpec) error {
+	if len(r.CanarySteps) < 2 || r.GRPC {
+		return errors.New("canaryMetrics needs at least two HTTP canarySteps")
+	}
+	if len(m.Ingress) == 0 || len(m.Ingress) > 16 {
+		return errors.New("canaryMetrics requires 1 to 16 ingress nodes")
+	}
+	seen := map[string]bool{}
+	for _, n := range m.Ingress {
+		if ValidName(n, 63) != nil || seen[n] {
+			return errors.New("canaryMetrics.ingress needs distinct node names")
+		}
+		seen[n] = true
+	}
+	if m.MinRequests < 1 || m.MaxErrorPercent < 0 || m.MaxErrorPercent > 99 {
+		return errors.New("canaryMetrics needs positive minRequests and maxErrorPercent from 0 to 99")
+	}
+	if m.MaxP99 <= 0 || r.Limits == nil || r.Limits.BackendTimeout < m.MaxP99 {
+		return errors.New("canaryMetrics needs positive maxP99 no longer than limits.backendTimeout")
+	}
+	for _, s := range r.CanarySteps {
+		if s.Weight < 100 && s.Observe < r.Limits.BackendTimeout {
+			return errors.New("canaryMetrics needs observe at least as long as limits.backendTimeout")
+		}
+	}
+	return nil
+}
+
+// CanaryWindow identifies the exact observation acknowledged by an ingress.
+// An approval offer or change of hold reason doesn't restart its counters.
+func CanaryWindow(r *Route) string {
+	s := r.Status
+	if r.Spec.CanaryMetrics == nil || s.Phase != "measuring" || s.Generation != r.Generation || s.MetricTerm == 0 || s.Since.IsZero() || s.Backends == "" || s.PrimaryBackends == "" {
+		return ""
+	}
+	// Routes created in one batch share a UID and can use the same pools.
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %d %d %d %d %s %s %s", r.Name, r.UID, r.Generation, s.MetricTerm, s.Weight, s.Since.UTC().Format(time.RFC3339Nano), s.PrimaryBackends, s.Backends)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// Bound the heartbeat separately from the number of Routes in a watch.
+const MaxCanaryReports = 128
+
+type CanaryReport struct {
+	Window   string        `json:"window"`
+	Stream   string        `json:"stream"`
+	Elapsed  time.Duration `json:"elapsed"`
+	Requests uint64        `json:"requests"`
+	Errors   uint64        `json:"errors"`
+	Slow     uint64        `json:"slow"`
 }
 
 type ServiceRevision struct {
@@ -26,6 +87,7 @@ type RouteStatus struct {
 	Weight          int             `json:"weight,omitempty"`
 	Awaiting        int             `json:"awaiting,omitempty"` // next weight requiring approval
 	GateTerm        uint64          `json:"gateTerm,omitempty"`
+	MetricTerm      uint64          `json:"metricTerm,omitempty"`
 	Since           time.Time       `json:"since,omitzero"`
 	Backends        string          `json:"backends,omitempty"`
 	PrimaryBackends string          `json:"primaryBackends,omitempty"`
@@ -41,12 +103,17 @@ func CanaryTraffic(r *Route) (int, string) {
 	if s.Generation != r.Generation || s.Phase == "" {
 		return 0, "inactive"
 	}
-	if s.Phase == "rolledBack" || s.Phase == "waiting" || (s.Phase == "gated" && s.Weight == 0) {
+	measuring := s.Phase == "measuring"
+	if (measuring && r.Spec.CanaryMetrics == nil) || (r.Spec.CanaryMetrics != nil && !measuring && s.Phase != "promoted" && s.Phase != "rolledBack") {
+		return 0, "inactive"
+	}
+	if s.Phase == "rolledBack" || s.Phase == "waiting" || ((s.Phase == "gated" || measuring) && s.Weight == 0) {
 		return 0, s.Phase
 	}
-	if s.Backends != "" {
+	observing := s.Phase == "observing" || s.Phase == "gated" || measuring
+	if s.Backends != "" && (observing && s.Weight > 0 && s.Weight < 100 || s.Phase == "promoted" && s.Weight == 100) {
 		for _, step := range r.Spec.CanarySteps {
-			if step.Weight == s.Weight && ((s.Phase == "observing" || s.Phase == "gated") && s.Weight > 0 && s.Weight < 100 || s.Phase == "promoted" && s.Weight == 100) {
+			if step.Weight == s.Weight {
 				return s.Weight, s.Phase
 			}
 		}

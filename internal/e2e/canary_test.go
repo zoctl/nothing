@@ -1,0 +1,112 @@
+package e2e
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+)
+
+func TestCanaryMetrics(t *testing.T) {
+	c := newCluster(t, 3, "n1", "n2")
+	var fail atomic.Bool
+	for _, name := range []string{"web", "candidate"} {
+		c.apply(fmt.Sprintf(`kind: Service
+name: %s
+spec:
+  run: {exec: 'sleep 60'}
+  ports: [http]
+  ready: {http: /ready}
+`, name))
+		in := c.ready("Service/"+name, 1, 1, 10*time.Second)[0]
+		addr := fmt.Sprintf("127.0.0.%s:%d", in.Spec.Node[1:], in.Spec.Ports["http"])
+		c.net.set(addr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if name == "candidate" && fail.Load() {
+				w.WriteHeader(503)
+				return
+			}
+			w.WriteHeader(204)
+		}))
+	}
+	// The Routes share a creation index, backend sets and initial clock.
+	const route = `kind: Route
+name: %s
+spec:
+  host: %s.example.com
+  service: web
+  canaryService: candidate
+  port: http
+  limits: {backendTimeout: 1s}
+  canarySteps: [{weight: 50, observe: 1s}, {weight: 100, manual: true}]
+  canaryMetrics: {ingress: [n1, n2], minRequests: 4, maxP99: 1s}
+`
+	c.apply(fmt.Sprintf(route, "split", "split") + "---\n" + fmt.Sprintf(route, "quiet", "quiet"))
+	read := func(name string) *spec.Route {
+		t.Helper()
+		leader := c.servers[c.leader()]
+		if leader == nil {
+			return &spec.Route{}
+		}
+		o := leader.Store().Get(spec.KindRoute, name)
+		if o == nil {
+			return &spec.Route{}
+		}
+		r, err := spec.Decode[spec.RouteSpec, spec.RouteStatus](o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	traffic := func(name string) {
+		for _, a := range c.agents {
+			for range 2 {
+				a.router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://"+name+".example.com/", nil))
+			}
+		}
+	}
+	gate := func(name string, after uint64) *spec.Route {
+		var r *spec.Route
+		c.eventually("measured manual gate", 12*time.Second, func() error {
+			traffic(name)
+			r = read(name)
+			if r.Status.MetricTerm <= after || r.Status.Weight != 50 || r.Status.Awaiting != 100 {
+				return fmt.Errorf("status %+v", r.Status)
+			}
+			return nil
+		})
+		return r
+	}
+	old := gate("split", 0)
+	c.stopServer(c.leader())
+	next := gate("split", old.Status.MetricTerm)
+	if old.Status.MetricTerm == next.Status.MetricTerm || old.Version == next.Version {
+		t.Fatal("old gate survived election")
+	}
+	if err := c.do("POST", fmt.Sprintf("/v1/routes/split/promote/%d/100", old.Version), nil, nil); err == nil {
+		t.Fatal("accepted stale approval")
+	}
+	fail.Store(true)
+	c.eventually("automatic rollback while awaiting approval", 8*time.Second, func() error {
+		traffic("split")
+		s := read("split").Status
+		if s.Phase != "rolledBack" || s.Weight != 0 || s.Awaiting != 0 || s.Reason != "canary HTTP error budget exceeded" {
+			return fmt.Errorf("status %+v", s)
+		}
+		return nil
+	})
+	if s := read("quiet").Status; s.Weight != 50 || s.Awaiting != 0 || s.Phase != "measuring" {
+		t.Fatalf("quiet route inherited traffic: %+v", s)
+	}
+	fail.Store(false)
+	quiet := gate("quiet", 0)
+	if err := c.do("POST", fmt.Sprintf("/v1/routes/quiet/promote/%d/100", quiet.Version), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := read("quiet").Status; s.Phase != "promoted" || s.Weight != 100 || s.Awaiting != 0 || s.MetricTerm != 0 || s.Reason != "" {
+		t.Fatalf("manual promotion: %+v", s)
+	}
+}

@@ -68,7 +68,8 @@ type Config struct {
 	Zone      *dns.Zone // kept up to date when set
 	// OnSync gets every Node, Instance, Secret (open), Config and Route
 	// after each change, for the ingress.
-	OnSync func(objs []*spec.Object)
+	OnSync        func(objs []*spec.Object)
+	CanaryReports func() []spec.CanaryReport
 
 	HeartbeatEvery time.Duration // 10s
 	// StaleFor is how long a watch that answers from before the last one
@@ -131,8 +132,9 @@ type StatusUpdate struct {
 
 // Heartbeat is what an agent sends every HeartbeatEvery.
 type Heartbeat struct {
-	Labels map[string]string `json:"labels,omitempty"`
-	Status spec.NodeStatus   `json:"status"`
+	Labels   map[string]string   `json:"labels,omitempty"`
+	Status   spec.NodeStatus     `json:"status"`
+	Canaries []spec.CanaryReport `json:"canaries,omitempty"`
 }
 
 // Watch is a blocking list of objects, as /v1/watch answers.
@@ -433,6 +435,9 @@ func (a *Agent) heartbeats(ctx context.Context) {
 	for {
 		wait := a.cfg.HeartbeatEvery
 		hb := a.heartbeat()
+		if a.cfg.CanaryReports != nil {
+			hb.Canaries = a.cfg.CanaryReports()
+		}
 		if err := a.cfg.API.DoWithin(ctx, callWithin, http.MethodPost, path, &hb, nil); err != nil {
 			if ctx.Err() != nil {
 				return

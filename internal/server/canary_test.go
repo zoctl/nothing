@@ -262,7 +262,8 @@ func TestCanaryMixedSteps(t *testing.T) {
 	r := &spec.Route{Status: spec.RouteStatus{Phase: "gated"}}
 	r.Spec.CanarySteps = []spec.CanaryStep{{Weight: 5, Observe: spec.Duration(time.Minute)}, {Weight: 100, Manual: true}}
 	primary, canary := canarySample{ready: true, backends: "stable"}, canarySample{ready: true, backends: "next"}
-	tick := func() { r.Status = advanceCanary(v, r, primary, canary) }
+	s := &Server{}
+	tick := func() { r.Status = s.advanceCanary(v, r, primary, canary, true) }
 	tick()
 	tick()
 	if r.Status.Weight != 5 || r.Status.Awaiting != 0 {

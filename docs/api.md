@@ -33,6 +33,13 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
 | `/v1/nodes/{name}/heartbeat`, `/status`, `/v1/watch` | the agents' side |
 
+Ingress agents can include `canaries` in a heartbeat for
+[measured Routes](network.md#check-http-traffic-before-promotion). Each
+entry identifies the observation (`window`) and counter lifetime (`stream`)
+with elapsed nanoseconds (`elapsed`) and cumulative `requests`, `errors`
+and `slow` counts. The leader keeps these in memory, not in Node status or
+snapshots. Only the Route decision goes through Raft.
+
 [Scoped workers](cluster.md#scoped-workers) can check their permissions,
 POST their own heartbeat and status and GET their assignment watch over TLS.
 For heartbeats, reports and watches, a follower forwards the original

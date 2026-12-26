@@ -555,7 +555,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		apiClient := &api.Client{Addrs: addrs, HTTP: hc, Token: c.Token}
 
 		if c.Ingress != nil {
-			router = ingress.New(ingress.Config{Logf: logf, HealthContext: ctx})
+			router = ingress.New(ingress.Config{Node: c.Name, Logf: logf, HealthContext: ctx})
 			ingressSrv = c.Ingress.ingressServer(router)
 		}
 		zone = dns.New(c.DNS.Domain, 0, c.DNS.SingleRoles...)
@@ -578,6 +578,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		}
 		if router != nil {
 			ncfg.OnSync = router.Update
+			ncfg.CanaryReports = router.CanaryReports
 		}
 		if activated != nil {
 			ncfg.OnSync = afterFirstWatch(ncfg.OnSync, func() {

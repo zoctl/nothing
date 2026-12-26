@@ -276,8 +276,8 @@ function canaryLabel(o) {
   const p = o.spec, s = o.status || {};
   if (!p.canarySteps) return `${p.canaryPercent}% ${p.canaryService}`;
   const phase = s.generation === o.generation && s.phase ? s.phase : "inactive";
-  const weight = ["observing", "promoted", "gated"].includes(phase) ? s.weight || 0 : 0;
-  const next = phase === "gated" && s.awaiting ? `, approve ${s.awaiting}%` : "";
+  const weight = ["observing", "promoted", "gated", "measuring"].includes(phase) ? s.weight || 0 : 0;
+  const next = ["gated", "measuring"].includes(phase) && s.awaiting ? `, approve ${s.awaiting}%` : "";
   return `${weight}% ${p.canaryService} (${phase}${next})`;
 }
 function describe(o) {
@@ -487,7 +487,7 @@ function detail(o) {
       extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(canaryLabel(o))}</a>`;
     if (p.canarySteps && s.generation === o.generation && s.reason)
       extra += `: ${esc(s.reason)}`;
-    if (s.phase === "gated" && s.generation === o.generation && s.awaiting && Number.isSafeInteger(o.version))
+    if (["gated", "measuring"].includes(s.phase) && s.generation === o.generation && s.awaiting && Number.isSafeInteger(o.version))
       actions += btn("promote", `Promote to ${s.awaiting}%`);
   }
   if (k === "Instance")

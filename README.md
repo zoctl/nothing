@@ -20,7 +20,7 @@ kinds, no pods or deployments, no CRDs.
 | `Job` | runs to completion with retries and priority; `every: true, parallel: 1` runs one node at a time, [maintenance](docs/objects.md#rolling-maintenance) verifies reboots |
 | `Workflow` | jobs with `needs`, inputs, outputs, a `matrix` and approvals, each start a `Run` |
 | `Schedule` | makes a `Job` on a cron (`zone`, `concurrency`, `keep`), or a workflow's `Run`; `job: {every: true}` runs it once on every matching node |
-| `Route` | sends a host name and path to a Service through every agent's ingress, with optional fixed or staged canary traffic |
+| `Route` | sends a host name and path to a Service through every agent's ingress, with optional fixed or staged canary traffic and [HTTP rollback checks](docs/network.md#check-http-traffic-before-promotion) |
 | `Secret` | values sealed in Raft, for `${secret.NAME.KEY}` |
 | `Config` | plain values, for `${config.NAME.KEY}` |
 | `Pool` | an AWS Auto Scaling group or GCP managed instance group, grown for work that fits nowhere and shrunk when idle |

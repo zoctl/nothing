@@ -33,6 +33,7 @@ import (
 const maxReplay = 4 << 20
 
 type Config struct {
+	Node string // local name for canary reporting
 	Logf func(format string, args ...any)
 	// TryFor is how long a request keeps trying other instances (5s).
 	TryFor time.Duration
@@ -51,6 +52,7 @@ type route struct {
 	percent      uint64
 	turns        *splitTurns
 	gate         *routeGate
+	meter        *canaryMeter
 	grpc         bool
 	previewUntil time.Time
 	timeout      time.Duration
@@ -64,6 +66,7 @@ type splitTurns struct {
 
 type pool struct {
 	service  string
+	set      string              // ready backend fingerprint on measured Routes
 	backends []string            // host:port
 	circuits map[string]*circuit // by backend address, only when enabled
 	health   map[string]*healthProbe
@@ -84,6 +87,7 @@ type Router struct {
 	read       map[*spec.Object]any
 	spare      map[*spec.Object]any   // the one before read, to fill next
 	splits     map[string]*splitTurns // by Route name, across watches
+	meters     map[string]*canaryMeter
 	gates      map[string]*routeGate
 	circuits   map[backendKey]*circuit
 	probes     map[probeKey]*healthProbe
@@ -318,7 +322,7 @@ func (r *Router) Update(objs []*spec.Object) {
 			addr := in.at(ip, p)
 			member := in.identity
 			member.IP, member.Port = ip, p
-			if staged {
+			if staged || rt.Spec.CanaryMetrics != nil {
 				set = append(set, member)
 			}
 			key := backendKey{rt.Name, service, rt.UID, rt.Generation, member}
@@ -348,7 +352,10 @@ func (r *Router) Update(objs []*spec.Object) {
 			}
 			x.backends = append(x.backends, addr)
 		}
-		if staged && spec.CanarySet(set) != rt.Status.Backends {
+		if staged || rt.Spec.CanaryMetrics != nil {
+			x.set = spec.CanarySet(set)
+		}
+		if staged && x.set != rt.Status.Backends {
 			x.backends = nil
 		}
 		sort.Strings(x.backends)
@@ -356,6 +363,7 @@ func (r *Router) Update(objs []*spec.Object) {
 	}
 	splits := make(map[string]*splitTurns)
 	gates := make(map[string]*routeGate)
+	var meters map[string]*canaryMeter
 	for _, rt := range routes {
 		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service), grpc: rt.Spec.GRPC}
 		x.previewUntil = rt.PreviewUntil
@@ -375,9 +383,20 @@ func (r *Router) Update(objs []*spec.Object) {
 				x.turns = &splitTurns{}
 			}
 			splits[rt.Name] = x.turns
+			if window := measurement(rt, r.cfg.Node, x.set, canary.set); window != "" {
+				if meters == nil {
+					meters = make(map[string]*canaryMeter)
+				}
+				x.meter = r.meters[window]
+				if x.meter == nil {
+					x.meter = newCanaryMeter(window, rt.Spec.CanaryMetrics.MaxP99.D())
+				}
+				meters[window] = x.meter
+			}
 		}
 		m[rt.Spec.Host] = append(m[rt.Spec.Host], x)
 	}
+	r.meters = meters
 	r.splits, r.gates, r.circuits = splits, gates, circuits
 	for _, list := range m {
 		sort.Slice(list, func(i, j int) bool {
@@ -522,7 +541,14 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			rt, next = matched.canary, &t.canary
 		}
 	}
+	var meter *canaryMeter
+	if rt == matched.canary {
+		meter = matched.meter
+	}
 	if rt.broken != "" {
+		if meter != nil {
+			meter.record(true, 0)
+		}
 		http.Error(w, rt.service+" can't be reached: its route's TLS isn't set up.", http.StatusServiceUnavailable)
 		return
 	}
@@ -546,6 +572,18 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		body = b
+	}
+	// Record once per selected canary request, not per attempt. Finish at
+	// headers even for a response that streams indefinitely.
+	var started time.Time
+	if meter != nil {
+		started = time.Now()
+		client := req.Context()
+		defer func() {
+			if meter != nil && client.Err() == nil {
+				meter.record(true, time.Since(started))
+			}
+		}()
 	}
 	repeatable := bodiless && (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions)
 	retry := repeatable || (!matched.grpc && matched.canary == nil && (bodiless || body != nil))
@@ -642,7 +680,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, rt.service+" didn't answer.", http.StatusBadGateway)
 			},
 		}
-		if timer != nil || trial.c != nil {
+		if timer != nil || trial.c != nil || meter != nil {
 			proxy.ModifyResponse = func(res *http.Response) error {
 				if timer != nil && (!timer.Stop() || !time.Now().Before(expires)) {
 					return errBackendTimeout
@@ -650,6 +688,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				result := backendOK
 				if res.StatusCode >= 500 {
 					result = backendFailed
+				}
+				if meter != nil {
+					meter.record(result == backendFailed, time.Since(started))
+					meter = nil
 				}
 				trial.finish(req.Context(), result)
 				return nil

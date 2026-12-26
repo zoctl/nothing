@@ -231,8 +231,9 @@ inspect the body.
   doesn't prove the server still leads.
 - Ingress skips failures within the chosen Service. If none of its ready
   backends pass, that share gets 503. Active checks neither reset nor trip
-  the passive breaker. They don't change DNS, cluster readiness or staged
-  promotion. A canary can still advance while returning 503 on an ingress.
+  the passive breaker. Probe results alone don't change DNS, cluster
+  readiness or staged promotion. With `canaryMetrics`, a real canary
+  request that gets this 503 counts as an error.
 
 ### Split traffic between two Services
 
@@ -305,8 +306,8 @@ all at once when ready. No CLI session needs to stay connected.
 Set `manual: true` on a step to require approval **before** entering it.
 For example, change the last line to `- {weight: 100, manual: true}` to
 hold at 25% after the five minutes until an operator approves 100%. A
-single manual 100% step gives a blue-green switch from 0%. Plans with
-manual steps show `gated` even during observation. Only a nonzero
+single manual 100% step gives a blue-green switch from 0%. Manual plans
+show `gated` (`measuring` with `canaryMetrics`). Only a nonzero
 `status.awaiting` offers a [promotion](cli.md#promote-a-route). Health
 checks and automatic rollback continue while waiting. A leader change
 invalidates an outstanding offer, not a committed promotion.
@@ -326,11 +327,57 @@ invalidates an outstanding offer, not a committed promotion.
   view. Without quorum the controller can't commit a change.
 - `nothing get routes` shows the committed weight and phase, not actual
   request counts. Inspect `status` for the pins, reason and observation
-  start. These are readiness checks, not HTTP error, latency or traffic
-  checks. A step can pass without a request. Test the real path separately.
-- To finish, change `service` to `web-next` and remove `canaryService` and
-  `canarySteps` before retiring `web`. To abort, remove those fields but
+  start. By default a step can pass without a request. Add `canaryMetrics`
+  below to check real HTTP traffic before increasing the weight.
+- To finish, change `service` to `web-next` and remove `canaryService`,
+  `canarySteps` and `canaryMetrics`. To abort, remove those fields but
   keep `service: web`. Traffic rollback never undoes a Service or migration.
   Reapplying the same spec or editing labels doesn't restart a failed plan.
   Restoring a staged spec from Route history or `snapshot recover` leaves it
   inactive at 0%. To retry, apply a primary-only Route, then the staged one.
+
+### Check HTTP traffic before promotion
+
+Add these fields to the staged Route's `spec` above:
+
+```yaml
+  limits: {backendTimeout: 2s}
+  canaryMetrics:
+    ingress: [edge1, edge2]
+    minRequests: 200
+    maxErrorPercent: 1
+    maxP99: 500ms
+```
+
+List 1 to 16 distinct, trusted ingress node names, not scoped workers.
+Use TLS. The leader trusts agent heartbeats, not an independent observer.
+Other ingresses still route the split but their traffic doesn't count.
+Use at least two HTTP steps (not gRPC). `maxP99` must be positive and no
+longer than `limits.backendTimeout`, which must fit in each `observe`.
+
+- Before the first step, all listed ingresses must report the same ready
+  primary and canary sets the leader sees at 0%. This checks their routing
+  tables, not whether clients can reach them.
+- At each weight below 100%, the leader takes a new baseline once all
+  reporters see the step. Only changes since that baseline count. It waits
+  for a full `observe` on the leader and each ingress, and at least
+  `minRequests` canary requests in total (a positive integer). Quiet traffic
+  holds the weight, even if the few requests so far failed.
+- Each selected canary request counts once across retries, through final
+  response headers, not the response body. A 5xx, backend timeout or
+  proxy failure counts as an error. A 4xx from the backend doesn't.
+  Requests rejected by Route limits, failed client body buffering and
+  client cancellations before an answer don't count. Latency starts after
+  buffering and includes retries.
+- With enough samples, more than `maxErrorPercent` errors (whole percent,
+  0 to 99, default 0) or more than 1% slower than `maxP99` (nearest-rank
+  p99) rolls the Route back to 0%. The leader keeps checking the same
+  cumulative window while awaiting approval. At 100% the HTTP checks stop;
+  the readiness rollback still applies.
+- Reports travel on heartbeats. A missing report, a gap longer than the
+  heartbeat TTL, a reporter restart or Node version change restarts
+  sampling. A drained reporter holds the step. A leader change discards
+  all samples. More than 128 simultaneous measurement windows on one
+  ingress stops its reporting until the number drops. Check `status.reason`
+  for a hold or rollback. `status.since` starts the window, not the sample
+  count. Requests in flight or not yet reported can miss a decision.

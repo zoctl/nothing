@@ -860,7 +860,7 @@ func rowsWithServices(kind, title string, objs []*spec.Object, services map[stri
 				if phase != "" {
 					target += " (" + phase + ")"
 				}
-				if phase == "gated" && r.Status.Awaiting > 0 {
+				if (phase == "gated" || phase == "measuring") && r.Status.Awaiting > 0 {
 					target += fmt.Sprintf(" approve %d%% at version %d", r.Status.Awaiting, r.Version)
 				}
 				if services != nil && !services[canary] {

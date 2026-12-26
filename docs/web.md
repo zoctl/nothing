@@ -52,7 +52,9 @@ membership. Press `/` to search across kinds, owners, labels and status.
   probes, restart counts and placement.
 - A [staged Route](network.md#stage-a-canary) shows the leader's committed
   weight and phase. Open it for both Services and any hold or rollback reason.
-  When the next step needs approval, Promote shows the target percentage.
+  With `canaryMetrics`, `measuring` includes waiting for ingress reports
+  and [checking HTTP traffic](network.md#check-http-traffic-before-promotion).
+  Promote appears only when the leader offers the next manual step.
   Confirming applies only to the Route version shown in the dialog.
 - Live logs starts with the last 100 lines of an instance. Choose another
   replica or sidecar, pause the display or filter locally. A tail keeps

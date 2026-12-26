@@ -71,6 +71,7 @@ type Server struct {
 	seal       *sealer
 	export     sync.Mutex // at most one checkpoint in memory for download
 	workerKeys workerKeyCache
+	traffic    canaryTraffic
 
 	mu          sync.Mutex
 	beats       map[string]time.Time
@@ -383,6 +384,7 @@ func (s *Server) loop() {
 		s.mu.Lock()
 		fresh := s.leaderTerm != term
 		if fresh {
+			s.traffic = canaryTraffic{}
 			// A new leader has no heartbeats yet: give every node a full TTL.
 			now := time.Now()
 			objs, _ := s.store.List(spec.KindNode, nil)
@@ -497,7 +499,15 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat)
 		return err
 	}
 	s.mu.Lock()
-	s.beats[name] = time.Now()
+	now := time.Now()
+	s.beats[name] = now
+	if _, worker := s.cfg.Workers[name]; !worker && len(hb.Canaries) > 0 {
+		if o := s.store.Get(spec.KindNode, name); o != nil {
+			s.traffic.record(name, o.Version, now, s.cfg.HeartbeatTTL, hb.Canaries)
+		}
+	} else {
+		delete(s.traffic.latest, name)
+	}
 	s.mu.Unlock()
 	return nil
 }
