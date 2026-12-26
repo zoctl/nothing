@@ -178,7 +178,13 @@ func TestBackupConfig(t *testing.T) {
 	base := "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\n"
 	digest := "backupTokenSHA256: " + strings.Repeat("ab", 32) + "\n"
 	tls := "tls: {ca: ca, cert: cert, key: key}\n"
+	path := write(t, "grants", strings.Repeat("cd", 32)+" 2099-01-01T00:00:00Z\n")
+	live := "backupKeysFile: " + path + "\n"
+	if c, err := Parse([]byte(base + tls + "server: true\n" + live)); err != nil || c.BackupKeysFile != path {
+		t.Fatal(err)
+	}
 	for _, bad := range []string{
+		base + tls + live, base + tls + "server: true\n" + live + digest, base + tls + "server: true\nbackupKeysFile: " + path + ".missing", base + "server: true\n" + live,
 		base + digest + tls,
 		base + digest + "server: true",
 		base + digest + "server: true\ntls: {ca: ca, cert: cert, key: key, plain: true}",
@@ -207,6 +213,7 @@ func TestDeployConfig(t *testing.T) {
 			tls = `{"ca":"/etc/nothing/tls/ca.pem","cert":"/etc/nothing/tls/cert.pem","key":"/etc/nothing/tls/key.pem"}`
 		}
 		r := strings.NewReplacer("${BACKUP_TOKEN_SHA256}", backup, "${WORKERS_FILE}", "", "${WORKER_KEYS_FILE}", "",
+			"${BACKUP_KEYS_FILE}", "",
 			"${NAME}", "node1", "${ADVERTISE}", "10.0.0.3:4650",
 			"${SERVERS}", `["10.0.0.3:4650"]`, "${SERVER}", "true", "${VOLUMES}", `{"data":"/srv"}`, "${INGRESS}", ":8080",
 			"${LABELS}", `{"zone":"a"}`, "${ETCD}", etcd, "${DATA_DIR}", data, "${RUNTIMES}", runtimes, "${TLS}", tls, "/etc/nothing/token", tok)

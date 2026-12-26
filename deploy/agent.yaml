@@ -8,6 +8,7 @@ server: ${SERVER}
 workersFile: "${WORKERS_FILE}"
 workerKeysFile: "${WORKER_KEYS_FILE}"
 backupTokenSHA256: "${BACKUP_TOKEN_SHA256}"
+backupKeysFile: "${BACKUP_KEYS_FILE}"
 tokenFile: /etc/nothing/token
 tls: ${TLS}
 labels: ${LABELS}

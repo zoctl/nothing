@@ -55,6 +55,7 @@ type Config struct {
 	WorkerKeysFile    string                `json:"workerKeysFile,omitempty"`
 	Workers           server.Workers        `json:"-"`
 	BackupTokenSHA256 string                `json:"backupTokenSHA256,omitempty"`
+	BackupKeysFile    string                `json:"backupKeysFile,omitempty"`
 	Token             string                `json:"token,omitempty"`
 	TokenFile         string                `json:"tokenFile,omitempty"`
 	TLS               *TLS                  `json:"tls,omitempty"`
@@ -263,7 +264,7 @@ func (c *Config) fill() error {
 	if err := c.StageSigner.Validate(c.Token, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
 		return err
 	}
-	if err := server.ValidateBackup(c.Token, c.BackupTokenSHA256, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
+	if err := server.ValidateBackup(c.Token, c.BackupTokenSHA256, c.BackupKeysFile, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
 		return err
 	}
 	if c.WorkersFile != "" {
@@ -590,6 +591,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			WorkerNetwork:     c.WorkerNetwork,
 			PlainFallback:     plain,
 			BackupTokenSHA256: c.BackupTokenSHA256,
+			BackupKeysFile:    c.BackupKeysFile,
 		}
 		if tc != nil {
 			cfg.CertEnds = func() time.Time { return certEnds(tc) }

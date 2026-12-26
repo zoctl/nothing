@@ -54,8 +54,9 @@ one before anything is made public. Only the latest release is fixed.
 - An optional [backup credential](docs/cli.md#scheduled-backups) can export
   the whole Raft checkpoint over TLS. Secret values stay sealed, but KV,
   specs, outputs and other data can contain credentials in plaintext. Give
-  it only to a trusted backup host. It has no expiry. Remove or replace its
-  digest on every server to revoke it, even if the cluster token changes.
+  it only to a trusted backup host. Use `backupKeysFile` for expiry and
+  live revocation. The static digest has no expiry. Revoke grants on every
+  server, even if the cluster token changes.
 - [Scoped workers](docs/cluster.md#scoped-workers) can see their assigned
   workloads and referenced keys and can report arbitrary results for them.
   Trust the host with those workloads. Unscoped agents still have root

@@ -22,7 +22,7 @@ import (
 )
 
 const snapshotUsage = `usage:
-  nothing snapshot credential -out TOKEN_FILE
+  nothing snapshot credential -out TOKEN_FILE [-ttl DURATION]
   nothing snapshot backup -online -drill -token-file TOKEN_FILE -key-file KEY -dir DIR -keep N [-every DURATION] [-authenticate-time] [-o json]
   nothing snapshot status -key-file KEY -dir DIR [-max-age DURATION] [-require-authenticated-time] [-o json]
   nothing snapshot save -key-file KEY -in PATH/raft/snapshot.json -out FILE

@@ -1127,17 +1127,33 @@ archive key and permission to export the whole store, not permission to
 change objects or reveal Secrets. Make a separate export credential there:
 
 ```sh
-nothing snapshot credential -out backup.token
+umask 077
+nothing snapshot credential -out backup.token -ttl 168h > backup.keys
 ```
 
-This creates a new `0600` file and prints only a `backupTokenSHA256` line.
-Put that line in every server's agent config (with zgap, set
-`BACKUP_TOKEN_SHA256` to the digest). Use TLS without `tls.plain`. Roll
-out the config one server at a time, keeping quorum. The credential is
-independent of the cluster token. To rotate or revoke it, replace or
-remove the digest on **all** servers and restart their control processes.
-It doesn't expire. Protect it like the data: only Secret values are sealed
-inside the checkpoint.
+This creates a new `0600` token file and prints one grant: the SHA-256
+digest and a UTC expiry like `2030-01-02T15:04:05Z`. `-ttl` accepts `1m`
+to `720h`. Only the server file sets the expiry. Keep clocks synchronized.
+
+Install `backup.keys`, not the token, in a protected directory on every
+server. Set `backupKeysFile` to its path (`BACKUP_KEYS_FILE` with zgap).
+Use TLS without `tls.plain`. Roll out this config one server at a time,
+keeping quorum. The file must be private, regular and at most 1 MiB,
+with one unique digest and expiry per line. An empty file grants nothing.
+A missing or invalid file prevents startup or disables all file grants
+at runtime.
+
+To rotate, add the new grant alongside the old one on every server,
+replace the token on the backup host, verify a backup, then remove the
+old line everywhere. Replace files by atomic rename. Grant changes don't
+need a restart. They can't stop a download already streaming.
+
+Without `-ttl`, `credential` prints a static `backupTokenSHA256` config
+line instead (`BACKUP_TOKEN_SHA256` with zgap). Don't combine it with
+`backupKeysFile`. It never expires. To rotate or revoke it, replace or
+remove the digest and restart the control process on every server.
+Both kinds of grant are independent of the cluster token. Protect them
+like the data: only Secret values are sealed inside the checkpoint.
 
 Use a dedicated private directory per cluster and archive key. Don't reuse
 it for a replacement cluster. Use a trusted local filesystem with hard

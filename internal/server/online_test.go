@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +105,52 @@ func TestBackupScope(t *testing.T) {
 	check("POST", base+path, digest, digest)
 }
 
+func TestBackupKeysFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup-keys")
+	a, b := BackupPrefix+strings.Repeat("ab", 32), BackupPrefix+strings.Repeat("cd", 32)
+	grant := func(token string) string { return tokenHash(token) + " " + futureExpiry + "\n" }
+	s := &Server{cfg: Config{Scheme: "https", Token: tok, BackupKeysFile: path}}
+	allowed := func(token string) bool {
+		r := httptest.NewRequest("POST", "https://example.com/v1/snapshot", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		return s.snapshotAuthorized(r)
+	}
+	replaceWorkerKeys(t, path, grant(a))
+	if !allowed(a) || allowed(b) {
+		t.Fatal("initial access")
+	}
+	replaceWorkerKeys(t, path, grant(a)+grant(b))
+	if !allowed(a) || !allowed(b) {
+		t.Fatal("overlap")
+	}
+	replaceWorkerKeys(t, path, grant(b))
+	if allowed(a) || !allowed(b) {
+		t.Fatal("rotation")
+	}
+	for _, invalid := range []string{"extra", grant(b), "bad " + futureExpiry, tokenHash(a) + " 2026-01-01T01:01:01.1Z", tokenHash(a) + " 2026-01-01T01:01:01+00:00"} {
+		replaceWorkerKeys(t, path, grant(b)+invalid+"\n")
+		if allowed(b) || ValidateBackup(tok, "", path, true) == nil {
+			t.Fatal("bad policy accepted")
+		}
+	}
+	replaceWorkerKeys(t, path, tokenHash(b)+" 2000-01-01T00:00:00Z\n")
+	if allowed(b) {
+		t.Fatal("expired")
+	}
+	replaceWorkerKeys(t, path, grant(b))
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if allowed(b) {
+		t.Fatal("public policy")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if allowed(b) || !allowed(tok) {
+		t.Fatal("missing policy")
+	}
+}
 func TestOnlineSnapshotLeader(t *testing.T) {
 	credential := BackupPrefix + strings.Repeat("cd", 32)
 	peers := []string{"s1:4650", "s2:4650", "s3:4650"}
@@ -167,6 +215,22 @@ func TestOnlineSnapshotLeader(t *testing.T) {
 			if err != nil || idx <= index || restored.Restore(data) != nil || restored.Get(spec.KindConfig, "after") == nil {
 				t.Fatal("backup token did not export a fresh checkpoint")
 			}
+		}
+	}
+	// Use the same live leader with a separate handler for the file policy.
+	file := filepath.Join(t.TempDir(), "backup-keys")
+	live := &Server{cfg: Config{Scheme: "https", Token: tok, BackupKeysFile: file}, raft: s.raft}
+	h := live.Authenticated(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("general API") }))
+	for _, status := range []int{200, 401} {
+		line := ""
+		if status == 200 {
+			line = tokenHash(credential) + " " + futureExpiry + "\n"
+		}
+		replaceWorkerKeys(t, file, line)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(w.Code)
 		}
 	}
 }

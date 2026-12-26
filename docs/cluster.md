@@ -25,7 +25,8 @@ ingress: {listen: ":8080"}
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
 | `workerKeysFile` | [expiring credentials](#expiring-worker-credentials) reread without a restart. Required with `workerNetwork`, optional with `workersFile` |
-| `backupTokenSHA256` | TLS servers only, without `tls.plain`: optional digest from [`nothing snapshot credential`](cli.md#scheduled-backups) for checkpoint export |
+| `backupKeysFile` | TLS servers without `tls.plain`: private [checkpoint export grants](cli.md#scheduled-backups) with expiry and live rotation |
+| `backupTokenSHA256` | same TLS requirement: one static checkpoint export digest instead of `backupKeysFile` |
 | `ip` | where instances' ports are; the host of `advertise` when empty |
 | `bind` | `:4650` |
 | `dataDir` | `/var/lib/nothing`: Raft's log and snapshots, instance directories |

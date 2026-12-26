@@ -42,6 +42,7 @@ type Config struct {
 	WorkerKeysFile    string // optional, active credentials for those workers
 	OperatorRolesFile string
 	BackupTokenSHA256 string // optional, only for TLS checkpoint export
+	BackupKeysFile    string // live expiring checkpoint grants instead of a static digest
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
 	// Scheme is http or https.
@@ -116,7 +117,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Audit && !clusterKey(cfg.Token) {
 		return nil, errors.New("audit requires the cluster token")
 	}
-	if err := ValidateBackup(cfg.Token, cfg.BackupTokenSHA256, cfg.Scheme == "https"); err != nil {
+	if err := ValidateBackup(cfg.Token, cfg.BackupTokenSHA256, cfg.BackupKeysFile, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
 		return nil, err
 	}
 	if len(cfg.Workers) > 0 || cfg.WorkerKeysFile != "" || cfg.WorkerNetwork != nil {

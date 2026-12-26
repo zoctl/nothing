@@ -106,6 +106,12 @@ func TestAccessCheck(t *testing.T) {
 	check("report node/alice", worker, false)
 	s.cfg.BackupTokenSHA256 = ""
 	check("export snapshot", backup, false)
+	s.cfg.BackupKeysFile = filepath.Join(t.TempDir(), "backup")
+	replaceWorkerKeys(t, s.cfg.BackupKeysFile, tokenHash(backup)+" "+futureExpiry+"\n")
+	check("export snapshot", backup, true)
+	check("get status", backup, false)
+	replaceWorkerKeys(t, s.cfg.BackupKeysFile, "")
+	check("export snapshot", backup, false)
 	s.cfg.PlainFallback = true
 	check("stage "+digest, stage, false)
 	check("get upgrade/status", upgrades, false)

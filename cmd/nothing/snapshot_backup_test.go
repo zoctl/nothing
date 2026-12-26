@@ -50,6 +50,33 @@ func TestSnapshotCredential(t *testing.T) {
 	}
 }
 
+func TestSnapshotCredentialTTL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup.token")
+	args := []string{"credential", "-out", path, "-ttl"}
+	var out bytes.Buffer
+	for _, ttl := range []string{"0s", "59s", "721h", "bad"} {
+		if dispatch(t.Context(), &out, "snapshot", append(args, ttl)) == nil || out.Len() != 0 {
+			t.Fatal("accepted", ttl)
+		}
+	}
+	before := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := dispatch(t.Context(), &out, "snapshot", append(args, "1h")); err != nil {
+		t.Fatal(err)
+	}
+	token := snapshotRead(t, path)
+	f := strings.Fields(out.String())
+	if !server.ValidBackupToken(string(token)) || len(f) != 2 || f[0] != fmt.Sprintf("%x", sha256.Sum256(token)) {
+		t.Fatal("expected digest and expiry only")
+	}
+	exp, err := time.Parse(time.RFC3339, f[1])
+	if err != nil || exp.Before(before) || exp.After(time.Now().Add(time.Hour)) {
+		t.Fatal("wrong expiry")
+	}
+	file := write(t, "backup.keys", out.String())
+	if err := server.ValidateBackup("admin", "", file, true); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestBackupStatus(t *testing.T) {
 	key, src, _, _ := snapshotFixture(t)
 	dir := t.TempDir()

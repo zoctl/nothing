@@ -25,6 +25,15 @@ func backupCredential(ctx context.Context, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("credential", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	path := fs.String("out", "", "")
+	var expires string
+	fs.Func("ttl", "lifetime for a backupKeysFile record", func(raw string) error {
+		ttl, err := time.ParseDuration(raw)
+		if err != nil || ttl < time.Minute || ttl > 30*24*time.Hour || expires != "" {
+			return errors.New("need one lifetime from 1m to 720h")
+		}
+		expires = time.Now().UTC().Add(ttl).Format(time.RFC3339)
+		return nil
+	})
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *path == "" {
 		return errors.New(snapshotUsage)
 	}
@@ -32,6 +41,10 @@ func backupCredential(ctx context.Context, out io.Writer, args []string) error {
 	rand.Read(b[:])
 	token := []byte(server.BackupPrefix + hex.EncodeToString(b[:]))
 	if err := publishSnapshot(ctx, *path, token); err != nil {
+		return err
+	}
+	if expires != "" {
+		_, err := fmt.Fprintf(out, "%x %s\n", sha256.Sum256(token), expires)
 		return err
 	}
 	_, err := fmt.Fprintf(out, "backupTokenSHA256: \"%x\"\n", sha256.Sum256(token))

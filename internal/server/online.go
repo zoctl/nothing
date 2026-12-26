@@ -21,7 +21,7 @@ func ValidBackupToken(token string) bool {
 
 // ValidateBackup rejects a scoped credential in place of the cluster key,
 // even on nodes where the snapshot endpoint is off.
-func ValidateBackup(token, digest string, secureServer bool) error {
+func ValidateBackup(token, digest, path string, secureServer bool) error {
 	if strings.HasPrefix(token, observerPrefix) {
 		return errors.New("an observer credential cannot be an agent token")
 	}
@@ -34,13 +34,46 @@ func ValidateBackup(token, digest string, secureServer bool) error {
 	if digest != "" && (!secureServer || !clusterKey(token) || !hex256(digest)) {
 		return errors.New("backupTokenSHA256 needs a lower-case SHA-256 digest on a TLS-only server with a cluster token")
 	}
+	if path != "" {
+		if digest != "" || !secureServer || !clusterKey(token) {
+			return errors.New("backupKeysFile needs a TLS-only server with a cluster token and no backupTokenSHA256")
+		}
+		if backupKeys(path) == nil {
+			return errors.New("backupKeysFile needs a private regular file up to 1 MiB with unique SHA-256 digest and UTC expiry per line")
+		}
+	}
 	return nil
+}
+
+// A missing or malformed replacement must never keep an old grant alive.
+func backupKeys(path string) map[string]time.Time {
+	data, ok := readPrivatePolicy(path)
+	if !ok {
+		return nil
+	}
+	keys := make(map[string]time.Time)
+	const utc = "2006-01-02T15:04:05Z"
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) != 2 || !hex256(fields[0]) || !keys[fields[0]].IsZero() {
+			return nil
+		}
+		expiry, err := time.Parse(utc, fields[1])
+		if err != nil || expiry.IsZero() || expiry.Format(utc) != fields[1] {
+			return nil
+		}
+		keys[fields[0]] = expiry
+	}
+	return keys
 }
 
 // WithBackup routes this credential directly to the export handler. It
 // never authenticates a request to the mux, including on followers.
 func (s *Server) WithBackup(other http.Handler) http.Handler {
-	if s.cfg.BackupTokenSHA256 == "" {
+	if s.cfg.BackupTokenSHA256 == "" && s.cfg.BackupKeysFile == "" {
 		return other
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,8 +94,15 @@ func (s *Server) snapshotAuthorized(r *http.Request) bool {
 		return true
 	}
 	token, ok := strings.CutPrefix(auth[0], "Bearer ")
-	return ok && r.Method == http.MethodPost && r.URL.Path == "/v1/snapshot" && r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery &&
-		ValidBackupToken(token) && subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(s.cfg.BackupTokenSHA256)) == 1
+	if !ok || !s.delegationTLS() || r.Method != http.MethodPost || r.URL.Path != "/v1/snapshot" || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || !ValidBackupToken(token) {
+		return false
+	}
+	digest := tokenHash(token)
+	if path := s.cfg.BackupKeysFile; path != "" {
+		expires := backupKeys(path)[digest]
+		return time.Now().Before(expires)
+	}
+	return subtle.ConstantTimeCompare([]byte(digest), []byte(s.cfg.BackupTokenSHA256)) == 1
 }
 
 // Never proxy the checkpoint. Auth also permits clusters without a token,
@@ -91,6 +131,11 @@ func (s *Server) handleOnlineSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil || ctx.Err() != nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("checkpoint unavailable; try the leader"))
+		return
+	}
+	// Checkpointing may have outlasted a grant. Recheck before releasing any bytes.
+	if s.cfg.BackupKeysFile != "" && !s.snapshotAuthorized(r) {
+		writeErr(w, http.StatusUnauthorized, errors.New("snapshot authorization expired or revoked"))
 		return
 	}
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {

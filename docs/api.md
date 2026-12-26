@@ -337,10 +337,11 @@ the advertised address, so reusing an address reuses the ID. `uid` and
 `Authorization: Bearer <token>` header. Use the cluster token or a
 [backup credential](cli.md#scheduled-backups). Apart from checking
 permissions, the latter works only on this literal path without a query,
-on a TLS-only server configured with its SHA-256 digest. The server hashes
-the whole token including its `backup-v1.` prefix, not the `Bearer ` or a
-trailing newline. It never
-forwards this credential. Followers return 503 rather than proxying or
+on a TLS-only server with the static digest or a matching unexpired
+`backupKeysFile` entry. The server hashes the whole token including its
+`backup-v1.` prefix, not the `Bearer ` or a trailing newline. It reads
+the file at authorization and again before sending the checkpoint. It
+never forwards this credential. Followers return 503 rather than proxying or
 redirecting. Try another configured HTTPS server, never a redirect target.
 
 The leader commits a no-op to confirm quorum, then captures the applied

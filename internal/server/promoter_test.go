@@ -64,7 +64,7 @@ func TestPromoterScope(t *testing.T) {
 	} {
 		check("POST", base+path, "", 401, bad)
 	}
-	if ValidateBackup(credential, "", true) == nil || clusterKey(credential) {
+	if ValidateBackup(credential, "", "", true) == nil || clusterKey(credential) {
 		t.Fatal("accepted promoter as cluster credential")
 	}
 	for _, ttl := range []time.Duration{0, time.Millisecond, 1500 * time.Millisecond, 16 * time.Minute} {

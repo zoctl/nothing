@@ -56,7 +56,7 @@ func TestObserverReadList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ValidateBackup(credential, "", true) == nil || clusterKey(credential) {
+	if ValidateBackup(credential, "", "", true) == nil || clusterKey(credential) {
 		t.Fatal("accepted observer as agent key")
 	}
 	const endpoint = "https://example.com/v1/events"
