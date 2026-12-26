@@ -66,6 +66,27 @@ func TestSignedCertificateServesItsNames(t *testing.T) {
 	}
 }
 
+func TestRenewalValidity(t *testing.T) {
+	start := time.Now()
+	t.Cleanup(func() { now = time.Now })
+	now = func() time.Time { return start }
+	ca, signer, _ := NewCA("test", 365)
+	cert, key := node(t, ca, signer, 10, "n1", "10.0.0.11")
+	r, err := NewRenewal(ca, key, []string{"n1", "10.0.0.11"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Check(cert); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []time.Duration{-day, 11 * day} {
+		now = func() time.Time { return start.Add(offset) }
+		if _, err := r.Check(cert); err == nil {
+			t.Fatal("accepted outside validity")
+		}
+	}
+}
+
 // A handshake with it, Go's defaults on both sides, is TLS 1.3 with the
 // hybrid post-quantum key exchange.
 func TestHandshake(t *testing.T) {

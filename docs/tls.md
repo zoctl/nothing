@@ -53,6 +53,43 @@ NOTHING_CONFIG=/etc/nothing/agent.yaml nothing cert issue \
 Any server signs, for 825 days at most. Whoever has the cluster token can
 also read every Secret. Without `cluster-ca` the cluster signs nothing.
 
+## Scheduled renewal
+
+On a node already trusted with the full cluster token and using the
+cluster signer, run this once a day from a local timer as the agent user:
+
+```sh
+nothing cert renew -dir /etc/nothing/tls -before 30 -days 90 \
+  node1 10.0.0.11 localhost 127.0.0.1
+```
+
+Use the names and addresses from inventory in the original request order.
+Don't give a scoped worker the cluster token for this. If you keep the CA
+key offline, keep using `request` and `sign` instead.
+
+- Use a private local directory (`0700`) with the original `ca.pem`,
+  `key.pem` (`0600`) and `cert.pem` from `nothing cert`, one PEM per file.
+  No symlinks, group or other writes, or paths writable by workloads.
+  The command locks the directory. Stop the timer for manual changes.
+- The current certificate must still be valid under that CA for that key
+  and exactly those names. With more than `-before` days left (default 30)
+  it prints `not due` with the expiry and doesn't contact the cluster.
+- Otherwise it sends a fresh request with the existing key's public part
+  to `/v1/certificates`. Use the usual CLI addresses and token, HTTPS only.
+  The configured CA (`tls.ca` or `NOTHING_CACERT`) must match `ca.pem` in
+  `-dir`. No redirects. `-days` defaults to 90 and must be more than
+  `-before` (at least 1) and at most 825.
+- The new certificate must pass the same checks, extend past the renewal
+  window and not outlive the CA. The command rechecks the files, replaces
+  only `cert.pem` by rename (`0600`) and prints `renewed` with the expiry.
+  New handshakes pick it up without restarting the agent.
+
+Alert on timer failures and monitor the served expiry. If the old certificate
+expires, issue a new one manually. This doesn't rotate the node key, renew
+the CA or manage public ingress certificates.
+
+## Switch a running cluster
+
 A running cluster switches without stopping: give every node its
 certificate and `tls` with `plain: true`, one at a time. Such a node
 answers TLS and plain HTTP on the same ports, and falls back to plain

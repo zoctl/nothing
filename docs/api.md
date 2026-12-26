@@ -29,7 +29,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET /v1/targets` | Prometheus HTTP service discovery: each server's `/v1/metrics` (job `nothing`, with `__scheme__` `https` when the cluster has `tls`, so the scraper needs the CA), and each ready instance of a service labelled `metrics: PORT` (plus `metricsPath: some/path` when it isn't `/metrics`), with `job` the service, `instance` the node and `role_ROLE` for its roles; `?nodes=PORT` adds every ready node as job `node` at `IP:PORT`, for node_exporter, with its labels as `label_KEY`, only those `nodeSelector=a=b,!c` matches when given |
 | `POST /v1/snapshot` | Leader only, over TLS with the cluster or backup bearer token. No request body. Returns a sensitive Raft checkpoint (see below). |
 | `POST /v1/raft/join`, `/v1/raft/remove` | `{"id":"host:port"}`, on the leader |
-| `POST /v1/certificates` | `{"request":"PEM","days":N}`: a node's request signed by the CA in the Secret `cluster-ca` (`nothing cert issue`) |
+| `POST /v1/certificates` | `{"request":"PEM","days":N}`: a node's request signed by the CA in the Secret `cluster-ca` (`nothing cert issue` and [`nothing cert renew`](tls.md#scheduled-renewal)). Requires the full cluster token. |
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
 | `/v1/nodes/{name}/heartbeat`, `/status`, `/v1/watch` | the agents' side |
 

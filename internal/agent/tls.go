@@ -20,8 +20,7 @@ type keyPair struct {
 	cert, key string
 
 	mu   sync.Mutex
-	mod  time.Time
-	size int64
+	file os.FileInfo
 	pair *tls.Certificate
 }
 
@@ -29,13 +28,13 @@ func (k *keyPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	st, err := os.Stat(k.cert)
-	if err == nil && k.pair != nil && st.ModTime().Equal(k.mod) && st.Size() == k.size {
+	if err == nil && k.pair != nil && os.SameFile(st, k.file) && st.ModTime().Equal(k.file.ModTime()) && st.Size() == k.file.Size() {
 		return k.pair, nil
 	}
 	if err == nil {
 		var pair tls.Certificate
 		if pair, err = tls.LoadX509KeyPair(k.cert, k.key); err == nil {
-			k.pair, k.mod, k.size = &pair, st.ModTime(), st.Size()
+			k.pair, k.file = &pair, st
 			return k.pair, nil
 		}
 	}

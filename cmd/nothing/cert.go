@@ -29,6 +29,9 @@ const certUsage = `usage:
         on a node nobody signs for (a pool's machine): its key in FILE
         (made when it isn't there) and in -cert the certificate the
         cluster signs for those names, with the CA in its Secret cluster-ca
+  nothing cert renew -dir DIR [-before 30] [-days 90] NAME|ADDRESS...
+        renew a valid node certificate within -before days of expiry,
+        using ca.pem, cert.pem and key.pem in a private directory
   nothing cert check -ca FILE -cert FILE [-key FILE] [-days 30] NAME|ADDRESS...
         fails when the certificate isn't the CA's or the key's, lacks a
         name, or ends within the days`

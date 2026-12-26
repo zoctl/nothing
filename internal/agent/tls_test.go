@@ -306,6 +306,46 @@ func TestRenewedCertificateIsServed(t *testing.T) {
 	}
 }
 
+// Some filesystems give two successive writes the same timestamp. An
+// atomic replacement must still be served even if its size matches too.
+func TestRenewedCertificateSameMetadata(t *testing.T) {
+	ca := newCA(t)
+	cfg := ca.node(t, "node1")
+	at := time.Unix(1234567890, 0)
+	install := func(path string) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(b, strings.Repeat("\n", 2048-len(b))...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install(cfg.Cert)
+	tc, err := cfg.server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := tc.GetCertificate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *cfg
+	next.Cert += ".new"
+	ca.issue(t, &next, "node1")
+	install(next.Cert)
+	if err := os.Rename(next.Cert, cfg.Cert); err != nil {
+		t.Fatal(err)
+	}
+	second, err := tc.GetCertificate(nil)
+	if err != nil || first == second {
+		t.Fatalf("replacement not served: %v", err)
+	}
+}
+
 func TestTLSConfig(t *testing.T) {
 	tok := write(t, "token", "x")
 	base := "advertise: a:1\nservers: [a:1]\ntokenFile: " + tok + "\n"

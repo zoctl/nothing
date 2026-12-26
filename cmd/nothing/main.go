@@ -128,7 +128,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing token                          print a new random cluster token
   nothing token -scrape                  print NOTHING_TOKEN's scrape token, which reads only /v1/metrics and /v1/targets
   nothing token -run WORKFLOW            print NOTHING_TOKEN's run token for WORKFLOW, which only starts its runs
-  nothing cert ca|request|sign|check     a CA and the nodes' certificates, for tls in the agent config
+  nothing cert ca|request|sign|issue|renew|check   cluster CA and node certificates
   nothing version
 
 Kinds: services, jobs, workflows, runs, schedules, routes, secrets,
@@ -401,6 +401,9 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		fmt.Fprintln(out, hex.EncodeToString(b[:]))
 		return nil
 	case "cert":
+		if len(args) > 0 && args[0] == "renew" {
+			return certRenew(ctx, out, args[1:], renewalClient)
+		}
 		if len(args) > 0 && args[0] == "issue" {
 			return certIssue(ctx, cli(), args[1:])
 		}
