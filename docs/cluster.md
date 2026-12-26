@@ -20,7 +20,7 @@ ingress: {listen: ":8080"}
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
 | `operatorRolesFile` | TLS servers only: [roles and live revocation](#operator-roles) for named grants |
-| `namespaces` | TLS servers only: [Service ownership, replica and reservation quotas, delegated scaling](#service-namespaces) |
+| `namespaces` | TLS servers only: [Service ownership, quotas, delegated scaling and updates](#service-namespaces) |
 | `stageSigner` | TLS servers only: require a [signed package statement](workflows.md#require-a-signed-package-statement) for staging |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
@@ -444,7 +444,7 @@ Install it before joining or recovering a server.
 
 ```text
 role watch read/status read/events read/upgrade/status
-role deploy read/canary/web promote/web rollback/service/web rollback/route/web
+role deploy read/canary/web promote/web rollback/service/web rollback/route/web deploy/blue/web
 role build run/build stage
 role resize scale/blue/web
 bind on-call watch 2026-01-01T00:00:00Z
@@ -461,9 +461,10 @@ and scrape tokens, workers and backups keep their separate permissions.
 
 - `role NAME PERMISSION ...` lists distinct permissions. The example uses
   all forms except `read/metrics` and `read/targets`. Use literal object
-  names, not patterns. `scale/NAMESPACE/SERVICE` also requires a namespace
-  scaler binding. `stage` covers any independently signed staging plan,
-  but each token still authorizes just one exact request.
+  names, not patterns. `scale/NAMESPACE/SERVICE` and `deploy/NAMESPACE/SERVICE`
+  also require the corresponding namespace binding. `stage` covers any
+  independently signed staging plan, but each token still authorizes just
+  one exact request.
 - `bind ACTOR ROLE SINCE` assigns one role per actor. Role and actor names
   are lower-case DNS labels up to 63 characters. Only tokens issued at or
   after `SINCE` (UTC, whole seconds) work. To revoke all grants for an
@@ -500,6 +501,7 @@ namespaces:
     maxDisk: 8192
     maxIOPS: 500
     scalers: [oncall]
+    deployers: [release]
 ```
 
 Requires TLS without `plain`. The policy lives in the server config, not
@@ -512,8 +514,9 @@ recreation. Names stay cluster-wide. Unlisted names have no quota. This
 isn't tenant isolation: it doesn't restrict reads, Jobs, node placement or
 whoever holds the cluster token from deploying under a different name.
 `scalers` lists names eligible for a [single scale grant](cli.md#delegate-one-scale).
-Omit it for quota alone. Use [`-n`](cli.md#select-a-service-namespace) to
-check membership on apply or filter reads.
+`deployers` lists names eligible for [one reviewed Service update](cli.md#delegate-one-service-update).
+Neither list grants the other action. Omit both for quota alone. Use
+[`-n`](cli.md#select-a-service-namespace) to check membership on apply or filter reads.
 
 `maxReplicas` is required and limits the sum of desired replicas. An absent
 Service counts as zero, an omitted count as one. Use fixed counts, not

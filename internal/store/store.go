@@ -72,7 +72,7 @@ type Batch struct {
 	Ops    []Op      `json:"ops"`
 	Atomic bool      `json:"atomic,omitempty"`
 	Time   time.Time `json:"time"`
-	// Only delegated promotions, rollbacks and Workflow starts set this.
+	// Only writes authorized by a named promoter set this.
 	Approver string `json:"approver,omitempty"`
 	// Event annotation only. Guarded rollbacks have their own status.
 	ManualRollback bool `json:"manualRollback,omitempty"`

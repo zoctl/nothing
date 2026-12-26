@@ -67,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/namespaces/{namespace}/objects/{kind}", s.inNamespace(s.read(s.handleList)))
 	mux.HandleFunc("GET /v1/namespaces/{namespace}/objects/{kind}/{name}", s.inNamespace(s.read(s.handleGet)))
 	mux.HandleFunc("POST "+scalePrefix+"{namespace}/{name}/{uid}/{version}/{replicas}", write(s.handleScale))
+	mux.HandleFunc("POST "+deployPrefix+"{namespace}/{name}/{uid}/{version}/{digest}", write(s.handleDeploy))
 	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
 	mux.HandleFunc("POST "+PreviewPath, s.handlePreview)
 	mux.HandleFunc("POST "+StagePath, s.handleStage)

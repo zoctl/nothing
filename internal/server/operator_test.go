@@ -18,7 +18,7 @@ const opsBinding = "bind ops release 2020-01-01T00:00:00Z\n"
 func TestOperatorRoles(t *testing.T) {
 	const base = "https://example.com"
 	file := filepath.Join(t.TempDir(), "roles")
-	cfg := Config{Namespaces: Namespaces{"blue": {Services: []string{"web", "api"}, MaxReplicas: 3, Scalers: []string{"ops"}}}}
+	cfg := Config{Namespaces: Namespaces{"blue": {Services: []string{"web", "api"}, MaxReplicas: 3, Scalers: []string{"ops"}, Deployers: []string{"ops"}}}}
 	cfg.Token, cfg.Scheme, cfg.OperatorRolesFile = tok, "https", file
 	cfg.StageSigner = &StageSigner{}
 	s := &Server{cfg: cfg}
@@ -42,7 +42,7 @@ func TestOperatorRoles(t *testing.T) {
 			t.Fatalf("%s %s: HTTP %d want %d", action, resource, w.Code, code)
 		}
 	}
-	const good = "role release read/status read/events read/upgrade/status read/canary/web promote/web rollback/route/web rollback/service/web scale/blue/web stage run/build\n" + opsBinding
+	const good = "role release read/status read/events read/upgrade/status read/canary/web promote/web rollback/route/web rollback/service/web scale/blue/web deploy/blue/web stage run/build\n" + opsBinding
 	replaceWorkerKeys(t, file, good)
 	observer, err := ObserverToken(tok, "ops", time.Minute, "status", "events", "metrics", "canary/web/1/2", "upgrade/status")
 	if err != nil {
@@ -65,6 +65,7 @@ func TestOperatorRoles(t *testing.T) {
 		{"promote", "route/web/3/25", true}, {"promote", "route/api/3/25", false},
 		{"rollback", "route/web/1/2/1", true}, {"rollback", "service/web/1/2/1", true}, {"rollback", "service/api/1/2/1", false},
 		{"scale", "blue/web/1/2/3", true}, {"scale", "blue/api/1/2/3", false},
+		{"deploy", "blue/web/1/2/" + strings.Repeat("a", 64), true}, {"deploy", "blue/api/1/2/" + strings.Repeat("a", 64), false},
 		{"run", "workflow/build/1/2", true}, {"run", "workflow/other/1/2", false},
 		{"stage", strings.Repeat("b", 64), true},
 	} {

@@ -219,6 +219,39 @@ It grants no reads or general apply. On conflict or lost reply, check the
 current version before minting another credential. Even a status change
 can invalidate the review. With auditing enabled the actor is `promoter/oncall`.
 
+## Delegate one Service update
+
+An administrator can authorize a named deployer to submit one reviewed
+file without granting `apply` or read access. Start with an existing
+[namespace member](cluster.md#service-namespaces) that isn't managed by
+Git, a preview or a set. Review its current UID and version and the entire
+replacement manifest, including labels, code, permissions and Secret
+references. Pin images by digest. The grant pins the file bytes, not
+mutable dependencies or the contents of referenced Secrets and Configs.
+
+For `web` in `blue` at UID 7, version 20, use one YAML file up to 1 MiB:
+
+```sh
+nothing apply -n blue -dry -f web.yaml &&
+  digest=$(shasum -a 256 < web.yaml) &&
+  scope="blue/web/7/20/${digest%% *}" &&
+  approval=$(nothing promoter mint -deploy "$scope" -ttl 5m release)
+```
+
+Send `scope` and the unchanged file to `release`, listed in `blue.deployers`.
+Pass the credential privately. With it in `NOTHING_TOKEN` and only HTTPS
+servers configured, the deployer runs:
+
+```sh
+nothing auth can-i deploy "$scope" &&
+  nothing deploy -f web.yaml "$scope"
+```
+
+The server checks the file digest, Service name, UID, version and quota.
+Even whitespace changes need a new digest. The spec must change. Success
+reports the committed generation, not rollout readiness. Check the Service
+before reissuing after a conflict or lost reply. With audit enabled the
+actor is `promoter/release`.
 ## Check permissions
 
 ```sh
@@ -238,7 +271,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | --- | --- |
 | `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
-| `deploy` | `service/NAME` (same permission as apply) |
+| `deploy` | `service/NAME` (general apply) or `NAMESPACE/SERVICE/UID/VERSION/SHA256` ([one reviewed update](#delegate-one-service-update)) |
 | `scale` | `NAMESPACE/SERVICE/UID/VERSION/REPLICAS` (one checked scale) |
 | `stage` | `route/NAME` (administrator preview and write) or the `deployment` digest of [one signed stage action](workflows.md#delegate-a-signed-stage-action) |
 | `preempt` | `instance/NAME` (check or request a stop) |

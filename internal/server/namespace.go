@@ -24,6 +24,7 @@ type ServiceNamespace struct {
 	MaxDisk     int64    `json:"maxDisk,omitempty"`
 	MaxIOPS     int64    `json:"maxIOPS,omitempty"`
 	Scalers     []string `json:"scalers,omitempty"`
+	Deployers   []string `json:"deployers,omitempty"`
 }
 
 func (ns Namespaces) Validate(token string, secureServer bool) error {
@@ -47,9 +48,11 @@ func (ns Namespaces) Validate(token string, secureServer bool) error {
 			}
 			seen[svc] = true
 		}
-		for _, actor := range q.Scalers {
-			if spec.ValidName(actor, 63) != nil {
-				return errors.New("invalid namespace scaler")
+		for _, actors := range [][]string{q.Scalers, q.Deployers} {
+			for _, actor := range actors {
+				if spec.ValidName(actor, 63) != nil {
+					return errors.New("invalid namespace scaler or deployer")
+				}
 			}
 		}
 	}

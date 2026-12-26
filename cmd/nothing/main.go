@@ -56,6 +56,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
   nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] NAME   delegate one Workflow start
   nothing promoter mint -scale NS/SERVICE/UID/VERSION/REPLICAS [-ttl 5m] NAME  delegate one scale
+  nothing promoter mint -deploy NS/SERVICE/UID/VERSION/SHA256 [-ttl 5m] NAME  delegate one manifest
+  nothing deploy -f FILE NS/SERVICE/UID/VERSION/SHA256  update one namespaced Service
   nothing promoter mint -stage DIGEST [-ttl 5m] NAME  delegate one reviewed signed stage action
   nothing scale NS/SERVICE/UID/VERSION/REPLICAS   change only a reviewed Service count
   nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
@@ -251,6 +253,12 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return preemptCmd(ctx, out, args, bearerClient)
 	case "promoter":
 		return mintPromoter(ctx, out, args)
+	case "deploy":
+		c, err := bearerClient("deploy")
+		if err != nil {
+			return err
+		}
+		return deployService(ctx, out, c, args)
 	case "scale":
 		c, err := bearerClient("scale")
 		if err != nil {

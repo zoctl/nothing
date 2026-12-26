@@ -62,7 +62,7 @@ func validPermission(p string) bool {
 	case "rollback":
 		kind, name, _ := strings.Cut(target, "/")
 		return (kind == "service" || kind == "route") && spec.ValidName(name, 63) == nil
-	case "scale":
+	case "scale", "deploy":
 		ns, name, _ := strings.Cut(target, "/")
 		return spec.ValidName(ns, 63) == nil && spec.ValidName(name, 50) == nil
 	default:

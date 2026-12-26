@@ -18,17 +18,28 @@ const scalePrefix = "/v1/scale/"
 // ScalePath is also the exact scope of a delegated scale. There is no body
 // in which a caller could substitute a different workload or placement.
 func ScalePath(resource string) string {
+	count := serviceAction(resource)
+	n, err := strconv.ParseUint(count, 10, 31)
+	if err != nil || strconv.FormatUint(n, 10) != count {
+		return ""
+	}
+	return scalePrefix + resource
+}
+
+// Both actions pin an existing namespaced Service. The caller validates
+// the last field as a replica count or manifest digest.
+func serviceAction(resource string) string {
 	f := strings.SplitN(resource, "/", 6)
 	if len(f) != 5 || spec.ValidName(f[0], 63) != nil || spec.ValidName(f[1], 50) != nil {
 		return ""
 	}
-	for i, field := range f[2:] {
+	for _, field := range f[2:4] {
 		n, err := strconv.ParseUint(field, 10, 64)
-		if err != nil || strconv.FormatUint(n, 10) != field || i < 2 && n == 0 || i == 2 && n > 1<<31-1 {
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != field {
 			return ""
 		}
 	}
-	return scalePrefix + resource
+	return f[4]
 }
 
 func ScaleToken(token, name, resource string, ttl time.Duration) (string, error) {

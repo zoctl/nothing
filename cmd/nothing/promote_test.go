@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +64,54 @@ func TestStagePromoterCLI(t *testing.T) {
 		t.Fatal("mint stage", err)
 	}
 }
+
+func TestNamespaceDeployCLI(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	t.Setenv("NOTHING_TOKEN", "test-key")
+	var out bytes.Buffer
+	const raw = "kind: Service\nname: web\nspec: {run: {exec: next}}\n"
+	scope := fmt.Sprintf("blue/web/1/2/%x", sha256.Sum256([]byte(raw)))
+	for _, bad := range []string{scope + "a", strings.ToUpper(scope), strings.Replace(scope, "/1/", "/0/", 1), scope + " -scale blue/web/1/2/3"} {
+		if mintPromoter(t.Context(), &out, strings.Fields("mint -deploy "+bad+" release")) == nil || out.Len() != 0 {
+			t.Fatal("invalid deploy accepted")
+		}
+	}
+	if err := mintPromoter(t.Context(), &out, []string{"mint", "-deploy", scope, "release"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	h := server.Auth("test-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var b []byte
+		if r.URL.Path != "/v1/deploy/"+scope || json.NewDecoder(r.Body).Decode(&b) != nil || string(b) != raw {
+			t.Fatal("wrong deploy")
+		}
+		w.Write([]byte(`{"ref":"Service/web","action":"changed","generation":2}`))
+	}))
+	tr := handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { r.TLS = &tls.ConnectionState{}; h.ServeHTTP(w, r) })}
+	c := &api.Client{Token: strings.TrimSpace(out.String()), Addrs: []string{"https://cluster", "http://other"}, HTTP: &http.Client{Transport: tr}}
+	out.Reset()
+	file := t.TempDir() + "/service.yaml"
+	args := []string{"-f", file, scope}
+	try := func(text string) error {
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return deployService(t.Context(), &out, c, args)
+	}
+	if try(raw) == nil {
+		t.Fatal("plain fallback allowed")
+	}
+	c.Addrs = c.Addrs[:1]
+	if try(raw+"\n") == nil || calls != 0 {
+		t.Fatal("sent an unapproved deployment")
+	}
+	if err := try(raw); err != nil || calls != 1 || out.String() != "deployed Service/web generation 2\n" {
+		t.Fatal("deployment failed", err)
+	}
+}
+
 func TestNamespaceScaleCLI(t *testing.T) {
 	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
 	t.Setenv("NOTHING_CACERT", "")

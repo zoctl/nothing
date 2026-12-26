@@ -35,11 +35,12 @@ one before anything is made public. Only the latest release is fixed.
 - A [named promoter](docs/api.md#named-promoters) can approve one Route
   step, [roll back](docs/cli.md#delegate-one-rollback) one Service or Route
   to a specific generation, [scale one Service](docs/cli.md#delegate-one-scale)
-  to a reviewed count, [start one Workflow](docs/workflows.md#delegate-one-start)
+  to a reviewed count, [deploy one Service manifest](docs/cli.md#delegate-one-service-update),
+  [start one Workflow](docs/workflows.md#delegate-one-start)
   with its defaults or [execute a reviewed signed stage action](docs/workflows.md#delegate-a-signed-stage-action).
   Each grant names one action and version or plan. Review the
-  spec first: a rollback can change traffic, and a Workflow can run code
-  or use Secrets. The grant doesn't pin what a job fetches at runtime.
+  spec first: a rollback can change traffic, and a Service or Workflow can
+  run code or use Secrets. The grant doesn't pin what a workload fetches at runtime.
   Anyone with the credential can try over TLS until the version changes,
   the token expires (at most 15 minutes) or the grant is revoked.
 - [Operator roles](docs/cluster.md#operator-roles) restrict named observers

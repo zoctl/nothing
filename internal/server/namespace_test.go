@@ -107,10 +107,10 @@ func TestNamespaceQuotaReadSet(t *testing.T) {
 	}
 }
 
-func TestNamespaceScale(t *testing.T) {
-	ss, _ := testServers(t, 3, "https", namespaceConfig())
+func reviewedService(t *testing.T, cfg Config) (*Server, *Server, *spec.Object) {
+	t.Helper()
+	ss, _ := testServers(t, 3, "https", cfg)
 	s, follower := leader(t, ss)
-	const base = "https://example.com"
 	results(t, call(t, s, "POST", "/v1/apply", tok, "kind: Service\nname: web\nlabels: {team: dev}\nspec: {minAvailable: 1, run: {exec: web}}\n"))
 	// Wait for the first controller status write before pinning a version.
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -123,6 +123,12 @@ func TestNamespaceScale(t *testing.T) {
 		s.store.Wait(ctx, o.Version, spec.KindService)
 		o = s.store.Get(spec.KindService, "web")
 	}
+	return s, follower, o
+}
+
+func TestNamespaceScale(t *testing.T) {
+	s, follower, o := reviewedService(t, namespaceConfig())
+	const base = "https://example.com"
 	scope := fmt.Sprintf("blue/web/%d/%d/2", o.UID, o.Version)
 	mint := func(actor, scope string) string {
 		t.Helper()
@@ -178,6 +184,74 @@ func TestNamespaceScale(t *testing.T) {
 		}
 	}
 	t.Fatal("missing audit actor")
+}
+
+func TestNamespaceDeploy(t *testing.T) {
+	cfg := namespaceConfig()
+	ns := cfg.Namespaces["blue"]
+	ns.Deployers = []string{"release"}
+	cfg.Namespaces["blue"] = ns
+	s, follower, old := reviewedService(t, cfg)
+	const base = "https://example.com"
+	const manifest = "kind: Service\nname: web\nlabels: {team: release}\nspec: {run: {exec: next}}\n"
+	prefix := fmt.Sprintf("blue/web/%d/%d/", old.UID, old.Version)
+	scope := prefix + tokenHash(manifest)
+	mint := func(actor, resource string) string {
+		t.Helper()
+		token, err := DeployToken(tok, actor, resource, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	token := mint("release", scope)
+	post := func(resource, cred, body string, want int) {
+		t.Helper()
+		w := call(t, follower, "POST", base+DeployPath(resource), cred, []byte(body))
+		if w.Code != want {
+			t.Fatalf("HTTP %d want %d: %s", w.Code, want, w.Body)
+		}
+	}
+	for _, bad := range []string{
+		manifest + "---\n" + manifest,
+		strings.Replace(manifest, "name: web", "name: api", 1),
+		strings.Replace(manifest, "team:", "gitset:", 1),
+		strings.Replace(manifest, "run:", "replicas: 4, run:", 1),
+		strings.Replace(manifest, "run: {exec: next}", "minAvailable: 1, run: {exec: web}", 1),
+		manifest + "#" + strings.Repeat("x", MaxDeployManifest-len(manifest)),
+	} {
+		resource := prefix + tokenHash(bad)
+		post(resource, mint("release", resource), bad, 400)
+	}
+	post(scope, token, manifest+"\n", 400)
+	post(prefix+tokenHash(manifest+"\n"), token, manifest+"\n", 401)
+	if call(t, s, "POST", base+DeployPath(scope), token, "not-json").Code != 400 {
+		t.Fatal("invalid envelope accepted")
+	}
+	post(scope, mint("oncall", scope), manifest, 403)
+	other := strings.Replace(scope, "blue/", "red/", 1)
+	post(other, token, manifest, 401)
+	post(other, mint("release", other), manifest, 403)
+	stale := fmt.Sprintf("blue/web/%d/%d/", old.UID+1, old.Version) + tokenHash(manifest)
+	post(stale, mint("release", stale), manifest, 409)
+	for _, path := range []string{"/v1/apply", "/v1/namespaces/blue/apply", DeployPath(scope) + "?dry=1"} {
+		if call(t, s, "POST", base+path, token, manifest).Code != 401 {
+			t.Fatal("unexpected access", path)
+		}
+	}
+	post(scope, token, manifest, 200)
+	post(scope, token, manifest, 409)
+	cur := s.store.Get(spec.KindService, "web")
+	svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](cur)
+	if err != nil || svc.Spec.Run.Exec != "next" || cur.Labels["team"] != "release" || cur.UID != old.UID || cur.Generation != 2 {
+		t.Fatal("unexpected deploy", err)
+	}
+	for _, r := range s.store.Audit().Records {
+		if r.Actor == "promoter/release" && r.Object == old.Ref() && r.Generation == 2 {
+			return
+		}
+	}
+	t.Fatal("missing deploy audit")
 }
 
 func TestNamespaceEndpoints(t *testing.T) {

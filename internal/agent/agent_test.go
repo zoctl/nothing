@@ -127,11 +127,14 @@ func TestSingleRoleConfig(t *testing.T) {
 
 func TestNamespaces(t *testing.T) {
 	const base = "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\ntls: {ca: ca, cert: cert, key: key}\n"
-	const policy = "namespaces:\n  blue: {services: [web, api], maxReplicas: 4, maxCPU: 500, maxMemory: 256, maxDisk: 8192, maxIOPS: 5000, scalers: [oncall]}\n"
+	const policy = "namespaces:\n  blue: {services: [web, api], maxReplicas: 4, maxCPU: 500, maxMemory: 256, maxDisk: 8192, maxIOPS: 5000, scalers: [oncall], deployers: [release]}\n"
 	valid := base + "server: true\n" + policy
 	c, err := Parse([]byte(valid))
-	if err != nil || c.Namespaces["blue"].MaxReplicas != 4 || c.Namespaces["blue"].MaxIOPS != 5000 {
+	if err != nil || c.Namespaces["blue"].MaxReplicas != 4 || c.Namespaces["blue"].MaxIOPS != 5000 || len(c.Namespaces["blue"].Deployers) != 1 {
 		t.Fatal(err)
+	}
+	if _, err := Parse([]byte(strings.Replace(valid, "release", "Bad", 1))); err == nil {
+		t.Fatal("accepted invalid deployer")
 	}
 	for _, bad := range []string{base + policy, valid + "  red: {services: [web], maxReplicas: 3}\n", strings.Replace(valid, "4", "0", 1), strings.Replace(valid, "maxCPU: 500", "maxCPU: -1", 1), strings.Replace(valid, "oncall", "Bad", 1), strings.Replace(valid, "cert: cert", "plain: true, cert: cert", 1)} {
 		if _, err := Parse([]byte(bad)); err == nil {

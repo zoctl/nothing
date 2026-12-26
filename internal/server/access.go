@@ -31,6 +31,10 @@ func accessTarget(action, resource string) (string, string) {
 		if path := deploymentPath(resource); path != "" {
 			return "POST", path
 		}
+	case "deploy":
+		if path := DeployPath(resource); path != "" {
+			return "POST", path
+		}
 	case "scale":
 		if path := ScalePath(resource); path != "" {
 			return "POST", path
@@ -134,7 +138,13 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 		allowed = name != "" && s.workerOperation(target, name) != nil
 	default:
 		g, err := s.operatorPolicy()(target)
-		allowed = err == nil && (q.Get("action") != "scale" || s.allowsScale(path, g.promoter))
+		allowed = err == nil
+		if allowed && strings.HasPrefix(path, scalePrefix) {
+			allowed = s.allowsScale(path, g.promoter)
+		}
+		if allowed && strings.HasPrefix(path, deployPrefix) {
+			allowed = s.allowsDeploy(path, g.promoter)
+		}
 	}
 	writeJSON(w, 0, map[string]bool{"allowed": allowed})
 }

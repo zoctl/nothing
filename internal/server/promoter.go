@@ -145,8 +145,15 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 			path = promotionTarget("route/" + parts[3] + "/" + parts[5] + "/" + parts[6])
 		}
 	case 8:
-		permission = "scale/" + parts[3] + "/" + parts[4]
-		path = ScalePath(strings.Join(parts[3:], "/"))
+		permission = parts[2] + "/" + parts[3] + "/" + parts[4]
+		resource := strings.Join(parts[3:], "/")
+		switch parts[2] {
+		case "scale":
+			path = ScalePath(resource)
+		case "deploy":
+			path = DeployPath(resource)
+			maxBody = maxDeployBody
+		}
 	case 9:
 		permission = "rollback/" + strings.ToLower(parts[3]) + "/" + parts[4]
 		path = rollbackTarget(strings.ToLower(parts[3]) + "/" + parts[4] + "/" + strings.Join(parts[6:], "/"))
