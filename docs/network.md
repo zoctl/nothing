@@ -213,10 +213,39 @@ Ingress doesn't request certificates from a public CA or authenticate clients.
 DNS and ingress stop selecting a Service instance as soon as each agent
 sees `desired: stop`, even before its readiness changes. To leave time
 for existing requests, set [`stop.drain`](objects.md#a-service-or-job) on the
-Service, not the Route. The delay starts on the instance's node. It
-doesn't wait for every agent to see the change or count open requests.
-Cached DNS answers, earlier requests (including retries) and direct
-clients can still reach the instance. Long streams can still break.
+Service, not the Route. For a running, ready instance, the supervisor
+withdraws readiness and roles and waits on the instance's node before
+signalling the main run. By default it waits the full `drain` interval.
+
+An application that tracks its own sessions can shorten that wait. For
+example, with `admin` declared in the Service's `ports`:
+
+```yaml
+stop:
+  drain: 30s
+  drained: {http: /drained, port: admin}
+```
+
+After five seconds (one default DNS TTL), the supervisor sends an HTTP
+GET directly to the node IP and the assigned host port named by `port`.
+Use a clean absolute path without a query or fragment. The supervisor
+uses no proxy and follows no redirects. It allows one second per request
+and retries one second after each unsuccessful attempt. With `drain` of
+five seconds or less it doesn't probe.
+
+Only `204 No Content` ends the wait early. Return it only once the
+application has no active sessions and will refuse new work until it
+exits, including work on existing connections. A momentary count of zero
+isn't enough. The GET is a status check, not a command to start draining.
+If the application can't make that promise, omit `drained`.
+
+The delay doesn't confirm that every agent has seen the change. Cached
+DNS answers, retries and direct clients can still reach the instance.
+Every other status (including 200), timeout or connection error leaves
+`drain` as the hard limit. At that limit the supervisor signals the run
+even with a probe or sessions outstanding. The usual `stop.timeout` starts
+at the signal. Shutdown, deletion, replacement, loss of the assignment or
+main process exit can cut the wait short. Long streams can still break.
 
 ### Route gRPC
 

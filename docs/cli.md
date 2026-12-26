@@ -292,6 +292,33 @@ reports the committed generation, not rollout readiness. Check the Service
 before reissuing after a conflict or lost reply. With audit enabled the
 actor is `promoter/release`.
 
+## Service accounts
+
+On every server, configure the same private [operator roles file](cluster.md#operator-roles)
+with separate roles for monitoring and deployment, for example:
+
+```text
+role monitor read/status read/metrics
+serviceAccount sa-monitor monitor 2026-01-01T00:00:00Z
+role ship deploy/blue/web
+serviceAccount sa-release ship 2026-01-01T00:00:00Z
+```
+
+Mint offline with the cluster token and the same private file. Capture
+stdout privately. Give the workload only the short-lived grant, not the
+cluster token. One grant covers one read (`status`, `metrics` or `targets`)
+or one reviewed deploy (`scope` is `NAMESPACE/SERVICE/UID/VERSION/SHA256`).
+Use a whole-second lifetime of 1s to 15m, default 5m.
+
+```sh
+monitor=$(nothing auth service-account mint -roles "$file" -allow metrics sa-monitor)
+ship=$(nothing auth service-account mint -roles "$file" -deploy "$scope" sa-release)
+```
+
+Use as the HTTPS bearer. Deploys require `tuning.audit: true` and the account
+in the namespace's `deployers`. Use `auth can-i` with the same scope. See
+[revocation and binding changes](api.md#service-accounts).
+
 ## Check permissions
 
 ```sh
@@ -790,8 +817,8 @@ no report. Nothing sends a notification outside stdout.
 Apply a `Repository` separately from the manifests it tracks. Its name is
 their `gitset` (up to 50 characters). Don't put a `gitset` label on the
 policy itself. Run `nothing sync` on a trusted machine with a cluster
-token. Applying the policy neither starts a timer nor runs Git on the
-servers. The [remote branch](#track-a-remote-branch) credentials, limits
+token. Applying the policy alone doesn't start a timer or authorize a
+server to fetch it. The [remote branch](#track-a-remote-branch) limits
 and tip checks still apply. The URL is visible to cluster readers.
 
 ```yaml
@@ -831,6 +858,46 @@ recreating it requires a new pin. Stop the old writer and review the new
 policy before restarting, including after restoring a backup. Never
 generate pins from an unreviewed API response. Deleting the policy allows
 ordinary unpinned Git writes again. It doesn't delete set members.
+
+### Agent reconciliation
+
+Instead of running `sync -watch`, you can pin up to eight distinct sets in
+`agent.yaml` on each server. Omit `gitRepositories` to leave it off. This
+requires `server: true`, TLS without `plain`, no scoped workers and a
+trusted Git 2.45 or newer on the agent's PATH. Use only reviewed anonymous
+HTTPS sources. SSH, redirects, local credentials and local checkouts aren't
+supported. Limit outbound access and allow disk space for a shallow fetch
+per set. No credentials or manifests belong in the pins.
+
+```yaml
+gitRepositories:
+  - pin: staging/12/42
+  - pin: prod/15/47
+    approvedCommit: '0123456789abcdef0123456789abcdef01234567'
+```
+
+Review the exact Repository version, URL, branch, directory and policy
+before configuring a pin. Use the same list on all servers and restart
+control after editing it. Only the ready Raft leader runs comparisons,
+not the split supervisor. It checks each pin before fetching, waits the
+Repository interval between passes and cancels work on a term change or
+shutdown. A new leader starts fresh. A changed or missing policy can't
+select a new remote. Remove old pins before a restore and review again.
+
+A pin alone previews in `report`, `approval` or `sync` mode. Use the CLI
+for one-shot approval. To enable repairs, set `approvedCommit` on the
+server pin and the `sync` Repository to the same full commit ID. The
+branch tip must match it, including after dry run. The same checked apply,
+version guard, rollback holds and timer restrictions as `sync -reconcile
+-watch` apply. No automatic resume or pruning. Deploy a different recorded
+commit with a reviewed one-shot sync first.
+
+The leader logs one summary per pass with the set, result, commit when
+known and drift counts. Preview alerts mark `drift` and `resolved` once
+per transition within a term. `blocked`, `unconfirmed` and `failed` need
+review. An unconfirmed write stops that set for the term. Recheck drift
+before restarting control. Use `nothing sync -repository NAME/UID/VERSION -preview -o json`
+for object references. Don't run a second writer for the same set.
 
 ### Open a draft PR
 

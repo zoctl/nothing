@@ -15,6 +15,77 @@ import (
 
 const opsBinding = "bind ops release 2020-01-01T00:00:00Z\n"
 
+func TestServiceAccount(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "roles")
+	const policy = "role watch read/status read/metrics\nserviceAccount sa-monitor watch 2020-01-01T00:00:00Z\nrole release deploy/blue/web\nserviceAccount sa-release release 2020-01-01T00:00:00Z\n"
+	for _, bad := range []string{"admin/blue", "deploy/blue/web read/status", "stage", "push/build", "read/events"} {
+		if parseOperatorRoles([]byte(strings.Replace(policy, "read/status read/metrics", bad, 1))) != nil {
+			t.Fatal(bad)
+		}
+	}
+	if parseOperatorRoles([]byte(policy+"bind sa-human watch 2020-01-01T00:00:00Z\n")) != nil {
+		t.Fatal("accepted reserved name")
+	}
+	replaceWorkerKeys(t, file, policy)
+	cfg := Config{Token: tok, Scheme: "https", OperatorRolesFile: file, Audit: true, Namespaces: Namespaces{"blue": {Services: []string{"web"}, MaxReplicas: 3, Deployers: []string{"sa-release"}}}}
+	s := &Server{cfg: cfg}
+	h := s.Authenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			g := r.Context().Value(promotionKey{}).(promotionGrant)
+			if g.name != "sa-release" {
+				t.Error("wrong audit name")
+			}
+		}
+		w.WriteHeader(204)
+	}))
+	check := func(credential, action, resource string, allowed bool) {
+		t.Helper()
+		path, err := AccessPath(action, resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := serve(h, "GET", "https://example.com"+path, credential, nil)
+		if res.Body.String() != fmt.Sprintf("{\"allowed\":%t}\n", allowed) {
+			t.Errorf("wrong scope: %s %s", action, resource)
+		}
+		method, path := accessTarget(action, resource)
+		if (serve(h, method, "https://example.com"+path, credential, nil).Code == 204) != allowed {
+			t.Errorf("wrong authorization: %s %s", action, resource)
+		}
+	}
+	mint := func(name, action, resource string) string {
+		c, err := ServiceAccountToken(tok, file, name, action, resource, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	read := mint("sa-monitor", "get", "status")
+	check(read, "get", "status", true)
+	check(read, "get", "metrics", false)
+	check(strings.TrimSuffix(read, serviceMarker), "get", "status", false)
+	human, _ := ObserverToken(tok, "sa-monitor", time.Minute, "status")
+	check(human, "get", "status", false)
+	now := time.Now().Unix()
+	expired := signNamed(tok, observerPrefix, "sa-monitor", parseOperatorRoles([]byte(policy)).serviceScope("sa-monitor", "/v1/status"), now-120, now-60) + serviceMarker
+	check(expired, "get", "status", false)
+	resource := "blue/web/2/5/" + strings.Repeat("d", 64)
+	deploy := mint("sa-release", "deploy", resource)
+	check(deploy, "deploy", resource, true)
+	check(deploy, "deploy", strings.Replace(resource, "/5/", "/6/", 1), false)
+	s.cfg.Audit = false
+	check(deploy, "deploy", resource, false)
+	s.cfg.Audit = true
+	replaceWorkerKeys(t, file, strings.Replace(policy, " read/metrics", "", 1))
+	check(read, "get", "status", false)
+	replaceWorkerKeys(t, file, policy+"revoke "+tokenHash(deploy)+"\n")
+	check(deploy, "deploy", resource, false)
+	s.cfg.OperatorRolesFile = ""
+	h = s.Authenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	check(read, "get", "status", false)
+	check(deploy, "deploy", resource, false)
+}
+
 func TestOperatorRoles(t *testing.T) {
 	const base = "https://example.com"
 	file := filepath.Join(t.TempDir(), "roles")

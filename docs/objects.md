@@ -68,6 +68,11 @@ The usual 30s timeout starts at the signal. This gives [requests time to
 finish](network.md#draining-requests). Include both waits and the time to
 stop sidecars when setting rollout deadlines and node drain timeouts.
 
+To signal sooner when the application reports no active sessions, add
+`drained: {http: /drained, port: admin}` under `stop` with a declared
+`admin` port. Only return HTTP 204 when refusing all new work too.
+See the [probe contract](network.md#draining-requests).
+
 `drain` is off by default (zero), otherwise 1s to 5m. It can't be combined
 with `partition` or `offline`. The wait doesn't apply to restarts or
 unready instances. Supervisor shutdown, instance removal, replacement,

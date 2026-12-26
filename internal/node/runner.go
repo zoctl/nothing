@@ -41,6 +41,7 @@ type runner struct {
 	images     map[string]bool   // the images its runs hold (imageKey); run's alone
 	stopped    chan struct{}     // closed when told to stop
 	drainUntil time.Time
+	drainHTTP  http.RoundTripper
 	skipDrain  chan struct{} // a deletion or replacement cuts a planned drain short
 	why        string
 	deleted    bool // gone from the servers: forget it once it's stopped
@@ -98,9 +99,10 @@ func newRunner(a *Agent, in *spec.Instance) *runner {
 		status.Tasks[name] = ts
 	}
 	return &runner{a: a, name: in.Name, uid: in.UID, gen: in.Spec.Generation, in: in, status: status,
-		transfer: a.cfg.Handoff.accepts(in),
-		dir:      filepath.Join(a.cfg.DataDir, "instances", in.Name),
-		done:     make(chan struct{}), stopped: make(chan struct{}), reload: make(chan struct{}, 1),
+		transfer:  a.cfg.Handoff.accepts(in),
+		drainHTTP: drainTransport,
+		dir:       filepath.Join(a.cfg.DataDir, "instances", in.Name),
+		done:      make(chan struct{}), stopped: make(chan struct{}), reload: make(chan struct{}, 1),
 		tasks: map[string]*task{}, files: map[string]string{}, images: map[string]bool{}}
 }
 
@@ -154,7 +156,7 @@ func (r *runner) stopLocked(why string) {
 
 // Only a running main process can have requests to finish. Keep watching
 // exits during the wait, but don't restart a run that's on its way out.
-func (r *runner) waitDrain(ctx context.Context) {
+func (r *runner) waitDrain(ctx context.Context, in *spec.Instance) {
 	r.mu.Lock()
 	skip, until := r.skipDrain, r.drainUntil
 	r.mu.Unlock()
@@ -168,12 +170,67 @@ func (r *runner) waitDrain(ctx context.Context) {
 	if h == nil || restarting {
 		return
 	}
+	ctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	// Use the launch assignment, not a later watch's port or probe. Never
+	// put an HTTP round trip in the way of a stop, even at the deadline.
+	if s := in.Spec.Template.Stop; s != nil && s.Drained != nil && time.Until(until) > drainPropagation {
+		p := s.Drained
+		ip, port := r.a.cfg.IP, in.Spec.Ports[p.Port]
+		if net.ParseIP(ip) != nil && port > 0 && port <= 65535 && strings.HasPrefix(p.HTTP, "/") {
+			url := "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + p.HTTP
+			go pollDrained(ctx, r.drainHTTP, url, cancel)
+		}
+	}
 	select {
 	case <-ctx.Done():
 	case <-skip:
 	case <-h.exited:
-	case <-time.After(time.Until(until)):
 	}
+}
+
+// Leave one default DNS TTL for withdrawal. This isn't an acknowledgment
+// from other agents: the application must also refuse new work.
+const drainPropagation = 5 * time.Second
+
+// RoundTrip directly: no redirects, environment proxy or idle connections.
+var drainTransport = &http.Transport{
+	DialContext:            (&net.Dialer{Timeout: time.Second}).DialContext,
+	DisableKeepAlives:      true,
+	DisableCompression:     true,
+	MaxResponseHeaderBytes: 16 << 10,
+}
+
+func pollDrained(ctx context.Context, transport http.RoundTripper, url string, drained context.CancelFunc) {
+	timer := time.NewTimer(drainPropagation)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if checkDrained(ctx, transport, url) {
+			drained()
+			return
+		}
+		timer.Reset(time.Second)
+	}
+}
+
+func checkDrained(ctx context.Context, transport http.RoundTripper, url string) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent && ctx.Err() == nil
 }
 
 // leave is the agent stopping: the instance is neither ready nor in a role
@@ -435,7 +492,7 @@ func (r *runner) supervise(ctx context.Context, in *spec.Instance) {
 			wg.Wait()
 			return
 		case <-r.stopped:
-			r.waitDrain(ctx)
+			r.waitDrain(ctx, in)
 			phase, msg = spec.PhaseStopped, r.why
 		case <-deadline:
 			phase, code, msg = spec.PhaseFailed, -1, "ran past its deadline of "+in.Spec.Deadline.D().String()

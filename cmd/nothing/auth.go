@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,9 @@ import (
 )
 
 func authCmd(ctx context.Context, out io.Writer, args []string) error {
+	if len(args) > 0 && args[0] == "service-account" {
+		return mintServiceAccount(ctx, out, args[1:])
+	}
 	if len(args) != 3 || args[0] != "can-i" {
 		return errors.New("usage: nothing auth can-i ACTION RESOURCE")
 	}
@@ -28,6 +32,36 @@ func authCmd(ctx context.Context, out io.Writer, args []string) error {
 		return err
 	}
 	return canI(ctx, out, c, path)
+}
+
+func mintServiceAccount(ctx context.Context, out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("auth service-account mint", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var roles, reads, deploys stringFlags
+	fs.Var(&roles, "roles", "private operatorRolesFile")
+	fs.Var(&reads, "allow", "one read: status, metrics or targets")
+	fs.Var(&deploys, "deploy", "namespace/service/uid/version/sha256")
+	ttl := fs.Duration("ttl", 5*time.Minute, "credential lifetime")
+	if len(args) == 0 || args[0] != "mint" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 || len(roles) != 1 || len(reads)+len(deploys) != 1 {
+		return errors.New("usage: nothing auth service-account mint -roles FILE (-allow READ | -deploy NS/SERVICE/UID/VERSION/SHA256) [-ttl 5m] sa-NAME")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	action, scope := "get", reads
+	if len(deploys) != 0 {
+		action, scope = "deploy", deploys
+	}
+	c, err := bearerClient("auth service-account mint")
+	if err != nil {
+		return err
+	}
+	credential, err := server.ServiceAccountToken(c.Token, roles[0], fs.Arg(0), action, scope[0], *ttl)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, credential)
+	return err
 }
 
 func canI(ctx context.Context, out io.Writer, c *api.Client, path string) error {

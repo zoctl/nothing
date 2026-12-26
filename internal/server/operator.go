@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,8 +20,9 @@ import (
 
 type operatorKey struct{}
 type operatorBinding struct {
-	role  string
-	since int64
+	role    string
+	since   int64
+	service bool
 }
 type operatorRoles struct {
 	roles    map[string]map[string]bool
@@ -74,6 +77,7 @@ func validPermission(p string) bool {
 
 func parseOperatorRoles(data []byte) *operatorRoles {
 	p := &operatorRoles{roles: map[string]map[string]bool{}, bindings: map[string]operatorBinding{}, revoked: map[string]bool{}}
+	var hasServices bool
 	for line := range strings.Lines(string(data)) {
 		f := strings.Fields(line)
 		if len(f) == 0 {
@@ -96,7 +100,7 @@ func parseOperatorRoles(data []byte) *operatorRoles {
 				rights[right] = true
 			}
 			p.roles[name] = rights
-		case "bind":
+		case "bind", "serviceAccount":
 			if len(f) != 4 || spec.ValidName(name, 63) != nil || p.bindings[name].role != "" || spec.ValidName(f[2], 63) != nil {
 				return nil
 			}
@@ -105,7 +109,9 @@ func parseOperatorRoles(data []byte) *operatorRoles {
 			if err != nil || since.IsZero() || since.Format(utc) != f[3] {
 				return nil
 			}
-			p.bindings[name] = operatorBinding{f[2], since.Unix()}
+			service := f[0] == "serviceAccount"
+			hasServices = hasServices || service
+			p.bindings[name] = operatorBinding{role: f[2], since: since.Unix(), service: service}
 		case "revoke":
 			if len(f) != 2 || !hex256(name) || p.revoked[name] {
 				return nil
@@ -115,9 +121,25 @@ func parseOperatorRoles(data []byte) *operatorRoles {
 			return nil
 		}
 	}
-	for _, b := range p.bindings {
-		if p.roles[b.role] == nil {
+	for name, b := range p.bindings {
+		rights := p.roles[b.role]
+		// Reserve the namespace on opt-in, not in legacy operator files.
+		if rights == nil || hasServices && strings.HasPrefix(name, "sa-") != b.service {
 			return nil
+		}
+		if b.service {
+			if spec.ValidName(strings.TrimPrefix(name, "sa-"), 60) != nil {
+				return nil
+			}
+			for right := range rights {
+				switch right {
+				case "read/status", "read/metrics", "read/targets":
+				default:
+					if len(rights) != 1 || !strings.HasPrefix(right, "deploy/") {
+						return nil
+					}
+				}
+			}
 		}
 	}
 	return p
@@ -148,6 +170,98 @@ func (c *operatorCache) load(path string) *operatorRoles {
 	return p
 }
 
+// Keep the HTTPS-only client prefixes. Neither legacy verifier accepts this
+// suffix, and signing it in the scope prevents stripping it or adding it to
+// an operator credential with the same name.
+const serviceMarker = "~serviceAccount"
+
+// Pin the binding and its complete permission set, not unrelated policy
+// entries. A different role with identical permissions is still a change.
+func (p *operatorRoles) serviceScope(name, path string) string {
+	b := p.bindings[name]
+	rights := p.roles[b.role]
+	return serviceMarker + ":" + b.role + ":" + strconv.FormatInt(b.since, 10) + ":" +
+		strings.Join(slices.Sorted(maps.Keys(rights)), "+") + ":" + path
+}
+
+func serviceTarget(path string) (prefix, permission string) {
+	switch path {
+	case "/v1/status", "/v1/metrics", "/v1/targets":
+		return observerPrefix, observerPermission(path)
+	}
+	if resource, ok := strings.CutPrefix(path, deployPrefix); ok && DeployPath(resource) == path {
+		fields := strings.SplitN(resource, "/", 3)
+		return PromoterPrefix, "deploy/" + fields[0] + "/" + fields[1]
+	}
+	return "", ""
+}
+
+// ServiceAccountToken signs one monitoring read or one reviewed deploy locally.
+func ServiceAccountToken(token, rolesFile, name, action, resource string, ttl time.Duration) (string, error) {
+	if !clusterKey(token) {
+		return "", errors.New("service-account mint requires the cluster token")
+	}
+	if ttl < time.Second || ttl > maxPromoterTTL || ttl%time.Second != 0 {
+		return "", errors.New("service-account ttl must be whole seconds from 1s to 15m")
+	}
+	_, path := accessTarget(action, resource)
+	prefix, permission := serviceTarget(path)
+	if prefix == "" {
+		return "", errors.New("expected one monitoring read or pinned Service deploy")
+	}
+	p := new(operatorCache).load(rolesFile)
+	now := time.Now().Unix()
+	if p == nil || !p.bindings[name].service || now < p.bindings[name].since || !p.roles[p.bindings[name].role][permission] {
+		return "", errors.New("need an active serviceAccount binding allowing this action")
+	}
+	credential := signNamed(token, prefix, name, p.serviceScope(name, path), now, now+int64(ttl/time.Second)) + serviceMarker
+	if p.revoked[tokenHash(credential)] {
+		return "", errors.New("service-account credential already revoked")
+	}
+	return credential, nil
+}
+
+func (s *Server) serviceAccountPolicy(r *http.Request, credential string) (grant, error) {
+	denied := errors.New("invalid service account request")
+	if !s.delegationTLS() || r.TLS == nil || len(r.Header.Values("Authorization")) != 1 ||
+		r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.TransferEncoding) != 0 {
+		return grant{}, denied
+	}
+	prefix, permission := serviceTarget(r.URL.Path)
+	switch prefix {
+	case observerPrefix:
+		if r.Method != http.MethodGet || r.ContentLength != 0 {
+			return grant{}, denied
+		}
+	case PromoterPrefix:
+		if !s.cfg.Audit || r.Method != http.MethodPost || r.ContentLength < 0 || r.ContentLength > maxDeployBody {
+			return grant{}, denied
+		}
+	default:
+		return grant{}, denied
+	}
+	base := strings.TrimSuffix(credential, serviceMarker)
+	if len(base) > 192 || !strings.HasPrefix(base, prefix) {
+		return grant{}, denied
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(base, prefix), ".")
+	p := s.operators.load(s.cfg.OperatorRolesFile)
+	if p == nil || !p.bindings[name].service || !p.roles[p.bindings[name].role][permission] || p.revoked[tokenHash(credential)] {
+		return grant{}, denied
+	}
+	actor, expires := verifyNamed(s.cfg.Token, base, prefix, p.serviceScope(name, r.URL.Path), time.Now().Unix(), maxPromoterTTL)
+	if actor == "" {
+		return grant{}, denied
+	}
+	g := grant{roles: p, permission: permission}
+	if prefix == observerPrefix {
+		g.observer = actor
+	} else {
+		g.promoter = promotionGrant{name: actor, expires: expires}
+	}
+	return g, nil
+}
+
 // The role only narrows an already verified signature. Other credentials
 // have their own policies and cannot opt in by presenting an actor name.
 func (s *Server) operatorPolicy() func(*http.Request) (grant, error) {
@@ -157,6 +271,9 @@ func (s *Server) operatorPolicy() func(*http.Request) (grant, error) {
 	}
 	return func(r *http.Request) (grant, error) {
 		credential, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if bearer && (strings.HasPrefix(credential, observerPrefix) || strings.HasPrefix(credential, PromoterPrefix)) && strings.HasSuffix(credential, serviceMarker) {
+			return s.serviceAccountPolicy(r, credential)
+		}
 		var g grant
 		var err error
 		if bearer && strings.HasPrefix(credential, api.NamespaceAdminPrefix) {
@@ -182,7 +299,7 @@ func (s *Server) operatorPolicy() func(*http.Request) (grant, error) {
 		p := s.operators.load(s.cfg.OperatorRolesFile)
 		if p != nil {
 			b := p.bindings[name]
-			if issued >= b.since && p.roles[b.role][g.permission] && !p.revoked[tokenHash(credential)] {
+			if !b.service && issued >= b.since && p.roles[b.role][g.permission] && !p.revoked[tokenHash(credential)] {
 				g.roles = p
 				return g, nil
 			}

@@ -592,6 +592,17 @@ func (t *Template) validate(job bool) error {
 	if t.Stop != nil && t.Stop.Timeout < 0 {
 		return errors.New("stop.timeout can't be negative")
 	}
+	if s := t.Stop; s != nil && s.Drained != nil {
+		if s.Drain == 0 {
+			return errors.New("stop.drained requires stop.drain")
+		}
+		if !ports[s.Drained.Port] {
+			return errors.New("stop.drained.port must name a workload port")
+		}
+		if !validHealthPath(s.Drained.HTTP) {
+			return errors.New("stop.drained.http must be a clean absolute path like /drained")
+		}
+	}
 	if s := t.Stop; s != nil && s.Drain != 0 {
 		if job || t.Offline || t.Partition != nil {
 			return errors.New("stop.drain needs a Service without offline recovery or partition")
@@ -887,6 +898,10 @@ func (s *ScheduleSpec) Location() *time.Location {
 
 var healthPath = regexp.MustCompile(`^/[a-zA-Z0-9_./~-]*$`)
 
+func validHealthPath(p string) bool {
+	return len(p) <= 1024 && healthPath.MatchString(p) && path.Clean(p) == p
+}
+
 func (r *RouteSpec) validate() error {
 	r.Host = strings.ToLower(strings.TrimSuffix(r.Host, "."))
 	if r.Host == "" || strings.ContainsAny(r.Host, "/: \t?#") {
@@ -905,7 +920,7 @@ func (r *RouteSpec) validate() error {
 		if r.GRPC {
 			return errors.New("route health requires an HTTP backend, not gRPC")
 		}
-		if len(h.Path) > 1024 || !healthPath.MatchString(h.Path) || path.Clean(h.Path) != h.Path {
+		if !validHealthPath(h.Path) {
 			return errors.New("health.path must be a clean absolute path like /ready")
 		}
 		if h.Every.D() < time.Second || h.Every.D() > 5*time.Minute {

@@ -2,8 +2,11 @@ package node
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,6 +104,160 @@ func TestServiceDrain(t *testing.T) {
 			t.Fatalf("after drain: %+v", st)
 		}
 	})
+}
+
+type drainRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f drainRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type drainBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *drainBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func startDrainProbe(t *testing.T, ctx context.Context, d time.Duration, transport http.RoundTripper) (*Agent, *runner, *partitionRuntime) {
+	t.Helper()
+	rt := &partitionRuntime{Runtime: ExecRuntime()}
+	a := New(Config{Name: "n1", IP: "2001:db8::1", DataDir: t.TempDir(), Runtimes: []Runtime{rt}})
+	in := drainingService()
+	in.Spec.Template.Ports = []spec.Port{{Name: "http"}, {Name: "admin"}}
+	in.Spec.Ports = map[string]int{"http": 20000, "admin": 20001}
+	in.Spec.Template.Stop.Drain = spec.Duration(d)
+	in.Spec.Template.Stop.Drained = &spec.DrainProbe{HTTP: "/drained", Port: "admin"}
+	a.sync(ctx, []*spec.Object{in.Object()})
+	synctest.Wait()
+	a.mu.Lock()
+	r := a.runners[in.Name]
+	r.drainHTTP = transport
+	in.Status = a.dirty[in.Name].Status
+	a.mu.Unlock()
+	in.Version++
+	in.Spec.Desired, in.Spec.Reason = spec.DesiredStop, "scaled down"
+	a.sync(ctx, []*spec.Object{in.Object()})
+	synctest.Wait()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if st := a.dirty[in.Name].Status; st.Ready || st.Message != "draining: scaled down" {
+		t.Fatalf("readiness not withdrawn: %+v", st)
+	}
+	return a, r, rt
+}
+
+func TestServiceDrainedProbe(t *testing.T) {
+	if drainTransport.Proxy != nil || !drainTransport.DisableKeepAlives {
+		t.Fatal("drain must connect directly without reusing connections")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		codes := []int{200, 302, 503, 0, 204}
+		var mu sync.Mutex
+		calls := 0
+		var body *drainBody
+		a, r, rt := startDrainProbe(t, ctx, 30*time.Second, drainRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if req.Method != "GET" || req.URL.String() != "http://[2001:db8::1]:20001/drained" {
+				t.Errorf("unexpected probe: %s %s", req.Method, req.URL)
+			}
+			if until, ok := req.Context().Deadline(); !ok || time.Until(until) != time.Second {
+				t.Error("missing per-request deadline")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			if calls > len(codes) || codes[calls-1] == 0 {
+				return nil, errors.New("private detail")
+			}
+			body = &drainBody{Reader: http.NoBody}
+			return &http.Response{StatusCode: codes[calls-1], Body: body, Header: http.Header{"Location": {"http://other/"}}}, nil
+		}))
+		time.Sleep(5*time.Second - time.Nanosecond)
+		synctest.Wait()
+		mu.Lock()
+		before := calls
+		mu.Unlock()
+		if before != 0 || rt.stops.Load() != 0 {
+			t.Fatal("probed or stopped before withdrawal could propagate")
+		}
+		time.Sleep(time.Nanosecond)
+		for i, code := range codes {
+			synctest.Wait()
+			mu.Lock()
+			n, closed := calls, body != nil && body.closed
+			mu.Unlock()
+			if n != i+1 || !closed {
+				t.Fatalf("after %d: %d requests or unclosed response", code, n)
+			}
+			a.mu.Lock()
+			st := a.dirty[r.name].Status
+			a.mu.Unlock()
+			if code == 204 {
+				if rt.stops.Load() != 1 || st.Phase != spec.PhaseStopped || st.Message != "scaled down" {
+					t.Fatalf("after 204: %+v", st)
+				}
+				return
+			}
+			if rt.stops.Load() != 0 || st.Ready || st.Message != "draining: scaled down" {
+				t.Fatalf("after %d: %+v", code, st)
+			}
+			time.Sleep(time.Second)
+		}
+	})
+}
+
+func TestServiceDrainedCancellation(t *testing.T) {
+	for _, event := range []string{"deadline", "shutdown", "deleted", "exit", "short"} {
+		t.Run(event, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				d := 5500 * time.Millisecond
+				if event == "short" {
+					d = 5 * time.Second
+				}
+				var pending context.Context
+				a, r, rt := startDrainProbe(t, ctx, d, handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					pending = req.Context()
+					<-pending.Done()
+					w.WriteHeader(204)
+				})})
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if event == "short" {
+					if pending != nil || rt.stops.Load() != 1 {
+						t.Fatal("short drain must stop without probing")
+					}
+					return
+				}
+				if pending == nil || pending.Err() != nil || rt.stops.Load() != 0 {
+					t.Fatal("expected a pending probe")
+				}
+				switch event {
+				case "deadline":
+					time.Sleep(500 * time.Millisecond)
+				case "shutdown":
+					cancel()
+				case "deleted":
+					a.sync(ctx, nil)
+				case "exit":
+					close(r.tasks["main"].h.exited)
+				}
+				synctest.Wait()
+				if pending.Err() == nil {
+					t.Fatal("probe still running")
+				}
+				select {
+				case <-r.done:
+				default:
+					t.Fatal("probe blocked stop")
+				}
+			})
+		})
+	}
 }
 
 func TestServiceDrainInterrupted(t *testing.T) {

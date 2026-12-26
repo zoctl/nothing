@@ -125,6 +125,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          but their logs; -older for another age
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing audit [--since INDEX]  export committed mutations as JSON
+  nothing auth service-account mint -roles FILE (-allow READ | -deploy SCOPE) [-ttl 5m] sa-NAME
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
   nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade, canary or Secret rotation checks
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
@@ -271,6 +272,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		if err != nil {
 			return err
 		}
+		cfg.RunGitController = runGitController
 		return agent.RunPart(ctx, cfg, version, *part)
 	case "preempt":
 		return preemptCmd(ctx, out, args, bearerClient)

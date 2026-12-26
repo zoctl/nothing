@@ -73,6 +73,34 @@ func TestServiceDrain(t *testing.T) {
 	}
 }
 
+func TestServiceDrainedProbe(t *testing.T) {
+	const prefix = "kind: Service\nname: test\nspec: {run: {exec: local}, ports: [http, admin], stop: {"
+	const probe = "drained: {http: /drained, port: admin}"
+	for _, bad := range []string{
+		probe, "drain: 0s, " + probe,
+		"drain: 30s, drained: {http: /drained}",
+		"drain: 30s, drained: {http: /drained, port: other}",
+		"drain: 30s, drained: {port: admin}",
+		"drain: 30s, drained: {tcp: true, port: admin}",
+		"drain: 30s, drained: {http: 'http://other/', port: admin}",
+		"drain: 30s, drained: {http: //other, port: admin}",
+		"drain: 30s, drained: {http: /a/../b, port: admin}",
+		"drain: 30s, drained: {http: '/drained?token=x', port: admin}",
+	} {
+		if _, err := ParseYAML([]byte(prefix + bad + "}}")); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	objs, err := ParseYAML([]byte(prefix + "drain: 30s, " + probe + "}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Decode[ServiceSpec, ServiceStatus](objs[0])
+	if err != nil || s.Spec.Stop == nil || s.Spec.Stop.Drained == nil || *s.Spec.Stop.Drained != (DrainProbe{HTTP: "/drained", Port: "admin"}) {
+		t.Fatalf("drain probe not preserved: %s", objs[0].Spec)
+	}
+}
+
 func TestServicePartition(t *testing.T) {
 	for _, tc := range []struct {
 		kind, fields string

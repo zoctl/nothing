@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +96,59 @@ type Config struct {
 	Tuning *Tuning `json:"tuning,omitempty"`
 	// GC removes what runs here no longer use: durations, or off.
 	GC *GC `json:"gc,omitempty"`
+
+	GitRepositories  []GitRepository `json:"gitRepositories,omitempty"`
+	RunGitController GitController   `json:"-" yaml:"-"`
+}
+
+// GitController runs in control only, with the local server's ready term.
+// It must stop and join all passes before returning on cancellation.
+type GitController func(ctx context.Context, client *api.Client, pins []GitRepository, readyTerm func() uint64, logf func(string, ...any))
+
+// GitRepository pins a reviewed policy. A pin alone never authorizes a write.
+type GitRepository struct {
+	Pin            string `json:"pin"`
+	ApprovedCommit string `json:"approvedCommit,omitempty"`
+}
+
+// Don't accept case aliases, null or an explicit empty approval.
+func (p *GitRepository) UnmarshalJSON(b []byte) error {
+	var fields map[string]string
+	if json.Unmarshal(b, &fields) != nil || fields["pin"] == "" {
+		return errors.New("gitRepositories needs a pin per entry")
+	}
+	for k, v := range fields {
+		if k != "pin" && (k != "approvedCommit" || !spec.ValidGitID(v)) {
+			return errors.New("gitRepositories accepts only pin and an optional full approvedCommit")
+		}
+	}
+	*p = GitRepository{Pin: fields["pin"], ApprovedCommit: fields["approvedCommit"]}
+	return nil
+}
+
+func (c *Config) checkGitRepositories() error {
+	if c.GitRepositories == nil {
+		return nil
+	}
+	if !c.Server || c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || c.WorkersFile != "" || len(c.Workers) != 0 || c.WorkerNetwork != nil || c.WorkerKeysFile != "" {
+		return errors.New("gitRepositories requires a server with TLS without plain and no scoped workers")
+	}
+	if len(c.GitRepositories) == 0 || len(c.GitRepositories) > 8 {
+		return errors.New("gitRepositories needs 1 to 8 pins")
+	}
+	seen := make(map[string]bool)
+	for _, p := range c.GitRepositories {
+		name, rest, _ := strings.Cut(p.Pin, "/")
+		u, v, _ := strings.Cut(rest, "/")
+		uid, ue := strconv.ParseUint(u, 10, 64)
+		version, ve := strconv.ParseUint(v, 10, 64)
+		if spec.ValidName(name, 50) != nil || seen[name] || ue != nil || ve != nil || uid == 0 || version < uid ||
+			strconv.FormatUint(uid, 10) != u || strconv.FormatUint(version, 10) != v || p.ApprovedCommit != "" && !spec.ValidGitID(p.ApprovedCommit) {
+			return errors.New("gitRepositories needs distinct NAME/UID/VERSION pins and optional full commit IDs")
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 type GC struct {
@@ -196,6 +250,13 @@ func Parse(b []byte) (*Config, error) {
 	if err := yaml.Unmarshal(b, &raw); err != nil {
 		return nil, err
 	}
+	if fields, ok := raw.(map[string]any); ok {
+		for key, value := range fields {
+			if strings.EqualFold(key, "gitRepositories") && (key != "gitRepositories" || value == nil) {
+				return nil, errors.New("expected gitRepositories with a list of pins")
+			}
+		}
+	}
 	j, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
@@ -256,6 +317,9 @@ func (c *Config) fill() error {
 	}
 	if c.Token == "" {
 		return errors.New("token or tokenFile is required")
+	}
+	if err := c.checkGitRepositories(); err != nil {
+		return err
 	}
 	if err := c.Namespaces.Validate(c.Token, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
 		return err
@@ -563,6 +627,14 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 
 func servePart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff, activated *sockets, supervisor net.Listener) error {
 	control, supervise := part != "supervisor", part != "control"
+	if control && c.GitRepositories != nil {
+		if err := c.checkGitRepositories(); err != nil {
+			return err
+		}
+		if c.RunGitController == nil {
+			return errors.New("gitRepositories controller unavailable")
+		}
+	}
 	// A rescue parent holds the lock and the callback listener across
 	// supervisor death. Other split supervisors must not sweep in the gap.
 	if !control && supervisor == nil {
@@ -850,6 +922,14 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		go func() { defer close(done); c.renewCertificates(ctx, hc, logf) }()
 		defer func() { <-done }()
 	}
+	var gitController sync.WaitGroup
+	if srv != nil && len(c.GitRepositories) != 0 {
+		// Never fail over a controller request to a different server.
+		client := &api.Client{Addrs: []string{"https://" + c.Advertise}, HTTP: hc, Token: c.Token}
+		gitController.Go(func() {
+			c.RunGitController(ctx, client, c.GitRepositories, srv.Raft().ReadyTerm, logf)
+		})
+	}
 	agentDone := make(chan error, 1)
 	if supervise {
 		go func() { agentDone <- ag.Run(ctx) }()
@@ -862,6 +942,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		supervise = false
 		cancel()
 	}
+	gitController.Wait()
 	if activated != nil && activated.ingress != nil {
 		// Leave the backlog to systemd while local workloads stop. Shutdown
 		// below still gives accepted requests time to finish.

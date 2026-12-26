@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
@@ -35,6 +36,11 @@ func (r *gitRemote) command(ctx context.Context, dir string, args ...string) *ex
 		"GIT_ALLOW_PROTOCOL=" + r.protocol, "GIT_TERMINAL_PROMPT=0",
 		"GIT_SSH_COMMAND=ssh -F /dev/null -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no -oConnectTimeout=10 -oServerAliveInterval=10",
 	}
+	// An unset HOME can still let libcurl find .netrc via passwd. These
+	// commands run only inside an empty private snapshot, never a checkout.
+	cmd.Env = append(cmd.Env, "HOME="+dir, "XDG_CONFIG_HOME="+dir, "NETRC="+os.DevNull)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	return cmd
 }
@@ -61,6 +67,8 @@ func (r *gitRemote) snapshot(ctx context.Context) (string, func(), error) {
 
 func (r *gitRemote) confirm(ctx context.Context, dir, id string) bool {
 	ref := "refs/heads/" + r.branch
-	got, err := r.command(ctx, dir, "ls-remote", "--exit-code", "--refs", "--", r.url, ref).Output()
-	return err == nil && string(got) == id+"\t"+ref+"\n"
+	want := gitTip(id + "\t" + ref + "\n")
+	cmd := r.command(ctx, dir, "ls-remote", "--exit-code", "--refs", "--", r.url, ref)
+	cmd.Stdout = &want
+	return cmd.Run() == nil && want == ""
 }

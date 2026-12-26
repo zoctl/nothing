@@ -158,8 +158,9 @@ or falling back to `/v1/apply` on older servers.
   owner. Extra Services, Routes, Configs, Schedules or Workflows with the
   label block the write.
 - `gitCommit` with `gitset` records the caller's full lowercase 40- or
-  64-digit hex ID on the objects. The server doesn't access Git or verify
-  the source. Don't combine it with `members`. `sourceOnly: true` on a
+  64-digit hex ID on the objects. The API doesn't access Git or verify
+  the source. The [optional leader loop](cli.md#agent-reconciliation)
+  checks the branch before calling this API. Don't combine it with `members`. `sourceOnly: true` on a
   `changed` result means just source metadata changes. A spec rollback
   sets `gitHold` on a Git object. Dry results report the prior hold; any
   held object blocks the whole Git write (409) unless `gitResume: true`
@@ -185,6 +186,18 @@ The real request still has to pass all checks. If `operatorRolesFile` is
 set, named observers and promoters also need a current [role binding](cluster.md#operator-roles).
 A revoked or unbound token gets `false` here and HTTP 401 on the actual
 request. A policy change while planning a write can return 409.
+
+## Service accounts
+
+[Service account grants](cli.md#service-accounts) require HTTPS without
+plain fallback and a current `serviceAccount` binding. They use the named
+observer or promoter prefix and a `~serviceAccount` suffix. The signature
+covers the binding, role permissions and exact path. Only one monitoring
+GET without a query or one version and digest pinned deploy POST is allowed,
+plus the scope check above. Deploys also require audit and namespace
+permission, and record the account as approver. Removing the binding,
+changing its role or cutoff, or revoking the complete bearer blocks access.
+Restoring an old binding can reactivate an unexpired grant.
 
 ## Namespace administrators
 

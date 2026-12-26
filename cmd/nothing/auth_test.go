@@ -3,12 +3,36 @@ package main
 import (
 	"bytes"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/server"
 )
+
+func TestServiceAccountCLI(t *testing.T) {
+	t.Setenv("NOTHING_TOKEN", "test-key")
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	path := t.TempDir() + "/roles"
+	if err := os.WriteFile(path, []byte("role watch read/metrics\nserviceAccount sa-ci watch 2020-01-01T00:00:00Z\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	mint := func(args string) error {
+		out.Reset()
+		return authCmd(t.Context(), &out, append([]string{"service-account", "mint", "-roles", path}, strings.Fields(args)...))
+	}
+	for _, bad := range []string{"-allow status sa-ci", "-allow metrics -ttl 16m sa-ci", "-allow metrics -deploy x sa-ci", "-allow metrics sa-other"} {
+		if mint(bad) == nil || out.Len() != 0 {
+			t.Fatal("accepted", bad)
+		}
+	}
+	if err := mint("-allow metrics sa-ci"); err != nil || !strings.HasPrefix(out.String(), "observer-v1.sa-ci.") {
+		t.Fatal("mint failed", err)
+	}
+}
 
 func TestCanI(t *testing.T) {
 	const token = "private-test"

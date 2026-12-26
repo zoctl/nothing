@@ -569,6 +569,12 @@ including each file unpacked from an archive. It fetches missing or damaged
 files from the original URL and retries until the checksum matches. Older
 archives without a list of unpacked files need one fresh download.
 
+## Git reconciliation
+
+Set [`gitRepositories`](cli.md#agent-reconciliation) on TLS servers to run
+pinned Git previews or repairs on the ready leader. Applying a Repository
+alone doesn't grant fetch or write access.
+
 ## Operator roles
 
 To restrict or revoke [named observers](api.md#named-observers) and
@@ -621,6 +627,11 @@ workers and backups keep their separate permissions.
   actor, remove the binding. When reusing a name or expanding its role,
   set the cutoff after the last old token's issue second and mint
   fresh tokens. Otherwise old unexpired grants can work again.
+- `serviceAccount sa-NAME ROLE SINCE` binds a [service account](cli.md#service-accounts)
+  instead of an operator. With any such binding, `sa-` is reserved on this
+  server. Rename any existing `sa-` operators before enabling it. Use only
+  `read/status`, `read/metrics` and `read/targets` in a monitoring role, or
+  a single `deploy/NAMESPACE/SERVICE` in a deployment role. Never mix them.
 - `revoke DIGEST` blocks one token. Use the lowercase SHA-256 of the exact
   bearer token without `Bearer ` or a trailing newline. Keep the digest
   until expiry. Identical grants minted in the same second can be the

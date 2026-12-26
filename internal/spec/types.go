@@ -235,9 +235,16 @@ type PartitionPolicy struct {
 }
 
 type StopPolicy struct {
-	Drain   Duration `json:"drain,omitempty"`   // wait before signalling a ready Service
-	Signal  string   `json:"signal,omitempty"`  // SIGTERM
-	Timeout Duration `json:"timeout,omitempty"` // 30s
+	Drain   Duration    `json:"drain,omitempty"`   // maximum wait before signalling a ready Service
+	Drained *DrainProbe `json:"drained,omitempty"` // optional early completion
+	Signal  string      `json:"signal,omitempty"`  // SIGTERM
+	Timeout Duration    `json:"timeout,omitempty"` // 30s
+}
+
+// DrainProbe needs an explicit HTTP 204, unlike a readiness probe.
+type DrainProbe struct {
+	HTTP string `json:"http"`
+	Port string `json:"port"`
 }
 
 // Service keeps instances running: Replicas of them, one on every
