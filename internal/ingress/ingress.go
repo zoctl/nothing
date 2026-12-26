@@ -36,6 +36,9 @@ type Config struct {
 	Logf func(format string, args ...any)
 	// TryFor is how long a request keeps trying other instances (5s).
 	TryFor time.Duration
+	// HealthContext ends active checks with the supervisor. Without it,
+	// Routes requiring checks never admit traffic.
+	HealthContext context.Context
 	// Tests can replace the cleartext transports or dial in memory.
 	Transport   http.RoundTripper
 	DialContext func(context.Context, string, string) (net.Conn, error)
@@ -62,6 +65,7 @@ type pool struct {
 	service  string
 	backends []string            // host:port
 	circuits map[string]*circuit // by backend address, only when enabled
+	health   map[string]*healthProbe
 	rt       http.RoundTripper
 	scheme   string
 	broken   string // why it can't be served: its TLS isn't set up
@@ -75,12 +79,14 @@ type Router struct {
 	// read is what the last Update read out of each object, by the
 	// object itself: a watch brings back the objects it brought before
 	// for everything that didn't change. Only Update touches it.
-	updating sync.Mutex
-	read     map[*spec.Object]any
-	spare    map[*spec.Object]any   // the one before read, to fill next
-	splits   map[string]*splitTurns // by Route name, across watches
-	gates    map[string]*routeGate
-	circuits map[circuitKey]*circuit
+	updating   sync.Mutex
+	read       map[*spec.Object]any
+	spare      map[*spec.Object]any   // the one before read, to fill next
+	splits     map[string]*splitTurns // by Route name, across watches
+	gates      map[string]*routeGate
+	circuits   map[backendKey]*circuit
+	probes     map[probeKey]*healthProbe
+	probeSlots chan struct{}
 
 	mu       sync.Mutex
 	plain    http.RoundTripper
@@ -129,9 +135,9 @@ func (cfg Config) newTransport(tc *tls.Config) *http.Transport {
 	}
 }
 
-// singleWrite belongs to one RPC or split Route write. Transport can replay even
-// a POST with an Idempotency-Key on a reused connection. A ClientConn
-// uses the selected backend's TLS settings but can't redial.
+// singleWrite gives a probe, RPC or split Route write its own connection.
+// Transport can replay even a POST with an Idempotency-Key on a reused
+// connection. A ClientConn uses the backend's TLS settings but can't redial.
 type singleWrite struct {
 	transport *http.Transport
 	conn      *http.ClientConn
@@ -262,7 +268,9 @@ func (r *Router) Update(objs []*spec.Object) {
 	}
 	m := map[string][]*route{}
 	used := map[http.RoundTripper]bool{}
-	var circuits map[circuitKey]*circuit
+	var circuits map[backendKey]*circuit
+	var probes map[probeKey]*healthProbe
+	var tableUntil *time.Time
 	poolFor := func(rt *spec.Route, service string) pool {
 		x := pool{service: service, scheme: "http", rt: r.plain}
 		if rt.Spec.BackendTLS != "" {
@@ -304,14 +312,25 @@ func (r *Router) Update(objs []*spec.Object) {
 			if staged {
 				set = append(set, member)
 			}
+			key := backendKey{rt.Name, service, rt.UID, rt.Generation, member}
+			if h := rt.Spec.Health; h != nil && x.broken == "" {
+				if probes == nil {
+					probes = make(map[probeKey]*healthProbe)
+					until := time.Now().Add(probeTableTTL)
+					tableUntil = &until
+				}
+				if x.health == nil {
+					x.health = make(map[string]*healthProbe, len(ins))
+				}
+				x.health[addr] = r.probeFor(probes, key, *h, rt.Spec.Host, addr, &x, tableUntil)
+			}
 			if l := rt.Spec.Limits; l != nil && l.FailureThreshold > 0 {
 				if circuits == nil {
-					circuits = make(map[circuitKey]*circuit)
+					circuits = make(map[backendKey]*circuit)
 				}
 				if x.circuits == nil {
 					x.circuits = make(map[string]*circuit, len(ins))
 				}
-				key := circuitKey{rt.Name, service, rt.UID, rt.Generation, member}
 				c := r.circuits[key]
 				if c == nil {
 					c = &circuit{threshold: l.FailureThreshold, openFor: l.OpenFor.D()}
@@ -359,6 +378,12 @@ func (r *Router) Update(objs []*spec.Object) {
 		})
 	}
 	r.routes.Store(&m)
+	for k, p := range r.probes {
+		if probes[k] == nil {
+			p.cancel()
+		}
+	}
+	r.probes = probes
 	// Transports of secrets that changed or went: requests on the way keep
 	// theirs, and its idle connections close.
 	r.mu.Lock()

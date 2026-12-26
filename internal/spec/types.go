@@ -374,6 +374,14 @@ type RouteSpec struct {
 	BackendTLS    string       `json:"backendTLS,omitempty"`
 	ServerName    string       `json:"serverName,omitempty"`
 	Limits        *RouteLimits `json:"limits,omitempty"`
+	Health        *RouteHealth `json:"health,omitempty"`
+}
+
+// RouteHealth is a GET from each ingress to each ready HTTP backend.
+type RouteHealth struct {
+	Path    string   `json:"path"`
+	Every   Duration `json:"every"`
+	Timeout Duration `json:"timeout"`
 }
 
 // RouteLimits apply on each ingress, across both Services and all retries.

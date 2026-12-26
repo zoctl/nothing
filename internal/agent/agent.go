@@ -554,7 +554,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		apiClient := &api.Client{Addrs: addrs, HTTP: hc, Token: c.Token}
 
 		if c.Ingress != nil {
-			router = ingress.New(ingress.Config{Logf: logf})
+			router = ingress.New(ingress.Config{Logf: logf, HealthContext: ctx})
 			ingressSrv = c.Ingress.ingressServer(router)
 		}
 		zone = dns.New(c.DNS.Domain, 0, c.DNS.SingleRoles...)

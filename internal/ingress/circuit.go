@@ -10,7 +10,7 @@ import (
 
 // A status refresh keeps the history. A new Route spec or a different
 // ready instance at the same address must not inherit it.
-type circuitKey struct {
+type backendKey struct {
 	route, service  string
 	uid, generation uint64
 	backend         spec.CanaryBackend
@@ -36,6 +36,9 @@ type circuitTrial struct {
 func (p *pool) pick(start uint64) (string, circuitTrial, int) {
 	for skip := range p.backends {
 		addr := p.backends[(start+uint64(skip))%uint64(len(p.backends))]
+		if p.health != nil && !p.health[addr].healthy() {
+			continue
+		}
 		c := p.circuits[addr]
 		if c == nil {
 			return addr, circuitTrial{}, skip

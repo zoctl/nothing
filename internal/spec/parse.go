@@ -96,6 +96,17 @@ func parseDoc(raw any) (*Object, error) {
 			if strings.EqualFold(k, "grpc") && raw == nil {
 				return nil, errors.New("grpc must be a boolean")
 			}
+			if strings.EqualFold(k, "health") {
+				fields, ok := raw.(map[string]any)
+				if !ok {
+					return nil, errors.New("route health must be an object")
+				}
+				for name, v := range fields {
+					if _, ok := v.(string); !ok {
+						return nil, fmt.Errorf("route health: %s must be a string", name)
+					}
+				}
+			}
 			if !strings.EqualFold(k, "limits") {
 				continue
 			}
@@ -652,6 +663,8 @@ func (s *ScheduleSpec) Location() *time.Location {
 	return loc
 }
 
+var healthPath = regexp.MustCompile(`^/[a-zA-Z0-9_./~-]*$`)
+
 func (r *RouteSpec) validate() error {
 	r.Host = strings.ToLower(strings.TrimSuffix(r.Host, "."))
 	if r.Host == "" || strings.ContainsAny(r.Host, "/: \t?#") {
@@ -665,6 +678,20 @@ func (r *RouteSpec) validate() error {
 	}
 	if err := ValidName(r.Service, maxName(KindService)); err != nil {
 		return fmt.Errorf("service: %w", err)
+	}
+	if h := r.Health; h != nil {
+		if r.GRPC {
+			return errors.New("route health requires an HTTP backend, not gRPC")
+		}
+		if len(h.Path) > 1024 || !healthPath.MatchString(h.Path) || path.Clean(h.Path) != h.Path {
+			return errors.New("health.path must be a clean absolute path like /ready")
+		}
+		if h.Every.D() < time.Second || h.Every.D() > 5*time.Minute {
+			return errors.New("health.every must be between 1s and 5m")
+		}
+		if h.Timeout.D() < 100*time.Millisecond || h.Timeout.D() > 30*time.Second || h.Timeout > h.Every {
+			return errors.New("health.timeout must be between 100ms and 30s and no longer than every")
+		}
 	}
 	if l := r.Limits; l != nil {
 		if l.RequestsPerSecond < 0 || l.Burst < 0 || l.MaxInFlight < 0 || l.BackendTimeout < 0 {

@@ -191,7 +191,42 @@ but no available circuit.
 State is local to the ingress, Route revision, Service and ready instance
 at its IP and port. A watch refresh keeps it. Restarting ingress, editing
 the Route spec or losing readiness clears it. This doesn't change cluster
-readiness, DNS or canary promotion. There are no background probes.
+readiness, DNS or canary promotion. The breaker alone sends no probes.
+
+### Check backends from ingress
+
+Upgrade servers and ingress supervisors before using `health`. Old
+supervisors can ignore it. On an HTTP Route (not `grpc`), set all three
+fields under `spec`:
+
+```yaml
+health: {path: /ready, every: 5s, timeout: 1s}
+```
+
+Each ingress sends a GET straight to each ready backend on the Route's
+port, including the canary at zero weight. Use a cheap, read-only path
+on both Services. The check uses a new connection, the Route's Host and
+its usual backend TLS settings, without client headers or cookies. Only
+2xx headers before the deadline count. It doesn't follow redirects or
+inspect the body.
+
+- `path` starts with `/` and takes up to 1024 ASCII letters, digits and
+  `/_-.~`. No repeated or trailing slash (except `/`) or `.` or `..`
+  segments. The Route's path prefix isn't added.
+- `every` is 1s to 5m between starts. `timeout` is 100ms to 30s and no
+  longer than `every`. Checks don't overlap for one backend on one Route.
+  Each ingress runs up to 32 checks at once, outside request limits.
+- The first check starts without waiting for client traffic. A backend
+  needs a pass before use and after any failure. A pass expires `every`
+  plus `timeout` after the check started, even if other checks are queued.
+  A changed Route spec, ready instance, address or TLS configuration needs
+  a new pass. Without a local routing table refresh for 90s, checks and
+  traffic on these Routes stop until a refresh and a pass. A refresh
+  doesn't prove the server still leads.
+- Ingress skips failures within the chosen Service. If none of its ready
+  backends pass, that share gets 503. Active checks neither reset nor trip
+  the passive breaker. They don't change DNS, cluster readiness or staged
+  promotion. A canary can still advance while returning 503 on an ingress.
 
 ### Split traffic between two Services
 

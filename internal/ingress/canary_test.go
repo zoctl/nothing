@@ -220,26 +220,7 @@ func TestCanaryTLS(t *testing.T) {
 			t.Fatalf("missing Secret: %d, plain HTTP hits %v", rec.Code, b.hits)
 		}
 	}
-	ca, caKey, err := pki.NewCA("test", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := pki.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	csr, err := pki.NewRequest(key, []string{"web.nothing", "preview.nothing"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := pki.Sign(ca, caKey, csr, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pair, err := tls.X509KeyPair(cert, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca, pair := backendCert(t)
 	sec := &spec.Secret{Meta: spec.Meta{Kind: spec.KindSecret, Name: "tls"}, Spec: spec.SecretSpec{Data: spec.StringMap{"ca": string(ca)}}}
 	r.Update(append(o, sec.Object()))
 	rt := r.match("web.example.com", "/split")
@@ -278,4 +259,29 @@ func TestCanaryTLS(t *testing.T) {
 			t.Fatalf("want TLS name %s, got %d %q", name, rec.Code, rec.Body)
 		}
 	}
+}
+
+func backendCert(t *testing.T) ([]byte, tls.Certificate) {
+	t.Helper()
+	ca, caKey, err := pki.NewCA("test", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := pki.NewRequest(key, []string{"web.nothing", "preview.nothing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := pki.Sign(ca, caKey, csr, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca, pair
 }
