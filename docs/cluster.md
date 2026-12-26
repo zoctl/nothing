@@ -715,13 +715,17 @@ workerKeysFile: /etc/nothing/worker.keys
    or audited by Raft. A stale server can still grant access after election.
 
 For [one-run workers](#one-run-workers), set `workspaceOnly: true` in the
-common template, select its exclusive label in the Workflow and pass
-`-run NAME/UID` to `worker enroll` once the Run is waiting. The generated
-name binds the IP, key digest and Run pin. Dispose of the machine afterward.
+common template. The generated name binds the IP, key digest and Run pin.
+For a Workflow with `dedicatedWorker: true`, use [worker provision](cli.md#provision-a-disposable-worker)
+instead of step 2. The command claims the Run and calls your hook for
+setup and teardown. Manual `worker enroll -run NAME/UID` without a claim
+only works for ordinary workspace Runs. Select the template's exclusive
+label on every job in that case.
 
 ### One-run workers
 
-To dedicate a fresh machine to one trusted `workspace: true` Workflow Run:
+To reserve a static worker manually for one trusted `workspace: true`
+Workflow Run without `dedicatedWorker`:
 
 1. Upgrade all servers and agents first. Older controllers don't enforce
    the reservation and existing Jobs can lack the Run UID. Use a new worker
@@ -750,4 +754,5 @@ The server sets `status.workspaceRun` on the Node. Only matching workspace
 Jobs can land there, not every-node work or maintenance. Once the Run
 ends, a valid key gets an empty watch and can't report status or heartbeat.
 Collect logs and artifacts before then. Revocation and expiry aren't fencing.
-Nothing here provisions or destroys the machine or isolates untrusted builds.
+Manual enrollment doesn't provision or destroy the machine. Neither method
+isolates untrusted builds.

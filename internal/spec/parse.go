@@ -115,6 +115,12 @@ func parseDoc(raw any) (*Object, error) {
 			}
 		}
 	}
+	switch kind {
+	case KindWorkflow, KindJob, KindService, KindSchedule:
+		if err := checkDedicatedWorker(kind, d.Spec); err != nil {
+			return nil, fmt.Errorf("%s: %w", o.Ref(), err)
+		}
+	}
 	if kind == KindPool {
 		fields, _ := d.Spec.(map[string]any)
 		for k, value := range fields {
@@ -196,6 +202,37 @@ func parseDoc(raw any) (*Object, error) {
 		return nil, err
 	}
 	return o, nil
+}
+
+var errWorkerTemplate = errors.New("dedicatedWorker: set on a Workflow, not a template")
+
+// Check presence before decoding: false and null would both look like an
+// omitted template field, and null on a Workflow would allow shared nodes.
+func checkDedicatedWorker(kind string, raw any) error {
+	fields, _ := raw.(map[string]any)
+	for k, v := range fields {
+		switch {
+		case strings.EqualFold(k, "dedicatedWorker"):
+			if kind != KindWorkflow {
+				return errWorkerTemplate
+			}
+			if _, ok := v.(bool); !ok || k != "dedicatedWorker" {
+				return errors.New("use the exact field name dedicatedWorker with a boolean value")
+			}
+		case kind == KindSchedule && strings.EqualFold(k, "job"):
+			if err := checkDedicatedWorker(KindJob, v); err != nil {
+				return err
+			}
+		case kind == KindWorkflow && strings.EqualFold(k, "jobs"):
+			jobs, _ := v.(map[string]any)
+			for name, job := range jobs {
+				if err := checkDedicatedWorker(KindJob, job); err != nil {
+					return fmt.Errorf("job %s: %w", name, err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // A blank manual flag or final window would silently skip a check if
@@ -361,6 +398,9 @@ func (t *Template) validate(job bool) error {
 				return errors.New("offline can't depend on Secrets or Configs")
 			}
 		}
+	}
+	if t.DedicatedWorker {
+		return errWorkerTemplate
 	}
 	if t.Workspace != "" || t.WorkspaceUID != 0 {
 		return errors.New("workspace: a workflow's, set with workspace: true")

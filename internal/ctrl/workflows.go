@@ -49,7 +49,8 @@ func NewRun(w *spec.Workflow, inputs map[string]string, by string, t time.Time, 
 	return &spec.WorkflowRun{
 		Meta: spec.Meta{Kind: spec.KindRun, Name: spec.RunName(w.Name, w.Status.Runs), Labels: labels, Owner: w.Ref()},
 		Spec: spec.WorkflowRunSpec{Workflow: w.Name, Generation: w.Generation, Number: w.Status.Runs, Inputs: in, By: by,
-			For: t.UTC(), Deadline: w.Spec.Deadline, Workspace: w.Spec.Workspace, Jobs: jobs},
+			For: t.UTC(), Deadline: w.Spec.Deadline, Workspace: w.Spec.Workspace,
+			DedicatedWorker: w.Spec.DedicatedWorker, Jobs: jobs},
 		Status: spec.WorkflowRunStatus{Phase: spec.RunPending},
 	}, nil
 }
@@ -66,7 +67,8 @@ func Rerun(w *spec.Workflow, old *spec.WorkflowRun, failed bool, by string, t ti
 	r.Spec.Jobs = nil
 	json.Unmarshal(b, &r.Spec.Jobs)
 	r.Spec.Inputs, r.Spec.Priority = copyMap(old.Spec.Inputs), old.Spec.Priority
-	r.Spec.Generation, r.Spec.Deadline, r.Spec.Workspace = old.Spec.Generation, old.Spec.Deadline, old.Spec.Workspace
+	r.Spec.Generation, r.Spec.Deadline = old.Spec.Generation, old.Spec.Deadline
+	r.Spec.Workspace, r.Spec.DedicatedWorker = old.Spec.Workspace, old.Spec.DedicatedWorker
 	if failed && !r.Spec.Workspace { // a workspace's files are on the run's node, gone with it
 		for _, jn := range sorted(old.Status.Jobs) {
 			if js := old.Status.Jobs[jn]; js.Phase == spec.JobSucceeded {
@@ -546,6 +548,7 @@ func (v *View) runJob(r *spec.WorkflowRun, st *spec.WorkflowRunStatus, jn string
 		js.Parallel = wj.Parallel
 	}
 	js.Priority += r.Spec.Priority
+	js.DedicatedWorker = r.Spec.DedicatedWorker
 	if r.Spec.Workspace {
 		js.Workspace, js.WorkspaceUID = r.Name, r.UID
 		if st.Node != "" {

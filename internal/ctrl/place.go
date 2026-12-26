@@ -109,6 +109,8 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, recovery bool, on func
 		if r == nil || r.UID != t.WorkspaceUID || !v.exists(r.Owner) || !spec.WorkspaceActive(r, n.Name) {
 			return "workspace run not active here"
 		}
+	} else if t.DedicatedWorker {
+		return "requires a dedicated worker"
 	}
 	var labels map[string]string
 	if len(t.Placement.Nodes) > 0 || len(t.Placement.DomainKeys()) > 0 || len(t.Placement.Topology) > 0 {

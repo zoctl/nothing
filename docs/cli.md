@@ -470,6 +470,55 @@ the servers' file, not encoded in the worker token. Don't copy the digest
 into a fixed enrollment if you need it to expire. If the command fails,
 discard any partial output and use a new directory.
 
+### Provision a disposable worker
+
+Run on a trusted provisioning machine, not the builder. Upgrade every
+server and agent first. Configure [network enrollment](cluster.md#network-enrollment)
+with `workspaceOnly: true`, HTTPS without plain fallback and a private
+`workerKeysFile` on each server. Use the cluster token. Reserve an unused
+IP in that network. Start a [Workflow](workflows.md) with `workspace: true`
+and `dedicatedWorker: true`. Once its Run is `running`, read its `uid`:
+
+```sh
+nothing get run build-7 -o json
+nothing worker provision -run build-7/123 -dir /var/lib/builders/build-7-123 \
+  -hook /opt/builders/worker -ttl 1h 10.1.0.21
+```
+
+The foreground command creates a new private directory with `token` and
+`worker.key` as for `enroll`, plus `ip` (one line). It claims the Run for
+that generated name through Raft before starting the hook. Two provisioners
+can't win the same Run. The claim doesn't reserve the address across Runs.
+`-ttl` defaults to `1h` (`1m` to `720h`) and bounds setup and waiting.
+
+Supply a local executable, not a symlink or a group- or world-writable
+file. Use clean absolute paths under trusted parents, outside the checkout.
+The command runs the hook directly with the new directory as its working
+directory, only `PATH=/usr/bin:/bin` in the environment and all three
+standard streams on `/dev/null`. These are the two calls:
+
+- `HOOK up DIR`: install the exact `worker.key` on every server, provision
+  the host with a fresh certificate and a private copy of `token`, and
+  start the agent. Follow the network enrollment checks, including one
+  record per IP. Never send the policy or cluster token to the builder.
+- `HOOK down DIR`: stop or isolate this host, [retire the exact record](#retire-a-one-run-credential)
+  everywhere and destroy this machine and disk. Handle partial setup and
+  repeated calls. Record ownership in `DIR` before making changes. Never
+  delete by IP alone. Serialize all policy edits across both calls.
+
+Each call has five minutes. Don't leave background children. The command
+checks the claim every five seconds, including during setup. A terminal
+Run interrupts setup. On setup or polling failure, interrupt, termination
+or timeout it tries to cancel only its own claimed Run. After attempting
+setup it always attempts `down` with a separate timeout. Success requires a
+successful Run and cleanup. It removes the local token on return. Protect
+`worker.key` and hook state until teardown is verified.
+
+A crash or `SIGKILL` can skip cleanup. If cancellation or teardown is
+uncertain, compare the Run UID and `spec.worker` with `worker.key`, cancel
+only the matching Run, verify isolation and revocation on every server and
+finish teardown. Never transfer a claim. Rerun with a new identity.
+
 ### Retire a one-run credential
 
 ```sh
@@ -477,7 +526,7 @@ nothing worker retire -key build-7-key/worker.key -keys worker.keys -out worker.
 ```
 
 Run offline as the trusted provisioner. Use the saved `worker.key` from
-`credential` or `enroll` with `-run`, not the token, and the current complete
+`credential`, `enroll` or `provision` with `-run`, not the token, and the current complete
 policy. Use separate private regular files (at most 1 MiB each) in a trusted
 directory. The command prints neither file and creates a new `0600` file.
 It never overwrites a file or edits the live policy.

@@ -29,6 +29,9 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
 | `POST /v1/workflows/{name}/run/{uid}/{version}` | [Checked start](workflows.md#delegate-one-start). No query or body. Accepts the cluster token or a named promoter over HTTPS. Creates one Run with default inputs, no key and priority zero. Returns `{"run":"NAME"}`, 404 if missing or 409 for a stale review or a conflict with `forbid` or `replace`. |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
+| `POST /v1/runs/{name}/{uid}/worker/{worker}` | [Claim a disposable builder](cli.md#provision-a-disposable-worker). Requires a running, unplaced `dedicatedWorker` Run. One claim per Run. Retrying the same identity before placement is safe. |
+| `GET /v1/runs/{name}/{uid}/worker/{worker}` | Check the claim. Returns `{run, worker, phase}` as do both worker POSTs. `run` is `NAME/UID`. Cancellation reports `cancelled` immediately. |
+| `POST /v1/runs/{name}/{uid}/worker/{worker}/abort` | Cancel the exact claimed Run unless already terminal. Doesn't release the claim, revoke credentials or fence the host. |
 | `POST /v1/jobs/{name}/cancel` | stops a Job's tries and keeps it |
 | `GET /v1/instances/{name}/logs` (`?run=&tail=BYTES&lines=N&follow=1`) | from the node, through the server. Each request resolves the name anew, then follows rotations within that log directory only. |
 | `POST /v1/nodes/{name}/spec` | cordon and drain |
@@ -72,11 +75,17 @@ heartbeat to create the Node before watch or status (otherwise 403).
 Its `status.enrolled` stays set after revocation. It marks how the Node
 registered, not whether the credential is still valid.
 
+The three worker claim requests require HTTPS, the cluster token, a
+workspace-only worker network and leader quorum. No body or query. Use
+the enrolled name from `worker.key`. The claim records `spec.worker`,
+not a credential or an IP reservation. A stale UID or competing identity
+returns 409. Claim and read also reject a missing or replaced Workflow.
+
 A [one-run worker](cluster.md#one-run-workers) gets a full watch even
 with `unchanged=1`. Only assignments for that node and Run name/UID are
 visible. Finished attempts retain the workspace but grant no source keys;
 lost attempts are omitted. When the workspace Run isn't running, is
-cancelled or has selected another node, a valid key gets an empty watch
+cancelled, needs a claim or has selected another node, a valid key gets an empty watch
 and 403 for heartbeat and status. `auth can-i` checks the operation, not
 whether the Run is active.
 

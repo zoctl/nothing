@@ -178,11 +178,17 @@ fails the run. Deleting the jobs or [agent gc](cluster.md) can remove
 the files even while you still have the run's status. `rerun -failed`
 runs every job again for a workflow with a workspace.
 
-For a disposable builder, [reserve one worker](cluster.md#one-run-workers)
-for the Run's name and UID. Select it on every job. Use ordinary jobs,
-not `every: true`: dedicated workers aren't every-node targets. Publish
-artifacts inside the Run. When it ends the worker loses the assignments
-that keep the workspace and logs on disk. You still have to retire the host.
+For a disposable builder, upgrade all servers and agents first, then set
+both `workspace: true` and `dedicatedWorker: true` on the Workflow. Use
+ordinary jobs, not `every: true`. Set a Run deadline that includes setup
+and approval waits. Once the Run is `running`, [provision its worker](cli.md#provision-a-disposable-worker).
+Jobs wait for that worker even when shared nodes match. They won't grow a
+Pool. Job selectors and resource requirements still have to match. Reruns
+copy the original policy but need a new worker.
+
+Publish artifacts before the Run ends. The worker then loses the assignments
+that keep its workspace and logs on disk. To manage a worker manually
+without a claim, omit `dedicatedWorker` and follow [one-run workers](cluster.md#one-run-workers).
 
 ## Starting one
 

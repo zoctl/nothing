@@ -106,6 +106,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/workflows/{name}/run", write(s.handleRunWorkflow))
 	mux.HandleFunc("POST /v1/workflows/{name}/run/{uid}/{version}", write(s.handleCheckedRun))
 	mux.HandleFunc("POST /v1/runs/{name}/{action}", write(s.handleRunAction))
+	worker := s.onLeader(s.quorumRead(s.handleRunWorker))
+	const claim = "/v1/runs/{name}/{uid}/worker/{worker}"
+	mux.HandleFunc("GET "+claim, worker)
+	mux.HandleFunc("POST "+claim, worker)
+	mux.HandleFunc("POST "+claim+"/abort", worker)
 	mux.HandleFunc("POST /v1/jobs/{name}/cancel", write(s.handleCancelJob))
 	mux.HandleFunc("GET /v1/instances/{name}/logs", s.read(s.handleLogs))
 	mux.HandleFunc("GET /v1/top", s.read(s.handleTop))

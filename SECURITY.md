@@ -82,6 +82,9 @@ one before anything is made public. Only the latest release is fixed.
   A [one-run worker](docs/cluster.md#one-run-workers) is trusted with the
   whole build. Its credential limits assignments, not what code can do
   on the host. Dispose of the machine after use.
+  [Worker provisioning](docs/cli.md#provision-a-disposable-worker) runs a
+  local hook as the operator. Trust it like the cluster administrator.
+  Never take the hook, its paths or its configuration from the build.
 - Without top-level `tls`, the cluster API uses plain HTTP, with the
   token in every request ([TLS](docs/tls.md)).
 - [Automatic renewal](docs/tls.md#scheduled-renewal) needs the CA key in

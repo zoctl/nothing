@@ -37,8 +37,11 @@ type WorkflowSpec struct {
 	Deadline Duration `json:"deadline,omitempty"` // for the whole run
 	// Workspace puts every job of a run on the node its first one ran
 	// on, with a directory they share (${workspace}).
-	Workspace bool                   `json:"workspace,omitempty"`
-	Jobs      map[string]WorkflowJob `json:"jobs"`
+	Workspace bool `json:"workspace,omitempty"`
+	// DedicatedWorker waits for a worker reserved for this run instead
+	// of letting the first job choose a shared node.
+	DedicatedWorker bool                   `json:"dedicatedWorker,omitempty"`
+	Jobs            map[string]WorkflowJob `json:"jobs"`
 }
 
 // WorkflowJob is a Job's spec plus its place in the workflow.
@@ -151,12 +154,15 @@ type WorkflowRunSpec struct {
 	Key string `json:"key,omitempty"`
 	// Priority puts the run ahead of those with less in a queue, and
 	// is added to each of its Jobs'.
-	Priority  int                    `json:"priority,omitempty"`
-	Deadline  Duration               `json:"deadline,omitempty"`
-	Workspace bool                   `json:"workspace,omitempty"`
-	Jobs      map[string]WorkflowJob `json:"jobs"`
-	Cancel    bool                   `json:"cancel,omitempty"`
-	Approved  []string               `json:"approved,omitempty"`
+	Priority        int                    `json:"priority,omitempty"`
+	Deadline        Duration               `json:"deadline,omitempty"`
+	Workspace       bool                   `json:"workspace,omitempty"`
+	DedicatedWorker bool                   `json:"dedicatedWorker,omitempty"`
+	Jobs            map[string]WorkflowJob `json:"jobs"`
+	// Worker is claimed once, before a dedicated worker can connect.
+	Worker   string   `json:"worker,omitempty"`
+	Cancel   bool     `json:"cancel,omitempty"`
+	Approved []string `json:"approved,omitempty"`
 }
 
 const (
@@ -180,9 +186,12 @@ type WorkflowRunStatus struct {
 	Jobs     map[string]*RunJobStatus `json:"jobs,omitempty"`
 }
 
-// WorkspaceActive allows the first placement to pick a node, then pins
-// subsequent assignments and worker access to the same workspace.
+// WorkspaceActive pins assignments and access to the claimed worker or,
+// for ordinary workspaces, the node picked by the first placement.
 func WorkspaceActive(r *WorkflowRun, node string) bool {
+	if r.Spec.DedicatedWorker && (r.Spec.Worker == "" || r.Spec.Worker != node) {
+		return false
+	}
 	return r.Spec.Workspace && !r.Spec.Cancel && r.Status.Phase == RunRunning && (r.Status.Node == "" || r.Status.Node == node)
 }
 
@@ -264,6 +273,9 @@ func (s *WorkflowSpec) validate() error {
 	if s.Deadline < 0 {
 		return errors.New("deadline can't be negative")
 	}
+	if s.DedicatedWorker && !s.Workspace {
+		return errors.New("dedicatedWorker requires workspace: true")
+	}
 	if len(s.Jobs) == 0 {
 		return errors.New("jobs: at least one")
 	}
@@ -274,6 +286,9 @@ func (s *WorkflowSpec) validate() error {
 		j := s.Jobs[name]
 		if err := ValidName(name, MaxWorkflowJobName); err != nil {
 			return fmt.Errorf("job: %w", err)
+		}
+		if s.DedicatedWorker && j.Every {
+			return fmt.Errorf("job %s: every conflicts with dedicatedWorker", name)
 		}
 		if err := j.validate(s.Jobs); err != nil {
 			return fmt.Errorf("job %s: %w", name, err)

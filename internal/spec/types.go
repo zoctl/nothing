@@ -32,8 +32,9 @@ type Template struct {
 	Partition *PartitionPolicy  `json:"partition,omitempty"`
 	// Workspace names the directory a workflow run's jobs share, set by
 	// the run when its workflow asks for one.
-	Workspace    string `json:"workspace,omitempty"`
-	WorkspaceUID uint64 `json:"workspaceUID,omitempty"` // Run names can be reused
+	Workspace       string `json:"workspace,omitempty"`
+	WorkspaceUID    uint64 `json:"workspaceUID,omitempty"`    // Run names can be reused
+	DedicatedWorker bool   `json:"dedicatedWorker,omitempty"` // only on Jobs made by a Run
 }
 
 func (t *Template) WorkspaceKey() string {

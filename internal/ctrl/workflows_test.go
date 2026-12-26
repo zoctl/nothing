@@ -541,6 +541,95 @@ spec:
 	}
 }
 
+func TestWorkflowDedicatedWorkerRerun(t *testing.T) {
+	s := newSim(t)
+	s.apply(`kind: Workflow
+name: build
+spec: {workspace: true, jobs: {a: {run: {exec: a}}}}`)
+	for _, dedicated := range []bool{false, true} {
+		w := s.workflow("build")
+		w.Spec.DedicatedWorker = dedicated
+		old, err := NewRun(w, nil, "test", s.now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dedicated {
+			old.Spec.Worker = "previous"
+		}
+		w.Spec.DedicatedWorker = !dedicated
+		r, err := Rerun(w, old, false, "test", s.now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Spec.Worker != "" {
+			t.Fatal("rerun inherited worker")
+		}
+		if r.Spec.DedicatedWorker != dedicated {
+			t.Fatalf("rerun dedicatedWorker = %t, want %t", r.Spec.DedicatedWorker, dedicated)
+		}
+	}
+}
+
+func TestWorkflowDedicatedWorker(t *testing.T) {
+	s := newSim(t, "shared")
+	s.apply(`
+kind: Workflow
+name: build
+spec:
+  workspace: true
+  dedicatedWorker: true
+  jobs:
+    a: {run: {exec: a}}
+    b: {needs: [a], run: {exec: b}}
+---
+kind: Pool
+name: cloud
+spec:
+  labels: {pool: cloud}
+  max: 2
+  aws: {region: us-east-1, group: workers, secret: aws}
+`)
+	name, err := s.startRun("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ticks(5)
+	r := s.run(name)
+	if !r.Spec.DedicatedWorker || r.Spec.Jobs["a"].DedicatedWorker {
+		t.Fatal("dedicatedWorker belongs on the run, not its job definitions")
+	}
+	j := s.job(spec.RunJobName(name, "a", 0))
+	if j == nil || !j.Spec.DedicatedWorker || j.Status.Attempts != 0 || !unplaced(j.Status.Message) {
+		t.Fatalf("expected a job waiting for a dedicated worker: %+v", j)
+	}
+	if p := s.pool("cloud"); p.Status.Desired != 0 {
+		t.Fatalf("dedicated job grew the pool: %+v", p.Status)
+	}
+
+	s.node("builder", nil)
+	n, _ := spec.Decode[spec.NodeSpec, spec.NodeStatus](s.st.Get(spec.KindNode, "builder"))
+	n.Status.WorkspaceRun = fmt.Sprintf("%s/%d", name, r.UID)
+	s.write(store.Put(n.Object()))
+	s.ticks(3)
+	r = s.run(name)
+	if s.job(j.Name).Status.Attempts != 0 || r.Status.Node != "" {
+		t.Fatal("placed before claim")
+	}
+	r.Spec.Worker = "builder"
+	s.write(store.Put(r.Object()))
+	s.ticks(12)
+	r = s.run(name)
+	if r.Status.Phase != spec.RunSucceeded || r.Status.Node != "builder" {
+		t.Fatal(phases(r), r.Status.Node)
+	}
+	for _, jn := range []string{"a", "b"} {
+		j := s.job(spec.RunJobName(name, jn, 0))
+		if !j.Spec.DedicatedWorker || j.Spec.WorkspaceKey() != n.Status.WorkspaceRun || r.Status.Jobs[jn].Node != n.Name {
+			t.Fatalf("%s did not run on its dedicated worker", jn)
+		}
+	}
+}
+
 func TestWorkspaceWorker(t *testing.T) {
 	s := newSim(t, "builder")
 	s.apply(`
