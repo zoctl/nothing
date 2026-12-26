@@ -1475,6 +1475,29 @@ in the archive, not this file. The reader can't detect the wrong cluster,
 a missing archive or a newer failed run while the last success is fresh.
 Monitor the writer too. Keep verifying the archives with `snapshot status`.
 
+To check replacement membership and Secret recovery as well, run the
+[replacement drill](#isolated-recovery) on a separate offline host with a
+v2 archive. Publish its successful `-o json` line in a second file with
+the same protections. Transfer only that report to the monitor, never
+the token files. The backup writer doesn't need either cluster token.
+
+```sh
+nothing doctor -backup-report /srv/monitor/last-backup.json -backup-max-age 90m \
+  -replacement-report /srv/monitor/last-replacement.json -replacement-max-age 48h \
+  -drill-max-duration 10s
+```
+
+The replacement check requires at least one Secret to have been resealed.
+It measures age from the tested archive's authenticated request time, not
+when the drill ran. The drill can test an older point, but neither its index
+nor its timestamp may exceed the reported backup's. Equal indexes require
+equal times. These checks can't establish that two reports came from the
+same cluster. The duration limit applies to each drill separately.
+`backup.replacement` in JSON gives the tested `index`, `started`,
+`ageSeconds`, `maxAgeSeconds`, `drillSeconds`, `voters` and `secretsResealed`.
+A missing or invalid replacement report adds a finding without hiding a
+valid backup report.
+
 ### Isolated recovery
 
 To test a backup without contacting a cluster:
@@ -1527,7 +1550,8 @@ can't confirm the original token. The ordinary scheduled drill is unchanged.
   the isolated write, not newer data from the source. `voters`, `objects`,
   `keys` and `leases` count the recovered state.
 - `seedWritten` is true only for `recover`. Only `drill -replacement` adds
-  `replacementDrill: true`. `secretsTested` is true only if at least one
+  `replacementDrill: true` and, for a v2 archive, `archiveStarted` from
+  the authenticated header. `secretsTested` is true only if at least one
   Secret was resealed and checked. `actions` counts the changes to the
   copy, including Route resets. `excluded` lists what the drill doesn't cover.
 - `isolatedSeconds` starts after archive reading, authentication and initial

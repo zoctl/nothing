@@ -116,6 +116,10 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 				fmt.Fprintf(&text, " (limit %.3fs)", p.MaxDrillSeconds)
 			}
 			text.WriteByte('\n')
+			if d := p.Replacement; d != nil {
+				fmt.Fprintf(&text, "replacement drill: index %d, archive age %.1fs (limit %.1fs), %d voters, %d Secrets resealed, %.3fs\n",
+					d.Index, d.AgeSeconds, d.MaxAgeSeconds, d.Voters, d.SecretsResealed, d.DrillSeconds)
+			}
 		}
 		for _, f := range r.Findings {
 			fmt.Fprintf(&text, "%s %s: %s\n", f.Check, f.Object, f.Detail)

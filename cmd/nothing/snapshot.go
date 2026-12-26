@@ -111,6 +111,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		return err
 	}
 	var raw []byte
+	var stamp string
 	if online {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -128,7 +129,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		if op == "save" {
 			raw, err = readSnapshotFile(*in, maxCheckpoint, false)
 		} else {
-			raw, _, err = openArchive(*in, aead, false)
+			raw, stamp, err = openArchive(*in, aead, false)
 		}
 	}
 	if err != nil {
@@ -159,6 +160,14 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		report, err := recovery.run(ctx, dest, index, data)
 		if err != nil {
 			return err
+		}
+		if report.ReplacementDrill && stamp != "" {
+			// Only openArchive can supply this authenticated v2 time.
+			started, err := time.Parse(backupTime, stamp)
+			if err != nil {
+				return err
+			}
+			report.ArchiveStarted = &started
 		}
 		return report.write(out, format, limit)
 	case "restore":

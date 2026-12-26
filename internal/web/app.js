@@ -408,6 +408,7 @@ const fold = (label, v, open = false) =>
 function backupView(report) {
   if (!report) return "";
   const p = report.point,
+    d = p?.replacement,
     seconds = (n) => `${Number(n.toPrecision(4))}s`,
     issues = report.findings.map((s) => `<p class="warn">${esc(s)}</p>`).join("");
   return (
@@ -420,7 +421,12 @@ function backupView(report) {
         (p.maxDrillSeconds ? ` (limit ${seconds(p.maxDrillSeconds)})` : "") +
         "</span></div>"
       : "") +
-    "<small>Last reported backup only. No archive check here. The drill excludes Secret decryption, volumes and workload startup.</small></section>"
+    (d
+      ? `<div class="row"><span>Replacement drill ${seconds(d.drillSeconds)}</span>` +
+        `<span>Raft index ${esc(d.index)}</span><span>Archive age ${seconds(d.ageSeconds)} (limit ${seconds(d.maxAgeSeconds)})</span>` +
+        `<span>${esc(d.voters)} voters</span><span>${esc(d.secretsResealed)} Secrets resealed</span></div>`
+      : "") +
+    "<small>Last reports only. No archive check here. Only a replacement drill can test Secret decryption. Neither drill tests volumes or workload startup.</small></section>"
   );
 }
 function overview() {

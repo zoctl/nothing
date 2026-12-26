@@ -63,6 +63,9 @@ assert.match(overview(), /too old.*too slow.*Age 120s \(limit 60s\).*90071992547
 state.backup.point.maxDrillSeconds = undefined;
 state.backup.findings = [];
 assert.match(overview(), /Isolated drill 0.8s<\/span>/);
+assert.doesNotMatch(overview(), /Replacement drill/);
+state.backup.point.replacement = {index:"9007199254740991",ageSeconds:300,maxAgeSeconds:600,drillSeconds:1.5,voters:5,secretsResealed:2};
+assert.match(overview(), /Replacement drill 1.5s.*9007199254740991.*Archive age 300s \(limit 600s\).*5 voters.*2 Secrets resealed/);
 `)
 }
 

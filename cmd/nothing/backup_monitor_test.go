@@ -58,6 +58,88 @@ func TestBackupMonitor(t *testing.T) {
 	}
 }
 
+func TestReplacementMonitor(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	latest := now.Add(-time.Minute)
+	older := now.Add(-2 * time.Hour)
+	backup := drillRecord(t, latest)
+	var r recoveryReport
+	if err := json.Unmarshal([]byte(backup), &r); err != nil {
+		t.Fatal(err)
+	}
+	r.Backup = nil
+	r.SourceIndex = 6
+	r.Voters = 5
+	r.ArchiveStarted = &older
+	r.ReplacementDrill = true
+	r.Objects = 1
+	r.SecretsTested = true
+	r.Actions.SecretsResealed = 1
+	r.IsolatedSeconds = 3
+	var line bytes.Buffer
+	if err := r.write(&line, "json", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	m := backupMonitor{maxAge: time.Hour, maxDrill: 3 * time.Second, replacementAge: 2 * time.Hour}
+	status := m.check([]byte(backup), now)
+	m.checkReplacement(&status, line.Bytes(), now)
+	if len(status.Findings) != 0 || status.Point.Replacement == nil || status.Point.Replacement.Index != 6 {
+		t.Fatal(status)
+	}
+	path := write(t, "backup", backup)
+	other := write(t, "replacement", line.String())
+	base := []string{"-backup-report", path, "-backup-max-age", "1h"}
+	args := append(base, "-replacement-report", other, "-replacement-max-age", "3h")
+	text, err := runDoctor(t, doctorCluster(), args...)
+	if err != nil || !strings.Contains(text, "replacement drill: index 6") || !strings.Contains(text, "5 voters, 1 Secrets resealed") {
+		t.Fatal(text, err)
+	}
+	for _, bad := range [][]string{args[:6], args[4:], append(args, "-replacement-max-age", "0"), append(args, "-replacement-report", path), append(args, "-replacement-report", "relative")} {
+		if out, err := runDoctor(t, nil, bad...); err == nil || out != "" {
+			t.Fatal("invalid replacement flags accepted")
+		}
+	}
+	out, err := runDoctor(t, doctorCluster(), append(args, "-drill-max-duration", "2s", "-replacement-max-age", "1h", "-o", "json")...)
+	var report doctorReport
+	if err == nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Findings) != 2 || report.Backup == nil || report.Backup.Replacement == nil || report.Backup.Replacement.Voters != 5 {
+		t.Fatal(out)
+	}
+	for _, change := range [][2]string{
+		{`"sourceIndex":6`, `"sourceIndex":8`}, {`"sourceIndex":6`, `"sourceIndex":7`},
+		{`"voters":5`, `"voters":4`}, {`"limitSeconds":60`, `"limitSeconds":1`},
+		{`"objects":1`, `"objects":0`}, {`"secretsTested":true`, `"secretsTested":false`},
+		{`"overBudget":false`, `"overBudget":true`}, {`"poolsOmitted":0`, `"poolsOmitted":-1`},
+		{`"replacementDrill":true,`, ``}, {`"archiveStarted":`, `"private-data":`},
+		{older.Format(time.RFC3339), now.Format(time.RFC3339)},
+	} {
+		bad := strings.Replace(line.String(), change[0], change[1], 1)
+		s := m.check([]byte(backup), now)
+		m.checkReplacement(&s, []byte(bad), now)
+		if s.Point.Replacement != nil || len(s.Findings) != 1 || strings.Contains(s.Findings[0], "private-data") {
+			t.Fatal(change[0], s)
+		}
+	}
+	m.path, m.replacementPath = path, other
+	r.Actions.SecretsResealed = 0
+	r.SecretsTested = false
+	r.SourceIndex = 7
+	r.ArchiveStarted = &latest
+	line.Reset()
+	if err := r.write(&line, "json", 0); err != nil {
+		t.Fatal(err)
+	}
+	snapshotWrite(t, other, line.Bytes())
+	if s := m.read(); s.Point.Replacement == nil || len(s.Findings) != 1 || !strings.Contains(s.Findings[0], "Secret decryption") {
+		t.Fatal(s)
+	}
+	if err := os.Chmod(other, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.read(); s.Point.Replacement != nil || len(s.Findings) != 1 || !strings.Contains(s.Findings[0], "unavailable") {
+		t.Fatal(s)
+	}
+}
+
 func TestDoctorBackup(t *testing.T) {
 	record := drillRecord(t, time.Now().UTC().Truncate(time.Second).Add(-30*time.Minute))
 	path := write(t, "private-data", record)

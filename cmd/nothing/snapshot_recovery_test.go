@@ -147,12 +147,29 @@ func TestSnapshotReplacementDrill(t *testing.T) {
 	if !strings.Contains(out.String(), "replacement drill passed; no seed saved; Secrets resealed: 1") || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
 		t.Fatal("bad replacement drill text")
 	}
+	// A renamed v2 archive carries its own time. The monitor needs only
+	// the report, not the filename, tokens or archive key.
+	aead, err := snapshotCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := "20260912T101112Z"
+	timed := filepath.Join(dir, "renamed.enc")
+	snapshotWrite(t, timed, sealArchive(aead, snapshotRead(t, src), stamp))
+	out.Reset()
+	if err := snapshotWithClient(t.Context(), &out, append(args, "-in", timed, "-o", "json"), noClient); err != nil {
+		t.Fatal(err)
+	}
+	d := drillReport(out.Bytes())
+	if d == nil || !validReplacement(d) || d.ArchiveStarted.Format(backupTime) != stamp || !d.SecretsTested || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
+		t.Fatal("monitor rejected timed replacement")
+	}
 	out.Reset()
 	args = append(args, "-peer", "10.1.0.4:4650", "-peer", "10.1.0.5:4650", "-max-duration", "1ns", "-o", "json")
-	err := snapshotWithClient(t.Context(), &out, args, noClient)
+	err = snapshotWithClient(t.Context(), &out, args, noClient)
 	var r recoveryReport
 	if err == nil || !strings.Contains(err.Error(), "exceeds -max-duration") || json.Unmarshal(out.Bytes(), &r) != nil ||
-		!r.OverBudget || !r.ReplacementDrill || !r.SecretsTested || r.SeedWritten || r.Phases.Seed != 0 || r.Backup != nil ||
+		!r.OverBudget || !r.ReplacementDrill || !r.SecretsTested || r.SeedWritten || r.Phases.Seed != 0 || r.Backup != nil || r.ArchiveStarted != nil ||
 		r.Voters != 5 || r.RecoveredIndex <= r.SourceIndex || r.Actions.SecretsResealed != 1 ||
 		strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) || strings.Contains(out.String(), "10.1.0.") {
 		t.Fatal("bad replacement drill report")

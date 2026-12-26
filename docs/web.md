@@ -202,6 +202,13 @@ missing or invalid report replaces those numbers with a warning. Omit
 `-drill-max-duration` to skip the duration check. The report isn't signed
 and the page doesn't verify archives or test workload recovery.
 
+Add `-replacement-report /srv/monitor/last-replacement.json` and
+`-replacement-max-age 48h` together to monitor a separate offline
+[replacement drill](cli.md#monitor-a-backup-drill). Overview shows its
+source index, archive age, duration, voter count and number of Secrets
+resealed. A drill without Secrets can't verify the original token and
+shows a warning. Keep the token files off the console host.
+
 ## Check Secret rotation
 
 Open a Secret and choose Check rotation. The report compares its current

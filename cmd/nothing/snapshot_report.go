@@ -33,10 +33,11 @@ type recoveryReport struct {
 		Verify    float64 `json:"verify"`
 		Seed      float64 `json:"seed"`
 	} `json:"phaseSeconds"`
-	LimitSeconds float64       `json:"limitSeconds,omitempty"`
-	OverBudget   bool          `json:"overBudget"`
-	Excluded     []string      `json:"excluded"`
-	Backup       *backupReport `json:"backup,omitempty"`
+	LimitSeconds   float64       `json:"limitSeconds,omitempty"`
+	OverBudget     bool          `json:"overBudget"`
+	Excluded       []string      `json:"excluded"`
+	Backup         *backupReport `json:"backup,omitempty"`
+	ArchiveStarted *time.Time    `json:"archiveStarted,omitempty"`
 }
 
 type recoveryActions struct {
