@@ -19,12 +19,13 @@ import (
 // TCPRoute is local supervisor configuration, not a cluster object. Changing
 // a Service or HTTP Route must never open a new port on the host.
 type TCPRoute struct {
-	Listen         string        `json:"listen"`
-	Service        string        `json:"service"`
-	Port           string        `json:"port"`
-	SingleRole     string        `json:"singleRole,omitempty"`
-	MaxConnections int           `json:"maxConnections,omitempty"`
-	MaxAge         spec.Duration `json:"maxAge,omitempty"`
+	Listen          string        `json:"listen"`
+	Service         string        `json:"service"`
+	Port            string        `json:"port"`
+	SingleRole      string        `json:"singleRole,omitempty"`
+	CloseOnRoleLoss bool          `json:"closeOnRoleLoss,omitempty"`
+	MaxConnections  int           `json:"maxConnections,omitempty"`
+	MaxAge          spec.Duration `json:"maxAge,omitempty"`
 }
 
 func validateTCP(routes []TCPRoute) error {
@@ -41,6 +42,8 @@ func validateTCP(routes []TCPRoute) error {
 			return fmt.Errorf("tcpRoutes[%d]: listen needs a distinct 127.0.0.1 or [::1] port above 1023 outside the dynamic range", i)
 		case spec.ValidName(r.Service, 50) != nil || spec.ValidName(r.Port, 15) != nil || r.SingleRole != "" && spec.ValidName(r.SingleRole, 63) != nil:
 			return fmt.Errorf("tcpRoutes[%d]: need a Service, named port and valid optional singleRole", i)
+		case r.CloseOnRoleLoss && r.SingleRole == "":
+			return fmt.Errorf("tcpRoutes[%d]: closeOnRoleLoss requires singleRole", i)
 		case r.MaxConnections < 0 || r.MaxConnections > 1024 || r.MaxAge != 0 && (r.MaxAge.D() < time.Second || r.MaxAge.D() > 24*time.Hour):
 			return fmt.Errorf("tcpRoutes[%d]: maxConnections up to 1024 and maxAge from 1s to 24h", i)
 		}
@@ -64,6 +67,12 @@ type tcpProxy struct {
 	targets []tcpTarget
 	until   time.Time
 	next    uint64
+
+	// One cancellation signal per uninterrupted tenure, shared by dials
+	// and sessions. A return to the same endpoint starts a new tenure.
+	role   context.Context
+	revoke context.CancelFunc
+	expiry *time.Timer
 }
 
 type tcpProxies []*tcpProxy
@@ -102,27 +111,54 @@ func (ps tcpProxies) update(nodes []*spec.Node, instances []*spec.Instance, conf
 		}
 		// Watch order need not be stable between picks.
 		slices.SortFunc(targets, func(a, b tcpTarget) int { return cmp.Compare(a.name, b.name) })
-		p.mu.Lock()
-		p.targets, p.until = targets, confirmed.Add(15*time.Second)
-		p.mu.Unlock()
+		p.replace(targets, confirmed.Add(15*time.Second))
 	}
 }
 
-func (p *tcpProxy) pick() (tcpTarget, bool) {
+func (p *tcpProxy) replace(targets []tcpTarget, until time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.role != nil {
+		now := time.Now()
+		if !now.Before(p.until) || !now.Before(until) || !slices.Equal(p.targets, targets) {
+			p.expiry.Stop()
+			p.revoke()
+			p.role, p.revoke, p.expiry = nil, nil, nil
+		} else {
+			p.expiry.Reset(time.Until(until))
+		}
+	}
+	p.targets, p.until = targets, until
+}
+
+func (p *tcpProxy) expire() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// A previous timer may already have fired before a refresh or switch.
+	if p.role != nil && !time.Now().Before(p.until) {
+		p.revoke()
+	}
+}
+
+func (p *tcpProxy) pick() (tcpTarget, context.Context, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !time.Now().Before(p.until) || len(p.targets) == 0 {
-		return tcpTarget{}, false
+		return tcpTarget{}, nil, false
+	}
+	if p.route.CloseOnRoleLoss && p.role == nil {
+		p.role, p.revoke = context.WithCancel(context.Background())
+		p.expiry = time.AfterFunc(time.Until(p.until), p.expire)
 	}
 	target := p.targets[p.next%uint64(len(p.targets))]
 	p.next++
-	return target, true
+	return target, p.role, true
 }
 
-func (p *tcpProxy) current(target tcpTarget) bool {
+func (p *tcpProxy) current(target tcpTarget, role context.Context) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return time.Now().Before(p.until) && slices.Contains(p.targets, target)
+	return role == p.role && time.Now().Before(p.until) && slices.Contains(p.targets, target)
 }
 
 func (p *tcpProxy) serve(ctx context.Context, ln net.Listener) error {
@@ -167,12 +203,15 @@ func (p *tcpProxy) serve(ctx context.Context, ln net.Listener) error {
 }
 
 func (p *tcpProxy) forward(ctx context.Context, client net.Conn) {
-	target, ok := p.pick()
+	target, role, ok := p.pick()
 	if !ok {
 		return
 	}
 	session, stop := context.WithTimeout(ctx, cmp.Or(p.route.MaxAge.D(), time.Hour))
 	defer stop()
+	if role != nil {
+		defer context.AfterFunc(role, stop)()
+	}
 	dialing, cancel := context.WithTimeout(session, 3*time.Second)
 	backend, err := p.dial(dialing, "tcp", target.addr.String())
 	cancel()
@@ -181,7 +220,7 @@ func (p *tcpProxy) forward(ctx context.Context, client net.Conn) {
 	}
 	defer backend.Close()
 	// A watch may have removed or replaced the instance during the dial.
-	if session.Err() != nil || !p.current(target) {
+	if session.Err() != nil || !p.current(target, role) {
 		return
 	}
 	defer context.AfterFunc(session, func() { client.Close(); backend.Close() })()

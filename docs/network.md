@@ -89,6 +89,7 @@ tcpRoutes:
     service: pg
     port: sql
     singleRole: primary
+    closeOnRoleLoss: true
     maxConnections: 64
     maxAge: 1h
 ```
@@ -112,9 +113,16 @@ Scoped workers can't serve these routes.
 - `maxConnections` limits sessions per listener including pending dials
   (default 64, up to 1024). Excess connections close. `maxAge` limits
   total lifetime including dial (default 1h, 1s to 24h). Both default on
-  zero. A half-close still allows a reply. Sessions stay on their original
-  backend across watch expiry, role changes and drain. Supervisor restarts,
-  including idle upgrades, close all sessions and listeners.
+  zero. A half-close still allows a reply. Supervisor restarts, including
+  idle upgrades, close all sessions and listeners.
+- By default, sessions stay on their original backend across watch expiry,
+  role changes and drain. With `singleRole`, set `closeOnRoleLoss: true`
+  to cancel pending dials and close both ends of existing sessions when
+  the holder changes, restarts, disappears or another instance also claims
+  the role. Losing readiness, changing endpoint or going 15s without a
+  fresh view also closes sessions. Upgrade both parts of a split agent
+  before adding the field. Clients must reconnect. A disconnect doesn't
+  tell you whether an in-flight write committed.
 
 This passes bytes unchanged. Any local process can connect and the backend
 sees the proxy's address. Require authentication and verify the backend's

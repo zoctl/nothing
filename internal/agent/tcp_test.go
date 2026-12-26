@@ -15,12 +15,13 @@ import (
 
 func TestTCPConfig(t *testing.T) {
 	const base = "advertise: a:1\nservers: [a:1]\ntoken: x\ntcpRoutes:\n"
-	const row = "  - {listen: '127.0.0.1:15432', service: pg, port: sql, singleRole: primary, maxConnections: 10, maxAge: 2h}\n"
+	const row = "  - {listen: '127.0.0.1:15432', service: pg, port: sql, singleRole: primary, closeOnRoleLoss: true, maxConnections: 10, maxAge: 2h}\n"
 	c, err := Parse([]byte(base + row + strings.Replace(row, "127.0.0.1", "[::1]", 1)))
-	if err != nil || len(c.TCPRoutes) != 2 || c.TCPRoutes[1].MaxAge.D() != 2*time.Hour || c.TCPRoutes[0].SingleRole != "primary" {
+	if err != nil || len(c.TCPRoutes) != 2 || c.TCPRoutes[1].MaxAge.D() != 2*time.Hour || c.TCPRoutes[0].SingleRole != "primary" || !c.TCPRoutes[0].CloseOnRoleLoss {
 		t.Fatalf("tcpRoutes: %v", err)
 	}
 	for _, bad := range []string{row + row, "  - {}",
+		strings.Replace(row, "singleRole: primary, ", "", 1),
 		strings.Replace(row, "primary", "Bad", 1), strings.Replace(row, "sql", "1.2", 1),
 		strings.Replace(row, "2h", "25h", 1), strings.Replace(row, "2h", "500ms", 1),
 		strings.Replace(row, "10,", "1025,", 1)} {
@@ -60,7 +61,7 @@ func TestTCPWatch(t *testing.T) {
 		ps := tcpProxies{all, primary}
 		check := func(p *tcpProxy, want string) {
 			t.Helper()
-			got, ok := p.pick()
+			got, _, ok := p.pick()
 			if ok != (want != "") || ok && got.addr.String() != want {
 				t.Fatalf("pick: %v %v want %q", got, ok, want)
 			}
@@ -183,11 +184,115 @@ func TestTCPSessions(t *testing.T) {
 	})
 }
 
+func TestTCPRoleLoss(t *testing.T) {
+	for _, tc := range []string{"expiry", "switch", "conflict", "restart", "unconfirmed", "return", "default"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				nodes, ins := tcpView()
+				ln := newPipes()
+				peers := make(chan net.Conn, 1)
+				p := &tcpProxy{route: TCPRoute{Service: "pg", Port: "sql", SingleRole: "primary", CloseOnRoleLoss: tc != "default"}}
+				p.dial = func(context.Context, string, string) (net.Conn, error) {
+					a, b := net.Pipe()
+					peers <- b
+					return a, nil
+				}
+				ps := tcpProxies{p}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go p.serve(ctx, ln)
+				ps.update(nodes, ins, time.Now())
+				var ends []net.Conn
+				for range 2 {
+					client, front := net.Pipe()
+					ln.Conns <- front
+					ends = append(ends, client, <-peers)
+				}
+				synctest.Wait()
+				time.Sleep(10 * time.Second)
+				ps.update(nodes, ins, time.Now())
+				time.Sleep(6 * time.Second)
+				checkOpen := func() {
+					go ends[0].Write([]byte("x"))
+					var b [1]byte
+					if _, err := io.ReadFull(ends[1], b[:]); err != nil || b[0] != 'x' {
+						t.Fatal("session dropped", err)
+					}
+				}
+				checkOpen()
+				confirmed := time.Now()
+				switch tc {
+				case "switch", "default":
+					ins[0].Status.Roles = nil
+					ins[1].Status.Roles = []string{"primary"}
+				case "conflict":
+					ins[1].Status.Roles = []string{"primary"}
+				case "unconfirmed":
+					confirmed = time.Time{}
+				case "restart":
+					ins[0].Status.Restarts++
+				case "return":
+					ps.update(nil, nil, time.Now())
+				case "expiry":
+					time.Sleep(9 * time.Second)
+				}
+				if tc != "expiry" {
+					ps.update(nodes, ins, confirmed)
+				}
+				if tc == "default" {
+					time.Sleep(20 * time.Second)
+					checkOpen()
+					cancel()
+				}
+				synctest.Wait()
+				start := time.Now()
+				for _, end := range ends {
+					if _, err := end.Read(make([]byte, 1)); err != io.EOF || time.Now() != start {
+						t.Fatalf("session still open: %v after %s", err, time.Since(start))
+					}
+					end.Close()
+				}
+			})
+		})
+	}
+}
+
+func TestTCPRoleRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nodes, ins := tcpView()
+		p := &tcpProxy{route: TCPRoute{Service: "pg", Port: "sql", SingleRole: "primary", CloseOnRoleLoss: true}}
+		ps := tcpProxies{p}
+		ps.update(nodes, ins, time.Now())
+		target, old, ok := p.pick()
+		if !ok || old == nil {
+			t.Fatal("no initial role")
+		}
+		// Model a delayed timer callback: even the same endpoint must
+		// start over if the previous confirmation has already expired.
+		p.expiry.Stop()
+		time.Sleep(15 * time.Second)
+		ps.update(nodes, ins, time.Now())
+		_, fresh, ok := p.pick()
+		p.expire()
+		if !ok || old.Err() == nil || p.current(target, old) || fresh == nil || fresh.Err() != nil || !p.current(target, fresh) {
+			t.Fatal("lost track of the role across a gap")
+		}
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		if fresh.Err() == nil {
+			t.Fatal("new role never expired")
+		}
+	})
+}
+
 func TestTCPDial(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, tc := range []string{"removed", "replaced", "another instance", "timeout", "stale"} {
+		for _, tc := range []string{"removed", "replaced", "another instance", "timeout", "stale", "role returned", "role lost"} {
 			nodes, ins := tcpView()
 			p := &tcpProxy{route: TCPRoute{Service: "pg", Port: "sql"}}
+			if strings.HasPrefix(tc, "role ") {
+				p.route.SingleRole, p.route.CloseOnRoleLoss = "primary", true
+			}
 			ps := tcpProxies{p}
 			ps.update(nodes, ins, time.Now().Add(-14*time.Second))
 			client, front := net.Pipe()
@@ -196,6 +301,18 @@ func TestTCPDial(t *testing.T) {
 			p.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 				calls++
 				switch tc {
+				case "role returned":
+					ps.update(nil, nil, time.Now())
+					ps.update(nodes, ins, time.Now())
+				case "role lost":
+					start := time.Now()
+					ps.update(nil, nil, time.Now())
+					<-ctx.Done()
+					if time.Now() != start {
+						t.Error("dial not interrupted")
+					}
+					backend.Close()
+					return nil, ctx.Err()
 				case "removed":
 					ps.update(nil, nil, time.Now())
 				case "replaced":

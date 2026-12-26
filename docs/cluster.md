@@ -44,7 +44,7 @@ ingress: {listen: ":8080"}
 | `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
 | `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`), optional [`singleRoles`](network.md#single-holder-roles) for names like `primary.pg` |
 | `ingress` | `listen`, optional [`tls`](network.md#https-ingress) for HTTPS or `h2c: true` for [cleartext HTTP/2 and gRPC](network.md#route-grpc); no ingress when absent |
-| `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, independent of `ingress`; not on scoped workers |
+| `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, with optional disconnect on role loss; independent of `ingress`, not on scoped workers |
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only. Optional [`renew`](tls.md#scheduled-renewal) for the node certificate |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
 | `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off, remove silent servers down to three), [`raftEvents` and `decisionEvents`](#servers), [audit](api.md#mutation-audit) (all off) |
