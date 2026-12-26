@@ -380,6 +380,8 @@ type RouteLimits struct {
 	Burst             int32    `json:"burst,omitempty"`
 	MaxInFlight       int32    `json:"maxInFlight,omitempty"`
 	BackendTimeout    Duration `json:"backendTimeout,omitempty"`
+	FailureThreshold  int32    `json:"failureThreshold,omitempty"`
+	OpenFor           Duration `json:"openFor,omitempty"`
 }
 
 // Secret values are sealed in the store and shown only to readers that

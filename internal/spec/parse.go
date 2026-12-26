@@ -104,10 +104,10 @@ func parseDoc(raw any) (*Object, error) {
 				if v == nil {
 					return nil, fmt.Errorf("route limits: %s can't be null", name)
 				}
-				if strings.EqualFold(name, "backendTimeout") {
+				if strings.EqualFold(name, "backendTimeout") || strings.EqualFold(name, "openFor") {
 					s, _ := v.(string)
 					if d, err := time.ParseDuration(s); err != nil || d <= 0 {
-						return nil, errors.New("backendTimeout must be a positive duration like 5s")
+						return nil, fmt.Errorf("%s must be a positive duration like 5s", name)
 					}
 				}
 			}
@@ -661,6 +661,11 @@ func (r *RouteSpec) validate() error {
 		}
 		if l.RequestsPerSecond == 0 && l.Burst != 0 {
 			return errors.New("burst requires requestsPerSecond")
+		}
+		if l.FailureThreshold != 0 || l.OpenFor != 0 {
+			if l.FailureThreshold < 1 || l.OpenFor <= 0 || l.BackendTimeout <= 0 {
+				return errors.New("a circuit breaker needs positive failureThreshold, openFor and backendTimeout")
+			}
 		}
 		if l.RequestsPerSecond == 0 && l.MaxInFlight == 0 && l.BackendTimeout == 0 {
 			return errors.New("route limits need requestsPerSecond, maxInFlight or backendTimeout")

@@ -85,6 +85,37 @@ requests count even when the Service is down. Watch refreshes and canary
 steps keep the bucket and active count. Restarting ingress, replacing the
 Route or removing both admission limits discards that state.
 
+### Skip failing backends
+
+To enable a passive circuit breaker, set all three fields under the
+Route's `spec`:
+
+```yaml
+limits:
+  backendTimeout: 3s
+  failureThreshold: 3
+  openFor: 15s
+```
+
+Here each ingress skips a backend for 15s after three consecutive failed
+attempts. It counts a dial failure or a 5xx response, plus network errors
+and backend timeouts on bodyless GET, HEAD and OPTIONS. A response below
+500 clears the count, including a 4xx. Client cancellations, other
+transport errors and failures after response headers don't count either
+way. A 5xx goes back to the client without a retry.
+
+After `openFor`, one real request can try that backend. A failure starts
+another full wait. A success restores normal traffic. If the result was
+inconclusive, another request can try. Ingress never switches Services
+because of an open circuit. If all ready backends of the selected Service
+are blocked, it returns 503. This includes a canary with ready instances
+but no available circuit.
+
+State is local to the ingress, Route revision, Service and ready instance
+at its IP and port. A watch refresh keeps it. Restarting ingress, editing
+the Route spec or losing readiness clears it. This doesn't change cluster
+readiness, DNS or canary promotion. There are no background probes.
+
 ### Split traffic between two Services
 
 Upgrade and restart each ingress supervisor before using split routes.

@@ -353,6 +353,7 @@ Both flags repeat with different names. The largest recommendation wins,
 including CPU and any scheduled floor. `--max-growth` and `--max` still
 limit additions. Only add `--apply` after checking the preview. A Service
 change can cause [Pool growth](pools.md#growth-limits).
+
 ## Upgrade status
 
 `nothing upgrade status` reads the Node list once. It doesn't install,

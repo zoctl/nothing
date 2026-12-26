@@ -18,6 +18,9 @@ func TestRouteLimitsValidation(t *testing.T) {
 		"{backendTimeout: -1s}", "{backendTimeout: 0s}", "{maxInFlight: 2, requestsPerSecond: null}",
 		"{requestsPerSecond: 1, burst: -1}", "{requestsPerSecond: 2147483648}",
 		"{maxInFlight: 2, backendTimeout: 3}", "{maxInFlight: 2, backendTimeout: ''}",
+		"{failureThreshold: 1, openFor: 1m}", "{backendTimeout: 1s, failureThreshold: 1}",
+		"{backendTimeout: 1s, openFor: 1m}", "{backendTimeout: 1s, failureThreshold: -1, openFor: 1m}",
+		"{backendTimeout: 1s, failureThreshold: 1, openFor: 0s}", "{backendTimeout: 1s, failureThreshold: 1, openFor: 1}",
 	} {
 		if _, err := spec.ParseYAML([]byte("kind: Route\nname: web\nspec: {host: web.example.com, service: web, limits: " + bad + "}")); err == nil {
 			t.Errorf("accepted %s", bad)
