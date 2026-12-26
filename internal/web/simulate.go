@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/zoctl/nothing/internal/api"
@@ -15,6 +17,8 @@ import (
 )
 
 type lossReport struct {
+	DomainNodes []string      `json:"domainNodes,omitempty"`
+	Unlabeled   []string      `json:"unlabeled,omitempty"`
 	Voters      int           `json:"voters"`
 	ReadyVoters int           `json:"readyVoters"`
 	Quorum      int           `json:"quorum"`
@@ -37,12 +41,23 @@ type serviceLoss struct {
 
 func simulate(c *api.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Nodes []string }
+		var req struct {
+			Nodes  []string
+			Domain *string
+		}
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		d.DisallowUnknownFields()
-		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || len(req.Nodes) == 0 {
-			http.Error(w, "select one or more nodes", http.StatusBadRequest)
+		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || (req.Domain == nil && len(req.Nodes) == 0) {
+			http.Error(w, "select nodes or a failure domain", http.StatusBadRequest)
 			return
+		}
+		var key, value string
+		if req.Domain != nil {
+			key, value, _ = strings.Cut(*req.Domain, "=")
+			if req.Nodes != nil || !spec.ValidLabelKey(key) || value == "" {
+				http.Error(w, "select one LABEL=VALUE instead of nodes", http.StatusBadRequest)
+				return
+			}
 		}
 		lost := make(map[string]bool, len(req.Nodes))
 		for _, name := range req.Nodes {
@@ -64,6 +79,26 @@ func simulate(c *api.Client) http.HandlerFunc {
 				http.Error(w, "unknown node; reopen the simulator after refresh", http.StatusBadRequest)
 				return
 			}
+		}
+		// Resolve the selection from the same inventory used for quorum and
+		// placement, not the one the browser saw when it opened the dialog.
+		var unlabeled []string
+		if req.Domain != nil {
+			for name, n := range v.Nodes {
+				switch ctrl.NodeLabels(n)[key] {
+				case value:
+					lost[name] = true
+					req.Nodes = append(req.Nodes, name)
+				case "":
+					unlabeled = append(unlabeled, name)
+				}
+			}
+			if len(req.Nodes) == 0 {
+				http.Error(w, "no nodes in that domain; reopen the simulator after refresh", http.StatusBadRequest)
+				return
+			}
+			slices.Sort(req.Nodes)
+			slices.Sort(unlabeled)
 		}
 		var status struct {
 			Peers    []string
@@ -89,6 +124,9 @@ func simulate(c *api.Client) http.HandlerFunc {
 		out := lossReport{
 			Voters: len(status.Peers), ReadyVoters: ready, Quorum: len(status.Peers)/2 + 1,
 			Services: []serviceLoss{},
+		}
+		if req.Domain != nil {
+			out.DomainNodes, out.Unlabeled = req.Nodes, unlabeled
 		}
 		v.Now = time.Now()
 		losses, spare := ctrl.SimulateRecovery(&v, req.Nodes)

@@ -969,9 +969,18 @@ function editor(o) {
       });
   });
 }
-function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare }) {
+function spareCheck(spare, minimum) {
+  if (!minimum) return "";
+  const title = `Minimum spare ${esc(minimum)}%`;
+  if (!spare) return `<p class="warn">${title}: cannot verify.</p>`;
+  const met = spare.cpu >= minimum && spare.memory >= minimum;
+  return `<p class="${met ? "ok" : "bad"}">${title}: ${met ? "met for both CPU and memory" : "below minimum"}.</p>`;
+}
+function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare, domainNodes, unlabeled }, minimum = 0) {
   const majority = readyVoters >= quorum;
   return (
+    (domainNodes ? `<p class="sub">Nodes in this domain: ${esc(domainNodes.join(", "))}</p>` : "") +
+    (unlabeled ? `<p class="sub warn">Missing or empty label, not counted as lost: ${esc(unlabeled.join(", "))}</p>` : "") +
     `<h2 class="${majority ? "ok" : "bad"}">Quorum ${majority ? "retained" : "lost"} · ${readyVoters}/${voters} voters ready · ${quorum} required</h2>` +
     (majority
       ? ""
@@ -982,6 +991,7 @@ function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare })
       : majority && !unplaced
         ? '<p class="warn">Spare capacity unknown. Check Raft status and CPU and memory totals on schedulable nodes.</p>'
         : "") +
+    spareCheck(spare, minimum) +
     services
       .map((s) => {
         const below = s.ready < Math.max(1, s.minAvailable || 0);
@@ -997,42 +1007,64 @@ function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare })
       .join("")
   );
 }
+function lossDomains(inventory) {
+  const domains = new Set();
+  for (const n of inventory) {
+    const labels = { os: n.status?.os, arch: n.status?.arch, ...n.labels };
+    for (const [key, value] of Object.entries(labels)) {
+      if (key && value && !key.includes("=")) domains.add(`${key}=${value}`);
+    }
+  }
+  return [...domains].sort();
+}
 function simulator() {
-  const choices = nodes().map((n) => {
+  const inventory = nodes();
+  const domains = lossDomains(inventory).map(
+    (d) => `<option value="${esc(d)}">${esc(d)}</option>`,
+  );
+  const choices = inventory.map((n) => {
     const voter = state.raft?.peers?.includes(n.status?.address);
     return `<label class="pill"><input type="checkbox" value="${esc(n.name)}"> ${esc(n.name)}${voter ? " · voter" : ""}${n.status?.ready ? "" : " · offline"}</label>`;
   });
   modal(
     "Simulate node loss",
-    `<p>Select nodes to lose together. This estimate does not change the cluster.</p>
-     <fieldset id="scenario" class="row"><legend>Nodes</legend>${choices.join("")}</fieldset>
+    `<p>Lose the selected nodes together or choose a failure domain by label. This estimate does not change the cluster.</p>
+     <div class="row">
+       <label>Failure domain <select id="loss-domain"><option value="">Individual nodes</option>${domains.join("")}</select></label>
+       <label>Minimum spare (%) <input id="minimum-spare" type="number" min="1" max="100" step="1" placeholder="Off"></label>
+     </div>
+     <fieldset id="scenario"><legend>Nodes</legend><div class="row">${choices.join("")}</div></fieldset>
      <section id="impact" role="status"></section>`,
   );
   const scenario = $("#scenario"),
+    domain = $("#loss-domain"),
+    minimum = $("#minimum-spare"),
     impact = $("#impact"),
     run = button("Simulate", async (id) => {
-      const nodes = [...scenario.querySelectorAll(":checked")].map(
-        (x) => x.value,
-      );
-      scenario.disabled = true;
+      if (!minimum.reportValidity()) return;
+      const request = domain.value
+        ? { domain: domain.value }
+        : { nodes: [...scenario.querySelectorAll(":checked")].map((x) => x.value) };
+      scenario.disabled = domain.disabled = minimum.disabled = true;
       impact.replaceChildren();
       $("#result").textContent = "Checking placement...";
       try {
-        const report = await api("simulate", { nodes });
+        const report = await api("simulate", request);
         if (id !== revision) return;
-        impact.innerHTML = lossSummary(report);
+        impact.innerHTML = lossSummary(report, Number(minimum.value));
         $("#result").textContent = "";
       } finally {
-        scenario.disabled = false;
+        scenario.disabled = domain.disabled = minimum.disabled = false;
       }
     });
   impact.before(run);
-  run.disabled = true;
-  scenario.onchange = () => {
-    run.disabled = !scenario.querySelector(":checked");
+  domain.onchange = scenario.onchange = minimum.oninput = () => {
+    scenario.hidden = !!domain.value;
+    run.disabled = !domain.value && !scenario.querySelector(":checked");
     impact.replaceChildren();
     $("#result").textContent = "";
   };
+  domain.onchange();
 }
 function reportLink(key) {
   return objects.has(key) ? `<a href="#${esc(key)}">${esc(key)}</a>` : esc(key);

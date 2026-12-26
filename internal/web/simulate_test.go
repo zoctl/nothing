@@ -22,9 +22,9 @@ func TestSimulateLoss(t *testing.T) {
 	data := map[string]string{
 		"/v1/status": `{"peers":["a:1","b:1","c:1"],"learners":["d:1"]}`,
 		"/v1/objects/Node": `[
-			{"kind":"Node","name":"a","status":{"address":"a:1","ready":true,"runtimes":["exec"],"volumes":{"data":"/private"}}},
-			{"kind":"Node","name":"b","status":{"address":"b:1","ready":true,"runtimes":["exec"]}},
-			{"kind":"Node","name":"c","status":{"address":"c:1","ready":true,"runtimes":["exec"]}},
+			{"kind":"Node","name":"a","labels":{"rack":"east"},"status":{"address":"a:1","ready":true,"runtimes":["exec"],"volumes":{"data":"/private"}}},
+			{"kind":"Node","name":"b","labels":{"rack":"east"},"status":{"address":"b:1","ready":true,"runtimes":["exec"]}},
+			{"kind":"Node","name":"c","labels":{"rack":""},"status":{"address":"c:1","ready":true,"runtimes":["exec"]}},
 			{"kind":"Node","name":"d","status":{"address":"d:1","ready":true,"runtimes":["exec"]}}]`,
 		"/v1/objects/Service": `[
 			{"kind":"Service","name":"web","spec":{"replicas":2,"minAvailable":2,"run":{"exec":"private"}}},
@@ -62,6 +62,18 @@ func TestSimulateLoss(t *testing.T) {
 	if got := run(`{"nodes":["b","a"]}`); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
+	want.DomainNodes, want.Unlabeled = []string{"a", "b"}, []string{"c", "d"}
+	if got := run(`{"domain":"rack=east"}`); !reflect.DeepEqual(got, want) {
+		t.Fatalf("domain loss: got %+v, want %+v", got, want)
+	}
+	// The same selection must see changed labels, not reuse stale node names.
+	data["/v1/objects/Node"] = strings.Replace(data["/v1/objects/Node"], `"rack":"east"`, `"rack":"west"`, 1)
+	if got := run(`{"domain":"rack=east"}`); got.ReadyVoters != 2 || !reflect.DeepEqual(got.DomainNodes, []string{"b"}) || !reflect.DeepEqual(got.Services, want.Services[1:]) {
+		t.Fatalf("stale domain: %+v", got)
+	}
+	if w := postSimulation(h, `{"domain":"rack=gone"}`, origin, "application/json"); w.Code != 400 || !strings.Contains(w.Body.String(), "no nodes in that domain") {
+		t.Fatalf("missing domain: %d %s", w.Code, w.Body)
+	}
 	// A missing voter still counts toward the majority. Losing a learner
 	// doesn't change the number of votes or require any replacements.
 	data["/v1/status"] = `{"peers":["a:1","b:1","absent:1"],"learners":["d:1"]}`
@@ -91,6 +103,68 @@ const report = {voters:3, readyVoters:2, quorum:2, services:[], unplaced:0};
 assert.match(lossSummary(report), /Spare capacity unknown/);
 assert.match(lossSummary({...report,spare:{cpu:0,memory:42}}), /0% CPU .* 42% memory/);
 assert.doesNotMatch(lossSummary({...report,readyVoters:1}), /Spare capacity/);
+assert.match(lossSummary(report,20), /Minimum spare 20%: cannot verify/);
+assert.match(lossSummary({...report,readyVoters:1},20), /cannot verify/);
+assert.match(lossSummary({...report,unplaced:1},20), /cannot verify/);
+for (const spare of [{cpu:19,memory:40},{cpu:40,memory:19}])
+  assert.match(lossSummary({...report,spare},20), /Minimum spare 20%: below minimum/);
+assert.match(lossSummary({...report,spare:{cpu:20,memory:20}},20), /Minimum spare 20%: met/);
+assert.doesNotMatch(lossSummary({...report,spare:{cpu:0,memory:0}}), /Minimum spare/);
+`)
+}
+
+func TestSimulationDomainView(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+state.Node = [{name:"a",labels:{rack:"east",zone:"",other:"<img>"},status:{os:"linux",arch:"arm64"}},
+              {name:"b",labels:{rack:"east",os:"custom"},status:{os:"darwin"}}];
+assert.deepEqual(lossDomains(state.Node),["arch=arm64","os=custom","os=linux","other=<img>","rack=east"]);
+let run, checked = [], done = false;
+const scenario = {querySelector:()=>checked[0],querySelectorAll:()=>checked};
+const domain = {value:""}, minimum = {value:"",reportValidity(){return this.value !== "101"}};
+const impact = {before(b){run=b},replaceChildren(){this.innerHTML=""}};
+const elements = {"#scenario":scenario,"#loss-domain":domain,"#minimum-spare":minimum,"#impact":impact,
+  "#buttons":{replaceChildren(){},append(){}},"#title":{},"#fields":{},"#result":{}};
+document.querySelector = s => elements[s];
+document.createElement = () => ({});
+dialog.open = true;
+const calls = [];
+api = async (path,body) => {
+  calls.push([path,body]);
+  return {voters:3,readyVoters:2,quorum:2,services:[],unplaced:0,spare:{cpu:30,memory:10},
+          domainNodes:["b","c"],unlabeled:["<d>"]};
+};
+process.on("beforeExit", () => assert.ok(done));
+(async () => {
+  simulator();
+  assert.doesNotMatch(elements["#fields"].innerHTML, /<img>/);
+  assert.equal(run.disabled,true);
+  checked = [{value:"a"}];
+  scenario.onchange();
+  assert.equal(run.disabled,false);
+  domain.value = "rack=east";
+  domain.onchange();
+  assert.equal(scenario.hidden,true);
+  minimum.value = "101";
+  await run.onclick();
+  assert.equal(calls.length,0);
+  minimum.value = "20";
+  const pending = run.onclick();
+  assert.ok(domain.disabled && minimum.disabled && scenario.disabled);
+  await pending;
+  assert.deepEqual(calls,[["simulate",{domain:"rack=east"}]]);
+  assert.match(impact.innerHTML,/Nodes in this domain: b, c.*not counted as lost: &#60;d&#62;.*below minimum/);
+  assert.ok(!domain.disabled && !minimum.disabled && !scenario.disabled);
+  minimum.value = "";
+  minimum.oninput();
+  assert.equal(impact.innerHTML,"");
+  domain.value = "";
+  domain.onchange();
+  assert.equal(scenario.hidden,false);
+  await run.onclick();
+  assert.deepEqual(calls[1],["simulate",{nodes:["a"]}]);
+  done = true;
+})();
 `)
 }
 
@@ -111,7 +185,11 @@ func TestSimulationBoundary(t *testing.T) {
 	if postSimulation(h, valid, origin, "text/plain").Code != 403 {
 		t.Fatal("accepted wrong content type")
 	}
-	for _, body := range []string{`{}`, `{"nodes":[]}`, `{"nodes":["a","a"]}`, `{"nodes":["../x"]}`, `{"nodes":["a"],"reveal":true}`, valid + valid, strings.Repeat(" ", 64<<10) + valid} {
+	for _, body := range []string{
+		`{}`, `{"nodes":[]}`, `{"nodes":["a","a"]}`, `{"nodes":["../x"]}`, `{"nodes":["a"],"reveal":true}`,
+		`{"nodes":["a"],"domain":"rack=east"}`, `{"domain":""}`, `{"domain":"rack="}`, `{"domain":"=east"}`,
+		`{"domain":"rack"}`, `{"domain":"!rack=east"}`, `{"domain":123}`, valid + valid, strings.Repeat(" ", 64<<10) + valid,
+	} {
 		if w := postSimulation(h, body, origin, "application/json"); w.Code != 400 {
 			t.Fatalf("invalid request: %d", w.Code)
 		}

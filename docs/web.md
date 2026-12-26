@@ -181,11 +181,17 @@ can drop the field. Without a report, a running task's version is unknown.
 
 ## Simulate node loss
 
-From Overview or Nodes, choose Simulate node loss, check one or more
-nodes and press Simulate. It assumes those nodes fail together. Change
-the selection to compare scenarios. Each run reads Raft status, nodes,
-services and instances again. Those reads can span changes. The simulator
+From Overview or Nodes, choose Simulate node loss. Check individual
+nodes or choose a failure domain such as `rack=east`, then press
+Simulate. The listed nodes fail together in the estimate. The simulator
 never drains nodes, changes membership or writes to the cluster.
+
+Each run reads nodes, Raft status, services and instances again. Those
+reads can span changes. Like `nothing resilience --lose-domain`, it
+matches an exact label value on the new node list, including offline
+nodes. It lists matches and warns about nodes with a missing or empty
+label. Those nodes aren't counted as lost. If nothing matches, refresh
+and reopen the simulator to see the current choices.
 
 As in [`nothing resilience --lose`](cli.md#resilience), quorum is an
 estimate based on ready voters, not a Raft probe. Learners and nodes
@@ -197,9 +203,14 @@ fit and why any are unplaced. A fit is a capacity estimate, not a promise
 of readiness. Without quorum even replacements that fit can't start.
 
 When quorum remains and all replacements fit, the simulator shows the
-percentage of CPU and memory still unreserved across schedulable nodes,
-as in `nothing resilience --minimum-spare 20%`. Missing capacity totals
-or Raft catch-up status leave this unknown. This isn't measured load.
+percentage of CPU and memory still unreserved across schedulable nodes.
+This isn't measured load. Set Minimum spare to a whole percent from 1
+to 100 to check both resources, or leave it blank to skip the check.
+For example, `20` requires at least 20% of each, as in
+`nothing resilience --minimum-spare 20%`. The UI can't verify the
+minimum without quorum, room for all replacements, Raft catch-up status
+and capacity totals for every schedulable node. Meeting the minimum
+doesn't mean every service stays available.
 
 ## Compare with Git
 
