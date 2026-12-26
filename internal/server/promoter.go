@@ -124,12 +124,16 @@ func (s *Server) delegationTLS() bool {
 func promoterPolicy(r *http.Request, token, credential string, now int64) (grant, error) {
 	invalid := errors.New("invalid promoter request")
 	if r.TLS == nil || r.Method != http.MethodPost || r.URL.RawPath != "" || r.URL.RawQuery != "" ||
-		r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		r.URL.ForceQuery || len(r.TransferEncoding) != 0 {
 		return grant{}, invalid
 	}
 	parts := strings.SplitN(r.URL.Path, "/", 10)
 	var path string
+	var maxBody int64
 	switch len(parts) {
+	case 4:
+		path = deploymentPath(parts[3])
+		maxBody = 4096
 	case 7:
 		if parts[2] == "workflows" {
 			path, _ = checkedWorkflowStart(parts[3], parts[5], parts[6])
@@ -141,7 +145,7 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 	case 9:
 		path = rollbackTarget(strings.ToLower(parts[3]) + "/" + parts[4] + "/" + strings.Join(parts[6:], "/"))
 	}
-	if path == "" || path != r.URL.Path {
+	if path == "" || path != r.URL.Path || r.ContentLength < 0 || r.ContentLength > maxBody {
 		return grant{}, invalid
 	}
 	name, expires := verifyNamed(token, credential, PromoterPrefix, r.URL.Path, now, maxPromoterTTL)

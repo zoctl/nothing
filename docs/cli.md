@@ -45,7 +45,8 @@ outputs by digest on the worker, without cluster access.
 [`nothing commit-status`](workflows.md#github-commit-status) previews a GitHub
 status from one exported Run and posts it only with the preview's approval digest.
 [`nothing stage`](workflows.md#stage-a-build) prepares a digest-pinned Service
-and attaches it to a Route with a second approval.
+and attaches it to a Route with a second approval. `stage statement` hashes
+an artifact offline for [signature verification](workflows.md#require-a-signed-package-statement).
 [`nothing preview`](workflows.md#pull-request-previews) plans an expiring Service
 and Route for a trusted image offline. Only `-approve DIGEST` creates them.
 
@@ -221,7 +222,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
 | `scale` | `NAMESPACE/SERVICE/UID/VERSION/REPLICAS` (one checked scale) |
-| `stage` | `route/NAME` (prepare or attach a build) |
+| `stage` | `route/NAME` (administrator preview and write) or the `deployment` digest of [one signed stage action](workflows.md#delegate-a-signed-stage-action) |
 | `preempt` | `instance/NAME` (check or request a stop) |
 | `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |
 | `rollback` | `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN` (one checked rollback) |

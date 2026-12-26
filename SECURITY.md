@@ -33,14 +33,19 @@ one before anything is made public. Only the latest release is fixed.
 - A [named promoter](docs/api.md#named-promoters) can approve one Route
   step, [roll back](docs/cli.md#delegate-one-rollback) one Service or Route
   to a specific generation, [scale one Service](docs/cli.md#delegate-one-scale)
-  to a reviewed count, or [start one Workflow](docs/workflows.md#delegate-one-start)
-  with its defaults. Each grant names one action and version. Review the
+  to a reviewed count, [start one Workflow](docs/workflows.md#delegate-one-start)
+  with its defaults or [execute a reviewed signed stage action](docs/workflows.md#delegate-a-signed-stage-action).
+  Each grant names one action and version or plan. Review the
   spec first: a rollback can change traffic, and a Workflow can run code
   or use Secrets. The grant doesn't pin what a job fetches at runtime.
   Anyone with the credential can try over TLS until the version changes
   or the token expires (at most 15 minutes).
   There's no per-token revocation. Use a different cluster token per cluster
   and after disaster recovery so credentials can't cross clusters.
+- `stageSigner` requires an independent package signature on the staging
+  endpoints, not on direct administrator writes. A signer must verify the
+  source and package independently. Keep its private key outside the cluster
+  and never make it available to build jobs.
 - An optional [backup credential](docs/cli.md#scheduled-backups) can export
   the whole Raft checkpoint over TLS. Secret values stay sealed, but KV,
   specs, outputs and other data can contain credentials in plaintext. Give

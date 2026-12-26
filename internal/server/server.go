@@ -36,6 +36,7 @@ type Config struct {
 	Dir               string   // Raft's directory
 	Token             string   // cluster token; also keys the secrets
 	Namespaces        Namespaces
+	StageSigner       *StageSigner
 	Workers           Workers // trusted placements, identical on every server
 	WorkerNetwork     *WorkerNetwork
 	WorkerKeysFile    string // optional, active credentials for those workers
@@ -102,6 +103,9 @@ type Server struct {
 
 func New(cfg Config) (*Server, error) {
 	if err := cfg.Namespaces.Validate(cfg.Token, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
+		return nil, err
+	}
+	if err := cfg.StageSigner.Validate(cfg.Token, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
 		return nil, err
 	}
 	if cfg.Audit && !clusterKey(cfg.Token) {

@@ -27,6 +27,10 @@ func accessTarget(action, resource string) (string, string) {
 		if resource == "audit" || validObserverReads([]string{resource}) {
 			return "GET", "/v1/" + resource
 		}
+	case "stage":
+		if path := deploymentPath(resource); path != "" {
+			return "POST", path
+		}
 	case "scale":
 		if path := ScalePath(resource); path != "" {
 			return "POST", path
@@ -120,6 +124,8 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !s.delegationTLS() && (strings.HasPrefix(token, PromoterPrefix) ||
 		strings.HasPrefix(token, observerPrefix) && leaderObserverPath(path)):
+		allowed = false
+	case strings.HasPrefix(path, StagePath+"/") && s.cfg.StageSigner == nil:
 		allowed = false
 	case path == "/v1/snapshot":
 		allowed = s.snapshotAuthorized(target)

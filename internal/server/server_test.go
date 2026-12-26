@@ -61,7 +61,8 @@ func testServers(t testing.TB, n int, scheme string, settings Config) (map[strin
 	for _, id := range peers {
 		s, err := New(Config{ID: id, Peers: peers, Dir: filepath.Join(dir, id), Token: tok, HTTP: &http.Client{Transport: m},
 			Scheme: scheme, RaftEvents: settings.RaftEvents, Audit: settings.Audit, Namespaces: settings.Namespaces,
-			Tick: 50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
+			StageSigner: settings.StageSigner,
+			Tick:        50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}

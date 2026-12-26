@@ -11,7 +11,8 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
-| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array). No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
+| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
+| `POST /v1/stage/{deployment}` | [One signed stage action](workflows.md#delegate-a-signed-stage-action) over HTTPS with the cluster token or a named promoter. Use the preview's `deployment` and the same JSON with `signature` and `approval`. Requires `stageSigner`. A changed request returns 403. |
 | `POST /v1/preempt` | Cluster token over HTTPS. JSON `service` and `instance` preview [one stop](cli.md#manual-preemption). Repeat with the returned `approval` to request it. No query, 4 KiB maximum. Returns the plan with `requested` false or true, or 409 for a blocked or stale plan. |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
@@ -206,9 +207,14 @@ plain HTTP fallback.
 A `promoter-v1.` bearer credential signs a name, issue and expiry times
 and one exact path with HMAC-SHA256 under the cluster token. That path
 is a Route promotion, a checked `Service` or `Route` restore, a checked
-Service scale or a checked Workflow start. Apart from checking permissions it permits only that HTTPS
-POST. Use the literal path, including the case of the kind, with decimal
-numbers without leading zeros, no query or body.
+Service scale, a checked Workflow start or one signed stage action.
+Apart from checking permissions it permits only that HTTPS POST. Use the
+literal path, including the case of the kind, with decimal numbers without
+leading zeros and no query. Only staging accepts a body (up to 4096 bytes,
+known length). Its path includes the lowercase SHA-256 of the approved
+request encoded as compact JSON in field order `action`, `run`, `commit`,
+`route`, `host`, `ingress` (omit if empty), `signature`, `approval`.
+The server decodes and re-encodes the request before checking that digest.
 A follower forwards the credential over HTTPS. The leader verifies it again
 and checks expiry before appending to Raft. Expiry doesn't cancel an entry
 already appended. A successful write changes the object's version, so

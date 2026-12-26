@@ -25,8 +25,10 @@ func (s *Server) quorumRead(read func(http.ResponseWriter, *http.Request, uint64
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, observer := r.Context().Value(leaderObserverKey{}).(observerBearer)
-		if !clusterKey(s.cfg.Token) || !observer && !s.adminBearer(r) {
-			writeErr(w, http.StatusUnauthorized, errors.New("requires the cluster token or a scoped observer"))
+		_, promoter := r.Context().Value(promotionKey{}).(promotionGrant)
+		deployment := promoter && strings.HasPrefix(r.URL.Path, StagePath+"/") && s.cfg.StageSigner != nil
+		if !clusterKey(s.cfg.Token) || !observer && !deployment && !s.adminBearer(r) {
+			writeErr(w, http.StatusUnauthorized, errors.New("requires the cluster token or scoped access"))
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)

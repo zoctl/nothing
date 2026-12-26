@@ -56,6 +56,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
   nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] NAME   delegate one Workflow start
   nothing promoter mint -scale NS/SERVICE/UID/VERSION/REPLICAS [-ttl 5m] NAME  delegate one scale
+  nothing promoter mint -stage DIGEST [-ttl 5m] NAME  delegate one reviewed signed stage action
   nothing scale NS/SERVICE/UID/VERSION/REPLICAS   change only a reviewed Service count
   nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout

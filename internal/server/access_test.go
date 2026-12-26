@@ -88,6 +88,17 @@ func TestAccessCheck(t *testing.T) {
 		check(op, backup, op == "export snapshot")
 		check(op, worker, op == "heartbeat node/alice" || op == "report node/alice" || op == "watch assignments")
 	}
+	digest := strings.Repeat("c", 64)
+	stage, err := StageToken(tok, "release", digest, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("stage "+digest, stage, false)
+	s.cfg.StageSigner = &StageSigner{}
+	check("stage "+digest, stage, true)
+	check("stage "+strings.Repeat("d", 64), stage, false)
+	check("stage route/web", stage, false)
+	check("deploy service/web", stage, false)
 	now := time.Now().Unix()
 	check("get metrics", signObserver(tok, "ops", now-60, now), false)
 	replaceWorkerKeys(t, keys, "")
@@ -96,6 +107,7 @@ func TestAccessCheck(t *testing.T) {
 	s.cfg.BackupTokenSHA256 = ""
 	check("export snapshot", backup, false)
 	s.cfg.PlainFallback = true
+	check("stage "+digest, stage, false)
 	check("get upgrade/status", upgrades, false)
 	check("get canary/web/7/2", canary, false)
 	check("get events", incident, true)

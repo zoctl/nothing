@@ -61,27 +61,30 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	scope := fs.String("rollback", "", "service or route: kind/name/uid/version/generation")
 	run := fs.String("run", "", "one Workflow start: workflow/name/uid/version")
 	scale := fs.String("scale", "", "one namespace scale: namespace/service/uid/version/replicas")
+	stage := fs.String("stage", "", "one reviewed signed stage request: deployment digest")
 	route := fs.String("route", "", "Route name")
 	version := fs.Uint64("version", 0, "Route version")
 	weight := fs.Int("weight", 0, "awaiting weight")
 	ttl := fs.Duration("ttl", 5*time.Minute, "credential lifetime")
 	if len(args) == 0 || args[0] != "mint" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN | -run workflow/NAME/UID/VERSION | -scale NS/SERVICE/UID/VERSION/REPLICAS) [-ttl 5m] NAME")
+		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN | -run workflow/NAME/UID/VERSION | -scale NS/SERVICE/UID/VERSION/REPLICAS | -stage DIGEST) [-ttl 5m] NAME")
 	}
-	var restore, promote, start, resize bool
+	var action string
+	mixed := false
 	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "scale":
-			resize = true
-		case "run":
-			start = true
-		case "rollback":
-			restore = true
-		case "route", "version", "weight":
-			promote = true
+		key := f.Name
+		switch key {
+		case "ttl":
+			return
+		case "version", "weight":
+			key = "route"
 		}
+		if action != "" && action != key {
+			mixed = true
+		}
+		action = key
 	})
-	if restore && promote || start && (restore || promote) || resize && (restore || promote || start) {
+	if mixed {
 		return errors.New("cannot combine promoter scopes")
 	}
 	if err := ctx.Err(); err != nil {
@@ -92,12 +95,14 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 		return err
 	}
 	var credential string
-	switch {
-	case resize:
+	switch action {
+	case "stage":
+		credential, err = server.StageToken(c.Token, fs.Arg(0), *stage, *ttl)
+	case "scale":
 		credential, err = server.ScaleToken(c.Token, fs.Arg(0), *scale, *ttl)
-	case start:
+	case "run":
 		credential, err = server.WorkflowStartToken(c.Token, fs.Arg(0), *run, *ttl)
-	case restore:
+	case "rollback":
 		credential, err = server.RollbackToken(c.Token, fs.Arg(0), *scope, *ttl)
 	default:
 		credential, err = server.PromoterToken(c.Token, fs.Arg(0), *route, *version, *weight, *ttl)

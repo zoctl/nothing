@@ -87,7 +87,7 @@ other way.
 | [docs/cluster.md](docs/cluster.md) | the agent's config, Service namespaces and quotas, recovery nodes, a node by zgap, expiring worker credentials and one-run workers, fleet upgrades, supervisor handoff and fallback, GC of old images and files, adding and removing servers |
 | [docs/tls.md](docs/tls.md) | the cluster CA, node certificates, scheduled renewal and switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, priority classes, manual preemption, placement, node pressure, resources and limits |
-| [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, one-start grants, build artifacts, staged releases, push hooks, GitHub commit status and PR previews |
+| [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, one-start grants, build artifacts, signed staging, push hooks, GitHub commit status and PR previews |
 | [docs/web.md](docs/web.md) | private operator UI, topology, maintenance and upgrades, deployment and incident timelines, placement, failure domain simulation, Git drift and PR links, backup drills, Secret rotation checks, audit, events, logs and graphs of health and resource pressure |
 | [docs/cli.md](docs/cli.md) | the commands, audit export, Git drift alerts, remote sync and draft PRs, Service sizing and autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone, HTTP, HTTPS and gRPC ingress and local TCP routes |

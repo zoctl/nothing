@@ -316,6 +316,7 @@ Upgrade the CLI, servers and ingress agents first. A run token can't stage.
 ```sh
 # Set commit to the reviewed full Git ID. Keep the Run through both approvals.
 set -- -run build-7 -commit "$commit" -route web -host files.example.com
+# With stageSigner, add the same -signature to all four commands (below).
 nothing stage prepare "$@"
 # Review serviceSpec, the digest and primary revision. Use this plan's approval.
 nothing stage prepare "$@" -approve PREPARE_PLAN
@@ -335,6 +336,84 @@ needs two minutes and 100 canary requests, at most 1% errors and p99 at
 most 500ms. Too little traffic can hold even at 100%. Use `nothing canary
 check` with the exact `check` value returned by attach before finishing the
 Route. A rollback changes traffic, not data. Remove unused Services manually.
+
+### Require a signed package statement
+
+Use this when someone other than the build worker can verify what was
+built. The signer needs the reviewed Run, commit and package, not the
+cluster token. Use a separate Ed25519 key per cluster and source repository.
+Keep the private key away from jobs, workers and servers. For example,
+in a new private directory on a trusted signing host with OpenSSL 3 or later:
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out signer.pem
+openssl pkey -in signer.pem -pubout -out signer.pub
+openssl pkey -pubin -in signer.pub -outform DER | openssl base64 -A
+```
+
+Set `stageSigner: {publicKey: "BASE64"}` to that last command's output
+on every server. Use TLS without `plain`. Stop staging during rollout or
+key rotation: the leader's setting applies. Omitting `stageSigner` keeps
+unsigned staging and rejects requests with a signature.
+
+Check the source, build instructions and package independently, for
+example by rebuilding and comparing bytes. `statement` reads a local
+file and hashes it without running it or contacting a server. Supply the
+Run's `uid` and its **spec** field `generation` (the Workflow generation).
+Inspect the statement before signing it, including the host and Route.
+
+```sh
+nothing stage statement -run build-7 -uid 12 -generation 3 -commit "$commit" \
+  -host files.example.com -route web app.zgap > statement
+cat statement
+openssl pkeyutl -sign -inkey signer.pem -rawin -in statement -out signature
+```
+
+Keep the statement, signature and reviewed Run with the package. Anyone
+with the trusted public key can regenerate the statement from their copy
+of the package and verify the signature offline:
+
+```sh
+openssl pkeyutl -verify -pubin -inkey signer.pub -rawin -in statement -sigfile signature
+```
+
+On the operator machine, after `set --` above and before `prepare`, run
+`set -- "$@" -signature "$(openssl base64 -A -in signature)"`. The leader
+rebuilds the statement from the live Run and request for every preview
+and approval. The signature covers the Run name and UID, Workflow generation,
+commit, package SHA-256, host and Route name. It has no expiry. It doesn't
+cover ingress selection or live Route state, replace either approval,
+prove how the worker built the file or restrict direct `apply` writes.
+
+### Delegate a signed stage action
+
+An operator with the cluster token previews and reviews `prepare` as above.
+With `stageSigner`, the plan also has a `deployment` digest. Take it from
+that preview, not from a build job. On the operator machine:
+
+```sh
+grant=$(nothing promoter mint -stage "$deployment" -ttl 2m deployer)
+```
+
+Give the deployer the grant securely, the reviewed arguments (including
+`-signature`), `deployment` and `approval`. Keep the grant out of logs,
+arguments and the build environment. The deployer uses verified HTTPS:
+
+```sh
+NOTHING_TOKEN="$grant" nothing auth can-i stage "$deployment" &&
+  NOTHING_TOKEN="$grant" nothing stage prepare "$@" -approve "$approval"
+unset grant
+```
+
+The grant signs the exact request including its approval. It can't preview,
+change arguments, promote traffic or run `apply`. A signed prepare also
+expires on **any** Service write, including status, so deleting a candidate
+can't revive an old grant. On conflict review a fresh preview. After
+checking readiness, repeat with the `attach` preview, a new grant and the
+same `-ingress` list you reviewed. `tuning.audit` records `promoter/deployer`
+for both writes. The write requires both a current approval and an unexpired
+credential. `can-i` checks the credential, not the approval.
 
 ## Local artifacts
 

@@ -1,6 +1,9 @@
 package server
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,7 +54,22 @@ func TestStageRejectsBadBuild(t *testing.T) {
 }
 
 func TestStageApproval(t *testing.T) {
-	ss, _ := clusterWithScheme(t, 3, "https")
+	t.Run("unsigned", func(t *testing.T) { checkStageApproval(t, nil, nil) })
+	t.Run("signed", func(t *testing.T) {
+		pub, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkStageApproval(t, &StageSigner{PublicKey: base64.StdEncoding.EncodeToString(der)}, key)
+	})
+}
+
+func checkStageApproval(t *testing.T, signer *StageSigner, key ed25519.PrivateKey) {
+	ss, _ := testServers(t, 3, "https", Config{StageSigner: signer, Audit: true})
 	s, follower := leader(t, ss)
 	const path = "https://example.com" + StagePath
 	p, r := stageFixture()
@@ -108,6 +126,35 @@ spec:
 		}
 	}
 	put(r.Object())
+	bad := p
+	bad.Signature = "invalid"
+	request(bad, 400)
+	bad.Signature = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	request(bad, 409)
+	if signer != nil {
+		request(p, 409)
+		build, err := buildCandidate(p, s.store.Get(spec.KindRun, p.Run))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, build.Statement()))
+		build.Signature = p.Signature
+		for _, change := range []func(*StagePlan){
+			func(b *StagePlan) { b.Run = "build-8" },
+			func(b *StagePlan) { b.RunUID++ },
+			func(b *StagePlan) { b.WorkflowGeneration++ },
+			func(b *StagePlan) { b.Commit = strings.Repeat("a", 40) },
+			func(b *StagePlan) { b.SHA256 = strings.Repeat("e", 64) },
+			func(b *StagePlan) { b.Host = "other.example.com" },
+			func(b *StagePlan) { b.Route = "other" },
+		} {
+			modified := build
+			change(&modified)
+			if signer.verify(modified) == nil {
+				t.Fatal("signature survived changed statement")
+			}
+		}
+	}
 	plan := request(p, 200)
 	if plan.Applied || plan.CandidateUID != 0 || plan.RunUID == 0 || s.store.Get(spec.KindService, plan.Candidate) != nil || ApprovalExpiry(plan.Approval) <= time.Now().Unix() {
 		t.Fatal("unexpected preview")
@@ -136,22 +183,90 @@ spec:
 	request(p, 409)
 	p.Approval = ""
 	p.Approval = request(p, 200).Approval
-	prepared := request(p, 200)
+	write := func(p StageRequest) StagePlan {
+		t.Helper()
+		if signer == nil {
+			return request(p, 200)
+		}
+		digest := p.Deployment()
+		token, err := StageToken(tok, "release", digest, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		url := path + "/" + digest
+		for _, other := range []string{path, path + "/" + strings.Repeat("a", 64), url + "?x=1", "https://example.com/v1/apply", deploymentPath(digest)} {
+			if w := call(t, follower, "POST", other, token, p); w.Code != 401 {
+				t.Fatal("stage credential escaped scope", w.Code)
+			}
+		}
+		altered := p
+		altered.Host = "other.example.com"
+		if w := call(t, follower, "POST", url, token, altered); w.Code != 403 {
+			t.Fatal("changed request", w.Code)
+		}
+		altered = p
+		altered.Approval = ""
+		if w := call(t, follower, "POST", url, token, altered); w.Code != 403 {
+			t.Fatal("unapproved request", w.Code)
+		}
+		var result StagePlan
+		w := call(t, follower, "POST", url, token, p)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Deployment != digest {
+			t.Fatal(w.Code, w.Body)
+		}
+		if w := call(t, follower, "POST", url, token, p); w.Code != 409 {
+			t.Fatal("reused approval", w.Code)
+		}
+		return result
+	}
+	prepared := write(p)
 	request(p, 409)
 	if !prepared.Applied || prepared.CandidateUID == 0 || s.store.Get(spec.KindRoute, p.Route).Generation != 1 {
 		t.Fatal("prepare must only create a Service")
 	}
+	if signer != nil {
+		// A deleted Service is absent again, but the old grant must stay spent.
+		res, err := s.apply(t.Context(), &store.Batch{Ops: []store.Op{store.Delete(spec.KindService, prepared.Candidate)}})
+		if err != nil || res.Err() != nil || s.store.Get(spec.KindService, prepared.Candidate) != nil {
+			t.Fatal("delete candidate failed", err)
+		}
+		request(p, 409)
+		p.Approval = ""
+		p.Approval = request(p, 200).Approval
+		prepared = write(p)
+	}
 	p.Action, p.Ingress = "attach", []string{"edge"}
 	request(p, 409)
 	p.Approval = ""
+	if signer != nil {
+		unsigned := p
+		unsigned.Signature = ""
+		request(unsigned, 409)
+	}
 	p.Approval = request(p, 200).Approval
 	changed = p
 	changed.Ingress = []string{"other"}
 	request(changed, 409)
-	attached := request(p, 200)
+	attached := write(p)
 	request(p, 409)
 	rt, err := spec.Decode[spec.RouteSpec, spec.RouteStatus](s.store.Get(spec.KindRoute, p.Route))
 	if err != nil || !attached.Applied || attached.Check != fmt.Sprintf("web/%d/2", rt.UID) || rt.Spec.CanaryService != prepared.Candidate || rt.Status.Canary.UID != prepared.CandidateUID || rt.Status.Primary != prepared.PrimaryRevision || rt.Status.Weight != 0 || rt.Status.Phase != "verifying" || rt.Spec.CanaryMetrics.Ingress[0] != "edge" || !rt.Spec.CanarySteps[1].Manual {
 		t.Fatal("wrong canary pins or gates", err, rt)
+	}
+	if signer != nil {
+		var created, attached bool
+		for _, e := range s.store.Audit().Records {
+			if e.Actor == "promoter/release" {
+				switch e.Object {
+				case "Service/" + prepared.Candidate:
+					created = true
+				case "Route/" + p.Route:
+					attached = true
+				}
+			}
+		}
+		if !created || !attached {
+			t.Fatal("missing promoter audit")
+		}
 	}
 }

@@ -21,16 +21,20 @@ const StagePath = "/v1/stage"
 
 // StageRequest deliberately accepts no commands, paths or objects from a build.
 type StageRequest struct {
-	Action   string   `json:"action"`
-	Run      string   `json:"run"`
-	Commit   string   `json:"commit"`
-	Route    string   `json:"route"`
-	Host     string   `json:"host"`
-	Ingress  []string `json:"ingress,omitempty"`
-	Approval string   `json:"approval,omitempty"`
+	Action    string   `json:"action"`
+	Run       string   `json:"run"`
+	Commit    string   `json:"commit"`
+	Route     string   `json:"route"`
+	Host      string   `json:"host"`
+	Ingress   []string `json:"ingress,omitempty"`
+	Signature string   `json:"signature,omitempty"`
+	Approval  string   `json:"approval,omitempty"`
 }
 
 func (p StageRequest) Valid() bool {
+	if p.Signature != "" && stageSignature(p.Signature) == nil {
+		return false
+	}
 	if spec.ValidName(p.Run, 63) != nil || !spec.ValidGitID(p.Commit) || strings.Trim(p.Commit, "0") == "" ||
 		spec.ValidName(p.Route, 24) != nil || !previewDomain(p.Host) || p.Approval != "" && ApprovalExpiry(p.Approval) == 0 {
 		return false
@@ -63,6 +67,7 @@ type StagePlan struct {
 	CanarySteps        []spec.CanaryStep    `json:"canarySteps,omitempty"`
 	CanaryMetrics      *spec.CanaryMetrics  `json:"canaryMetrics,omitempty"`
 	Check              string               `json:"check,omitempty"`
+	Deployment         string               `json:"deployment,omitempty"`
 	Applied            bool                 `json:"applied"`
 }
 
@@ -100,7 +105,9 @@ func (p StagePlan) Traffic() ([]spec.CanaryStep, *spec.CanaryMetrics) {
 
 func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.TLS == nil || s.cfg.Scheme != "https" || !clusterKey(s.cfg.Token) || !s.adminBearer(r) {
+	_, delegated := r.Context().Value(promotionKey{}).(promotionGrant)
+	if r.TLS == nil || s.cfg.Scheme != "https" || !clusterKey(s.cfg.Token) ||
+		!delegated && !s.adminBearer(r) || r.URL.Path != StagePath && s.cfg.StageSigner == nil {
 		writeErr(w, 403, errors.New("staging requires authenticated HTTPS"))
 		return
 	}
@@ -115,12 +122,19 @@ func (s *Server) stage(w http.ResponseWriter, r *http.Request, term uint64, _ bo
 		writeErr(w, 400, errors.New("invalid stage request"))
 		return
 	}
+	if r.URL.Path != StagePath && r.URL.Path != deploymentPath(p.Deployment()) {
+		writeErr(w, 403, errors.New("request differs from reviewed deployment"))
+		return
+	}
 	plan, b, err := s.stageBatch(p, term)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	if p.Approval != "" {
+		if grant, ok := r.Context().Value(promotionKey{}).(promotionGrant); ok {
+			grant.bind(b)
+		}
 		res, err := s.apply(r.Context(), b)
 		if err == nil {
 			err = res.Err()
@@ -178,6 +192,9 @@ func (s *Server) stageBatch(p StageRequest, term uint64) (StagePlan, *store.Batc
 	if err != nil {
 		return plan, nil, err
 	}
+	if err := s.cfg.StageSigner.verify(plan); err != nil {
+		return plan, nil, err
+	}
 	plan.ServiceSpec = svc.Spec
 	plan.CanarySteps, plan.CanaryMetrics = plan.Traffic()
 	routes, index := s.store.List(spec.KindRoute, nil)
@@ -206,6 +223,7 @@ func (s *Server) stageBatch(p StageRequest, term uint64) (StagePlan, *store.Batc
 		return plan, nil, errors.New("need a permanent primary Service")
 	}
 	plan.PrimaryRevision = spec.ServiceRevision{UID: primary.UID, Generation: primary.Generation}
+	serviceIndex := s.store.KindIndex(spec.KindService)
 	candidate := s.store.Get(spec.KindService, svc.Name)
 	op := store.Put(svc).IfVersion(0)
 	if p.Action == "prepare" {
@@ -236,14 +254,23 @@ func (s *Server) stageBatch(p StageRequest, term uint64) (StagePlan, *store.Batc
 	}
 	mac := hmac.New(sha256.New, s.approvalKey[:])
 	fmt.Fprintf(mac, "nothing stage v1 %d %d %d %d\n", term, expiry, run.Version, target.Version)
+	// Deleting the candidate must not revive a delegated prepare grant.
+	signedPrepare := p.Action == "prepare" && p.Signature != ""
+	if signedPrepare {
+		fmt.Fprintln(mac, serviceIndex)
+	}
 	enc := json.NewEncoder(mac)
 	enc.Encode(plan)
 	enc.Encode(target.Spec)
 	plan.Approval = fmt.Sprintf("%d.%x", expiry, mac.Sum(nil))
+	plan.Deployment = plan.StageRequest.Deployment()
 	if p.Approval != "" && !hmac.Equal([]byte(plan.Approval), []byte(p.Approval)) {
 		return plan, nil, store.ErrConflict
 	}
 	check := func() error {
+		if signedPrepare && s.store.KindIndex(spec.KindService) != serviceIndex {
+			return store.ErrConflict
+		}
 		if term != s.raft.ReadyTerm() || time.Now().Unix() >= expiry || s.store.KindIndex(spec.KindRoute) != index ||
 			s.store.Get(spec.KindRun, p.Run) != run || s.store.Get(spec.KindService, plan.Primary) != primary ||
 			s.store.Get(spec.KindService, svc.Name) != candidate {

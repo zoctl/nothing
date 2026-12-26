@@ -20,6 +20,7 @@ ingress: {listen: ":8080"}
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
 | `namespaces` | TLS servers only: [Service ownership, replica quotas and delegated scaling](#service-namespaces) |
+| `stageSigner` | TLS servers only: require a [signed package statement](workflows.md#require-a-signed-package-statement) for staging |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
 | `workerKeysFile` | [expiring credentials](#expiring-worker-credentials) reread without a restart. Required with `workerNetwork`, optional with `workersFile` |

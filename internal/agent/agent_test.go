@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,6 +140,27 @@ func TestNamespaces(t *testing.T) {
 	}
 }
 
+func TestStageSigner(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.StdEncoding.EncodeToString(der)
+	const base = "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\nserver: true\ntls: {ca: ca, cert: cert, key: key}\n"
+	valid := base + "stageSigner: {publicKey: '" + key + "'}\n"
+	if c, err := Parse([]byte(valid)); err != nil || c.StageSigner == nil || c.StageSigner.PublicKey != key {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{base + "stageSigner: {}", strings.Replace(valid, key, "bad", 1), strings.Replace(valid, "server: true", "server: false", 1), strings.Replace(valid, "cert: cert", "plain: true, cert: cert", 1)} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Fatal("invalid stage signer accepted")
+		}
+	}
+}
 func TestBackupConfig(t *testing.T) {
 	base := "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\n"
 	digest := "backupTokenSHA256: " + strings.Repeat("ab", 32) + "\n"

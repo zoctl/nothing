@@ -45,6 +45,21 @@ func TestCanaryCutoverApproval(t *testing.T) {
 	}
 }
 
+func TestStagePromoterCLI(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	t.Setenv("NOTHING_TOKEN", "test-key")
+	var out bytes.Buffer
+	digest := strings.Repeat("a", 64)
+	for _, bad := range []string{"bad", strings.ToUpper(digest), digest + " -route web", digest + " -run workflow/build/1/2"} {
+		if mintPromoter(t.Context(), &out, strings.Fields("mint -stage "+bad+" release")) == nil || out.Len() != 0 {
+			t.Fatal("bad stage scope")
+		}
+	}
+	if err := mintPromoter(t.Context(), &out, []string{"mint", "-stage", digest, "release"}); err != nil || !strings.HasPrefix(out.String(), server.PromoterPrefix) {
+		t.Fatal("mint stage", err)
+	}
+}
 func TestNamespaceScaleCLI(t *testing.T) {
 	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
 	t.Setenv("NOTHING_CACERT", "")

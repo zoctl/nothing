@@ -94,7 +94,7 @@ func postPlan(ctx context.Context, client func(string) (*api.Client, error), com
 		return fmt.Errorf("%s returned HTTP %d; check the cluster before retrying", command, resp.StatusCode)
 	}
 	limit := 4096
-	if path == server.StagePath {
+	if command == "stage" {
 		limit = 8192 // Includes the generated Service and traffic policy.
 	}
 	data, err = io.ReadAll(io.LimitReader(resp.Body, int64(limit+1)))
