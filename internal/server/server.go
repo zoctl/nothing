@@ -36,8 +36,9 @@ type Config struct {
 	Dir               string   // Raft's directory
 	Token             string   // cluster token; also keys the secrets
 	Workers           Workers  // trusted placements, identical on every server
-	WorkerKeysFile    string   // optional, active credentials for those workers
-	BackupTokenSHA256 string   // optional, only for TLS checkpoint export
+	WorkerNetwork     *WorkerNetwork
+	WorkerKeysFile    string // optional, active credentials for those workers
+	BackupTokenSHA256 string // optional, only for TLS checkpoint export
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
 	// Scheme is http or https.
@@ -105,11 +106,11 @@ func New(cfg Config) (*Server, error) {
 	if err := ValidateBackup(cfg.Token, cfg.BackupTokenSHA256, cfg.Scheme == "https"); err != nil {
 		return nil, err
 	}
-	if len(cfg.Workers) > 0 || cfg.WorkerKeysFile != "" {
-		if cfg.Scheme != "https" || !clusterKey(cfg.Token) {
-			return nil, errors.New("static workers need HTTPS and a cluster token")
+	if len(cfg.Workers) > 0 || cfg.WorkerKeysFile != "" || cfg.WorkerNetwork != nil {
+		if cfg.Scheme != "https" || !clusterKey(cfg.Token) || cfg.PlainFallback {
+			return nil, errors.New("scoped workers need HTTPS without plain fallback and a cluster token")
 		}
-		if err := cfg.Workers.Validate(cfg.ID, cfg.Peers, cfg.WorkerKeysFile); err != nil {
+		if err := cfg.WorkerNetwork.Validate(cfg.ID, cfg.Peers, cfg.Workers, cfg.WorkerKeysFile); err != nil {
 			return nil, err
 		}
 	}
@@ -132,6 +133,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logf = func(string, ...any) {}
 	}
 	s := &Server{cfg: cfg, store: store.New(), seal: newSealer(cfg.Token), beats: map[string]time.Time{}, leases: map[int64]time.Time{}, gone: map[string]time.Time{}, stop: make(chan struct{})}
+	s.workerKeys.network = cfg.WorkerNetwork
 	rand.Read(s.approvalKey[:])
 	rc := raft.Config{
 		ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, FSM: s.store,
@@ -146,9 +148,9 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Workers) > 0 {
+	if len(cfg.Workers) > 0 || cfg.WorkerNetwork != nil {
 		// The membership recovered from disk can differ from the seeds.
-		if err := cfg.Workers.Validate(cfg.ID, n.Peers(), cfg.WorkerKeysFile); err != nil {
+		if err := cfg.WorkerNetwork.Validate(cfg.ID, n.Peers(), cfg.Workers, cfg.WorkerKeysFile); err != nil {
 			n.Close()
 			return nil, err
 		}
@@ -185,6 +187,9 @@ func (s *Server) Raft() *raft.Node    { return s.raft }
 // AddServer makes the server at addr (its advertise host:port) a Raft
 // voter once it has caught up; RemoveServer takes one out. Leader only.
 func (s *Server) AddServer(ctx context.Context, addr string) error {
+	if s.cfg.WorkerNetwork.conflicts(addr) {
+		return errors.New("server needs an IP outside workerNetwork")
+	}
 	for _, worker := range s.cfg.Workers {
 		if worker.Address == addr {
 			return errors.New("a static worker cannot join Raft")
@@ -613,7 +618,13 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 			}
 			n, version = old, old.Version
 		}
+		if version == 0 && hb.Status.Enrolled && s.hasAssignments(name) {
+			return nil, errors.New("enrollment name has retained assignments")
+		}
 		st := hb.Status
+		if version != 0 && st.Enrolled != n.Status.Enrolled {
+			return nil, errors.New("enrollment needs a fresh node name")
+		}
 		if version != 0 && st.WorkspaceRun != n.Status.WorkspaceRun {
 			return nil, errors.New("workspace worker needs a fresh node name")
 		}
@@ -644,7 +655,7 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, worker := s.cfg.Workers[name]
+	_, worker := s.placement(name)
 	// A report crossing an election can't confirm a version for the new
 	// leader. Nor can a report overtaken by another Node write.
 	if term != 0 && term == s.raft.ReadyTerm() {

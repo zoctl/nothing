@@ -51,6 +51,7 @@ func WorkerCredential(name string, ttl time.Duration, pin string) (token, record
 // Recheck the contents, not timestamps or inode numbers. A missing or bad
 // replacement must never keep the last good credentials working.
 type workerKeyCache struct {
+	network *WorkerNetwork
 	mu      sync.Mutex
 	data    []byte
 	workers Workers // immutable; expiry is checked on use, not at load time
@@ -69,7 +70,7 @@ func (c *workerKeyCache) load(path string, placements Workers) Workers {
 	revision := c.revision.Add(1)
 	c.data, c.workers = data, nil
 	if ok {
-		c.workers = parseWorkerKeys(data, placements)
+		c.workers = c.network.parse(data, placements)
 		for name, worker := range c.workers {
 			worker.keyRevision = revision
 			c.workers[name] = worker
@@ -97,6 +98,11 @@ func readWorkerKeys(path string) ([]byte, bool) {
 }
 
 func parseWorkerKeys(data []byte, placements Workers) Workers {
+	return (*WorkerNetwork)(nil).parse(data, placements)
+}
+
+func (n *WorkerNetwork) parse(data []byte, placements Workers) Workers {
+	addresses := map[string]bool{}
 	active := Workers{}
 	hashes := map[string]bool{}
 	const utc = "2006-01-02T15:04:05Z"
@@ -110,6 +116,13 @@ func parseWorkerKeys(data []byte, placements Workers) Workers {
 		}
 		name, hash := fields[0], fields[1]
 		worker, known := placements[name]
+		if n != nil {
+			worker, known = n.placement(name)
+			if !known || addresses[worker.Address] {
+				return nil
+			}
+			addresses[worker.Address] = true
+		}
 		_, duplicate := active[name]
 		if !known || duplicate || !hex256(hash) || hashes[hash] {
 			return nil
@@ -122,6 +135,9 @@ func parseWorkerKeys(data []byte, placements Workers) Workers {
 				return nil
 			}
 			worker.workspaceRun = fields[3]
+		}
+		if n != nil && name != enrollmentName(worker.IP, hash, worker.workspaceRun) {
+			return nil
 		}
 		expires, err := time.Parse(utc, fields[2])
 		if err != nil || expires.Format(utc) != fields[2] || expires.IsZero() {
@@ -156,15 +172,17 @@ func (s *Server) workerGrants(v *ctrl.View) {
 	v.WorkerGrants = make(map[string]ctrl.WorkerGrant)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for name := range s.cfg.Workers {
-		n := v.Nodes[name]
-		if n == nil || !n.Status.Ready {
+	for name, n := range v.Nodes {
+		if _, reserved := s.placement(name); !reserved || !n.Status.Ready {
 			continue
 		}
 		var grant ctrl.WorkerGrant
 		if w, ok := active[name]; ok && w.workspaceRun == n.Status.WorkspaceRun {
 			grant.Expires, grant.Revision = w.expires, w.keyRevision
 			grant.Confirmed = s.workerBeats[name] == w.TokenSHA256 && s.beats[name] == v.Seen[name]
+			if s.cfg.WorkerNetwork.Reserved(name) || n.Status.Enrolled {
+				grant.Confirmed = grant.Confirmed && n.Status.Enrolled && s.cfg.WorkerNetwork.Reserved(name) && s.heartbeatFreshLocked(n, v.LeaderTerm, v.Now, active)
+			}
 		}
 		v.WorkerGrants[name] = grant
 	}
@@ -182,7 +200,8 @@ func (s *Server) workerScope(w http.ResponseWriter, r *http.Request) (Worker, bo
 	// An administrator's node writes must not turn a dedicated worker
 	// into general capacity, even when no key is installed.
 	admin := subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.Token)) == 1
-	if admin && !s.cfg.Workers[name].WorkspaceOnly {
+	placement, _ := s.placement(name)
+	if admin && !placement.WorkspaceOnly && !s.cfg.WorkerNetwork.Reserved(name) {
 		return Worker{}, true
 	}
 	if worker.validAt(time.Now()) && (admin || subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(worker.TokenSHA256)) == 1) {

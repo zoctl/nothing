@@ -25,13 +25,19 @@ func workerCredential(ctx context.Context, args []string) error {
 		return nil
 	})
 	ttl := fs.Duration("ttl", 24*time.Hour, "")
-	if len(args) == 0 || args[0] != "credential" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 || *dir == "" || filepath.Clean(*dir) != *dir {
-		return errors.New("usage: nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME")
+	mint := server.WorkerCredential
+	if len(args) > 0 && args[0] == "enroll" {
+		mint = server.EnrollmentCredential
+	} else if len(args) == 0 || args[0] != "credential" {
+		return errors.New("expected worker credential or worker enroll")
+	}
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 1 || *dir == "" || filepath.Clean(*dir) != *dir {
+		return errors.New("usage: nothing worker credential|enroll -dir NEW [-ttl 24h] [-run NAME/UID] NAME|IP")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	token, record, err := server.WorkerCredential(fs.Arg(0), *ttl, pin)
+	token, record, err := mint(fs.Arg(0), *ttl, pin)
 	if err != nil {
 		return err
 	}

@@ -327,6 +327,7 @@ its `preemptionRequested` event before making another plan.
 ```sh
 nothing worker credential -dir worker1-new -ttl 24h worker1
 nothing worker credential -dir build-7-key -ttl 1h -run build-7/123 builder7
+nothing worker enroll -dir new-host -ttl 6h 10.1.0.21
 ```
 
 Run offline in a trusted directory. `-dir` must not exist. `-ttl` defaults
@@ -337,6 +338,10 @@ directory (`0700`) with two files (`0600`) and prints neither:
 - `worker.key` is one line for the servers' `workerKeysFile`. Protect it
   like the token: the digest authorizes callbacks.
 
+Use `credential` with a preapproved name, or `enroll` with a private
+IPv4 address for [network enrollment](cluster.md#network-enrollment).
+For `enroll`, set the worker's name to the first field of `worker.key`.
+A new invocation makes a different identity even at the same IP.
 Only for a [one-run worker](cluster.md#one-run-workers), supply
 `-run NAME/UID` with the exact workspace Run from `nothing get run NAME -o json`.
 The command doesn't contact the cluster or check that the Run exists.

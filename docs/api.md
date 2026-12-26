@@ -62,6 +62,10 @@ A queued heartbeat or status write can return 409 if the key expires or
 that server observes a key file change before Raft append. After a leader
 change or key rotation the worker must heartbeat with its current key
 before it can receive new placements. It can still watch existing assignments.
+A [network enrollment](cluster.md#network-enrollment) needs a first
+heartbeat to create the Node before watch or status (otherwise 403).
+Its `status.enrolled` stays set after revocation. It marks how the Node
+registered, not whether the credential is still valid.
 
 A [one-run worker](cluster.md#one-run-workers) gets a full watch even
 with `unchanged=1`. Only assignments for that node and Run name/UID are

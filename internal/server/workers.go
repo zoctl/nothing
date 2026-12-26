@@ -48,12 +48,25 @@ func (ws Workers) Validate(id string, peers []string, keysFile string) error {
 	if keysFile != "" && len(ws) == 0 {
 		return errors.New("workerKeysFile requires workersFile")
 	}
+	if err := ws.validatePlacements(id, peers, keysFile != ""); err != nil {
+		return err
+	}
+	if keysFile != "" {
+		var keys workerKeyCache
+		if keys.load(keysFile, ws) == nil {
+			return errWorkerKeys
+		}
+	}
+	return nil
+}
+
+func (ws Workers) validatePlacements(id string, peers []string, expiring bool) error {
 	hashes, addresses := map[string]bool{}, map[string]bool{}
 	for name, w := range ws {
 		if err := spec.ValidName(name, 63); err != nil {
 			return fmt.Errorf("workers: %w", err)
 		}
-		if keysFile == "" {
+		if !expiring {
 			if w.WorkspaceOnly {
 				return errors.New("workspaceOnly needs workerKeysFile")
 			}
@@ -83,12 +96,6 @@ func (ws Workers) Validate(id string, peers []string, keysFile string) error {
 			default:
 				return fmt.Errorf("workers.%s: invalid runtime", name)
 			}
-		}
-	}
-	if keysFile != "" {
-		var keys workerKeyCache
-		if keys.load(keysFile, ws) == nil {
-			return errWorkerKeys
 		}
 	}
 	return nil
@@ -149,7 +156,7 @@ func (s *Server) workerOperation(r *http.Request, name string) http.HandlerFunc 
 // handlers. Never promote a worker to the general API, even on a follower:
 // the leader authenticates the original bearer again.
 func (s *Server) WithWorkers(other http.Handler) http.Handler {
-	if len(s.cfg.Workers) == 0 {
+	if len(s.cfg.Workers) == 0 && s.cfg.WorkerNetwork == nil {
 		return other
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -176,10 +183,14 @@ func (s *Server) WithWorkers(other http.Handler) http.Handler {
 			// Don't let an enrollment take over another machine's existing assignments.
 			if o := s.store.Get(spec.KindNode, name); o != nil {
 				n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
-				if err != nil || n.Status.Address != s.cfg.Workers[name].Address || (n.Status.WorkspaceRun != "") != s.cfg.Workers[name].WorkspaceOnly {
+				placement, _ := s.placement(name)
+				if err != nil || n.Status.Address != placement.Address || (n.Status.WorkspaceRun != "") != placement.WorkspaceOnly || n.Status.Enrolled != s.cfg.WorkerNetwork.Reserved(name) {
 					writeErr(w, http.StatusForbidden, errors.New("node address or workspace scope conflicts with enrollment"))
 					return
 				}
+			} else if s.cfg.WorkerNetwork.Reserved(name) && (r.Method == "GET" || !strings.HasSuffix(r.URL.Path, "/heartbeat")) {
+				writeErr(w, http.StatusForbidden, errors.New("heartbeat required before worker access"))
+				return
 			}
 			r.SetPathValue("name", name)
 			serve(w, r.WithContext(context.WithValue(r.Context(), auditActorKey{}, "worker/"+name)))
@@ -215,7 +226,8 @@ func (s *Server) workerGuard(name string, worker Worker) func() error {
 func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	kinds := []string{spec.KindNode, spec.KindInstance, spec.KindSecret, spec.KindConfig}
-	dedicated := s.cfg.Workers[name].WorkspaceOnly
+	placement, _ := s.placement(name)
+	dedicated := placement.WorkspaceOnly
 	if dedicated {
 		kinds = append(kinds, spec.KindRun)
 	}
@@ -334,7 +346,7 @@ func callbackToken(hash, name string) string {
 func (s *Server) callback(req *http.Request, name string) (*http.Response, error) {
 	token := s.cfg.Token
 	if s.cfg.Scheme == "https" {
-		if worker, ok := s.cfg.Workers[name]; ok {
+		if worker, ok := s.placement(name); ok {
 			if worker.Address != req.URL.Host {
 				return nil, errors.New("worker address changed")
 			}

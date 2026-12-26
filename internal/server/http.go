@@ -812,7 +812,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	hb.Status.WorkspaceRun = ""
 	var grant Worker
-	if worker, ok := s.cfg.Workers[name]; ok {
+	hb.Status.Enrolled = false
+	if worker, ok := s.placement(name); ok {
 		grant, ok = s.workerScope(w, r)
 		if !ok {
 			return
@@ -823,7 +824,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		hb.Labels = worker.Labels
 		hb.Status = spec.NodeStatus{
-			Address: worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
+			Enrolled: s.cfg.WorkerNetwork.Reserved(name),
+			Address:  worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
 			Runtimes: worker.Runtimes, Volumes: worker.Volumes, CPU: worker.CPU, Memory: worker.Memory,
 			Disk: worker.Disk, IOPS: worker.IOPS, WorkspaceRun: grant.workspaceRun,
 			Limits: hb.Status.Limits, Version: hb.Status.Version,
@@ -888,7 +890,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodeName := r.PathValue("name")
-	_, enrolled := s.cfg.Workers[nodeName]
+	_, enrolled := s.placement(nodeName)
 	var grant Worker
 	if enrolled {
 		var ok bool

@@ -111,8 +111,9 @@ make check        # the Go pins, gofmt, no cgo, vet, tests with -race, cross bui
 ## Security
 
 Report a hole privately, as `SECURITY.md` says. It also lists what the
-cluster token can do, which is everything. For a static worker, use a
-[scoped token](docs/cluster.md#scoped-workers) instead.
+cluster token can do, which is everything. Use a
+[scoped token](docs/cluster.md#scoped-workers) for a static worker or
+[enroll a new worker](docs/cluster.md#network-enrollment) without restarting servers.
 
 ## License
 

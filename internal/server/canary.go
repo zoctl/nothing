@@ -44,7 +44,7 @@ func (s *Server) armCanaries(ops []store.Op) error {
 		// Earlier leaders must see an unknown phase rather than discard a gate.
 		if route.CanaryMetrics != nil {
 			for _, name := range route.CanaryMetrics.Ingress {
-				if _, worker := s.cfg.Workers[name]; worker {
+				if _, worker := s.placement(name); worker {
 					return fmt.Errorf("%s: scoped workers cannot report canary metrics", o.Ref())
 				}
 			}

@@ -46,22 +46,23 @@ type Config struct {
 	Servers []string `json:"servers"`
 	// Server makes this agent a server. One whose advertise address isn't
 	// in Servers joins the running cluster through them.
-	Server            bool              `json:"server"`
-	WorkersFile       string            `json:"workersFile,omitempty"`
-	WorkerKeysFile    string            `json:"workerKeysFile,omitempty"`
-	Workers           server.Workers    `json:"-"`
-	BackupTokenSHA256 string            `json:"backupTokenSHA256,omitempty"`
-	Token             string            `json:"token,omitempty"`
-	TokenFile         string            `json:"tokenFile,omitempty"`
-	TLS               *TLS              `json:"tls,omitempty"`
-	Labels            map[string]string `json:"labels,omitempty"`
-	Volumes           map[string]string `json:"volumes,omitempty"`
-	CPU               int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
-	Memory            int               `json:"memory,omitempty"` // MiB to offer; all when 0
-	Disk              int32             `json:"disk,omitempty"`
-	IOPS              int32             `json:"iops,omitempty"`
-	RecoveryOnly      bool              `json:"recoveryOnly,omitempty"`
-	Pressure          map[string]int    `json:"pressure,omitempty"`
+	Server            bool                  `json:"server"`
+	WorkersFile       string                `json:"workersFile,omitempty"`
+	WorkerNetwork     *server.WorkerNetwork `json:"workerNetwork,omitempty"`
+	WorkerKeysFile    string                `json:"workerKeysFile,omitempty"`
+	Workers           server.Workers        `json:"-"`
+	BackupTokenSHA256 string                `json:"backupTokenSHA256,omitempty"`
+	Token             string                `json:"token,omitempty"`
+	TokenFile         string                `json:"tokenFile,omitempty"`
+	TLS               *TLS                  `json:"tls,omitempty"`
+	Labels            map[string]string     `json:"labels,omitempty"`
+	Volumes           map[string]string     `json:"volumes,omitempty"`
+	CPU               int                   `json:"cpu,omitempty"`    // millicores to offer; all when 0
+	Memory            int                   `json:"memory,omitempty"` // MiB to offer; all when 0
+	Disk              int32                 `json:"disk,omitempty"`
+	IOPS              int32                 `json:"iops,omitempty"`
+	RecoveryOnly      bool                  `json:"recoveryOnly,omitempty"`
+	Pressure          map[string]int        `json:"pressure,omitempty"`
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
 	Cgroup               string `json:"cgroup,omitempty"`
@@ -260,20 +261,20 @@ func (c *Config) fill() error {
 			return errors.New("workersFile needs a nonempty JSON map of worker enrollments")
 		}
 	}
-	if c.WorkerKeysFile != "" && len(c.Workers) == 0 {
-		return errors.New("workerKeysFile requires workersFile")
+	if c.WorkerKeysFile != "" && len(c.Workers) == 0 && c.WorkerNetwork == nil {
+		return errors.New("workerKeysFile requires workersFile or workerNetwork")
 	}
-	if len(c.Workers) != 0 {
+	if len(c.Workers) != 0 || c.WorkerNetwork != nil {
 		if !c.Server || c.TLS == nil || c.TLS.Plain {
 			return errors.New("workers needs server: true and TLS without plain")
 		}
-		if _, ok := c.Workers[c.Name]; ok {
+		if _, ok := c.Workers[c.Name]; ok || c.WorkerNetwork.Reserved(c.Name) {
 			return errors.New("a server cannot enroll itself as a worker")
 		}
 		if c.Etcd != nil && c.Etcd.Users == "" {
 			return errors.New("workers needs authentication on the etcd gateway")
 		}
-		if err := c.Workers.Validate(c.Advertise, c.Servers, c.WorkerKeysFile); err != nil {
+		if err := c.WorkerNetwork.Validate(c.Advertise, c.Servers, c.Workers, c.WorkerKeysFile); err != nil {
 			return err
 		}
 	}
@@ -377,7 +378,7 @@ func (c *Config) HTTPClient() (*http.Client, error) {
 		return nil, err
 	}
 	client := &http.Client{Transport: tr}
-	if server.IsWorkerToken(c.Token) || len(c.Workers) > 0 {
+	if server.IsWorkerToken(c.Token) || len(c.Workers) > 0 || c.WorkerNetwork != nil {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	return client, nil
@@ -566,6 +567,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
 			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers, WorkerKeysFile: c.WorkerKeysFile,
+			WorkerNetwork:     c.WorkerNetwork,
 			PlainFallback:     plain,
 			BackupTokenSHA256: c.BackupTokenSHA256,
 		}

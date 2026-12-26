@@ -52,7 +52,10 @@ func (s *Server) heartbeatFreshLocked(n *spec.Node, term uint64, now time.Time, 
 		n.Version == 0 || s.beatVersions[n.Name] != n.Version || term != s.leaderTerm {
 		return false
 	}
-	if _, worker := s.cfg.Workers[n.Name]; !worker || s.cfg.WorkerKeysFile == "" {
+	if n.Status.Enrolled && !s.cfg.WorkerNetwork.Reserved(n.Name) {
+		return false
+	}
+	if _, worker := s.placement(n.Name); !worker || s.cfg.WorkerKeysFile == "" {
 		return true
 	}
 	key := active[n.Name]

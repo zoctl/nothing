@@ -12,6 +12,25 @@ import (
 	"github.com/zoctl/nothing/internal/server"
 )
 
+func TestWorkerEnroll(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new")
+	var out bytes.Buffer
+	issue := func(ip string) error {
+		return dispatch(t.Context(), &out, "worker", []string{"enroll", "-dir", dir, "-run", "build/13", ip})
+	}
+	for _, ip := range []string{"name", "127.0.0.1", "::1", "10.0.0.20:4650", "192.0.2.1"} {
+		if issue(ip) == nil {
+			t.Fatal("accepted invalid IP")
+		}
+	}
+	if err := issue("10.0.0.20"); err != nil {
+		t.Fatal(err)
+	}
+	line := snapshotRead(t, filepath.Join(dir, "worker.key"))
+	if !bytes.HasPrefix(line, []byte("enrolled-10-0-0-20-")) || !bytes.HasSuffix(line, []byte(" build/13\n")) || !server.ValidWorkerToken(string(snapshotRead(t, filepath.Join(dir, "token")))) || out.Len() != 0 {
+		t.Fatal("invalid or printed enrollment")
+	}
+}
 func TestWorkspaceCredential(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "worker")
 	var out bytes.Buffer

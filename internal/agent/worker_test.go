@@ -21,6 +21,15 @@ func TestWorkerKeysFile(t *testing.T) {
 			t.Fatal("accepted invalid key config or disclosed input")
 		}
 	}
+	network := "workerNetwork: {cidr: 10.1.0.0/24, port: 4650, template: {os: linux, arch: arm64, cpu: 1000, memory: 2048, runtimes: [exec]}}\n"
+	for _, bad := range []string{network, network + workers + keys, strings.Replace(network, "10.1.", "10.0.", 1) + keys, strings.Replace(network, "10.1.", "192.0.", 1) + keys, strings.Replace(network, "4650", "0", 1) + keys, strings.Replace(network, "cpu: 1000", "cpu: 0", 1) + keys} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Fatal("invalid network accepted")
+		}
+	}
+	if cfg, err := Parse([]byte(base + network + keys)); err != nil || cfg.WorkerNetwork == nil {
+		t.Fatal("network", err)
+	}
 	c, err := Parse([]byte(base + workers + keys))
 	if err != nil || len(c.Workers) != 1 || c.WorkerKeysFile == "" {
 		t.Fatalf("preapproval: %v", err)

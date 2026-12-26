@@ -125,7 +125,7 @@ func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch,
 		enc.Encode(svc.Version)
 		enc.Encode(read)
 		for node := range read.Nodes {
-			if _, ok := s.cfg.Workers[node]; ok {
+			if _, ok := s.placement(node); ok {
 				return result, nil, errors.New("cannot rely on a scoped worker for preemption")
 			}
 		}

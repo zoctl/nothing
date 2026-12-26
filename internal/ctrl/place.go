@@ -60,7 +60,7 @@ func (v *View) pinNode(node string) {
 // existing assignments: revocation isn't evidence that they stopped.
 func (v *View) workerBlock(n *spec.Node) string {
 	grant, worker := v.WorkerGrants[n.Name]
-	if !worker && (n.Status.WorkspaceRun == "" || v.LeaderSince.IsZero()) {
+	if !worker && ((n.Status.WorkspaceRun == "" && !n.Status.Enrolled) || v.LeaderSince.IsZero()) {
 		return ""
 	}
 	if !v.Now.Before(grant.Expires) {

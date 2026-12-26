@@ -20,7 +20,8 @@ ingress: {listen: ":8080"}
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
-| `workerKeysFile` | optional, TLS servers only: [expiring credentials](#expiring-worker-credentials) for names in `workersFile`, reread without a restart |
+| `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
+| `workerKeysFile` | [expiring credentials](#expiring-worker-credentials) reread without a restart. Required with `workerNetwork`, optional with `workersFile` |
 | `backupTokenSHA256` | TLS servers only, without `tls.plain`: optional digest from [`nothing snapshot credential`](cli.md#scheduled-backups) for checkpoint export |
 | `ip` | where instances' ports are; the host of `advertise` when empty |
 | `bind` | `:4650` |
@@ -432,6 +433,7 @@ only after a minute with nothing newer.
 
 ## Scoped workers
 
+For new machines without preconfigured names, see [network enrollment](#network-enrollment).
 For a static non-server, choose [expiring credentials](#expiring-worker-credentials)
 for rotation without server restarts or a fixed credential as follows.
 Generate a unique bearer credential: `worker-v1.` followed by 32
@@ -508,6 +510,57 @@ servers before relying on these placement checks.
   timeout. Stop or isolate the host too. Server-side expiry doesn't stop
   processes, erase cached Secrets or invalidate the callback credential
   at the worker itself. Rotate that worker's token to change what it accepts.
+
+### Network enrollment
+
+Use this instead of `workersFile` for machines of the same size on a
+separate network. Set up the policy once on every server, then add or
+revoke individual workers by replacing `workerKeysFile` without a restart.
+This is operator provisioning, not self-registration or a Pool bootstrap.
+
+```yaml
+workerNetwork:
+  cidr: 10.1.0.0/24
+  port: 4650
+  template:
+    os: linux
+    arch: arm64
+    runtimes: [exec]
+    labels: {pool: build}
+    cpu: 2000
+    memory: 4096
+workerKeysFile: /etc/nothing/worker.keys
+```
+
+1. Reserve `enrolled-` names and an unused private IPv4 subnet (`/16` or
+   narrower) exclusively for these workers. Use literal IPs outside it
+   for all Raft peers. Keep the template identical on every server. Omit
+   `ip`, `address` and `tokenSHA256`. Upgrade every server, use TLS without
+   `plain`, authenticate the etcd gateway and start with an empty private
+   key file. Don't grant access during a mixed rollout.
+2. Run `nothing worker enroll -dir new-host -ttl 6h 10.1.0.21` offline.
+   Set `name` to the first field of `new-host/worker.key`, `advertise` to
+   `10.1.0.21:4650` and `tokenFile` to a private copy of `new-host/token`.
+   [Sign its certificate](tls.md) for the expected name and IP. The server
+   supplies placement from the record and template, not the heartbeat.
+   A stolen bearer works from elsewhere. Restrict access to the network.
+3. Add the line from `worker.key` to the [expiring credentials](#expiring-worker-credentials)
+   on **every** server by atomic replacement, then start the worker. One
+   record per IP, including expired records. An out-of-range IP, duplicate
+   address or mismatched name invalidates the whole file. The first
+   heartbeat creates a Node. A live credential and a heartbeat confirming
+   that Node version on the leader are required for new assignments.
+4. Renew by changing only expiry. To rotate or replace, drain first,
+   remove the record everywhere and isolate the old host. Wait for old
+   assignments and routes to clear before reusing an address. Issue a new
+   record, name and certificate. Never copy an old identity onto another
+   machine. As with static keys, file changes are local, not replicated
+   or audited by Raft. A stale server can still grant access after election.
+
+For [one-run workers](#one-run-workers), set `workspaceOnly: true` in the
+common template, select its exclusive label in the Workflow and pass
+`-run NAME/UID` to `worker enroll` once the Run is waiting. The generated
+name binds the IP, key digest and Run pin. Dispose of the machine afterward.
 
 ### One-run workers
 

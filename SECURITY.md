@@ -48,7 +48,10 @@ one before anything is made public. Only the latest release is fixed.
 - [Scoped workers](docs/cluster.md#scoped-workers) can see their assigned
   workloads and referenced keys and can report arbitrary results for them.
   Trust the host with those workloads. Unscoped agents still have root
-  access to the cluster. Protect both enrollment files like credentials.
+  access to the cluster. Protect enrollment files like credentials.
+  [Network enrollment](docs/cluster.md#network-enrollment) binds a bearer
+  to a placement, not to its source IP. Use a dedicated subnet and issue
+  a fresh identity for every replacement.
   [Expiry and live revocation](docs/cluster.md#expiring-worker-credentials)
   apply on each server separately. They don't stop running work, erase
   local data or change the callback credential accepted by the worker.

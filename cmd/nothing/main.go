@@ -116,6 +116,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
   nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade or canary checks
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
+  nothing worker enroll -dir NEW [-ttl 24h] [-run NAME/UID] IP  make a fresh workerNetwork identity offline
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   ` + syncUsage + `
                                          report or reconcile a Git set over HTTPS
