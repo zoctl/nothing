@@ -29,7 +29,19 @@ spec:
 	if _, err := spec.ParseYAML([]byte(valid)); err != nil {
 		t.Fatal(err)
 	}
+	cutover := strings.Replace(valid, "{weight: 100}", "{weight: 100, observe: 2s}", 1)
+	for _, plan := range []string{cutover, strings.Replace(cutover, "{weight: 20, observe: 2s}, ", "", 1)} {
+		if _, err := spec.ParseYAML([]byte(plan)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{"null", "''", "-1s", "0s", "500ms", "1s", "2000000000"} {
+		if _, err := spec.ParseYAML([]byte(strings.Replace(valid, "{weight: 100}", "{weight: 100, observe: "+d+"}", 1))); err == nil {
+			t.Errorf("accepted final observation %s", d)
+		}
+	}
 	for _, bad := range [][2]string{
+		{"{weight: 100}", "{weight: 100, Observe: null}"}, {"{weight: 100}", "{weight: 100, Manual: null}"},
 		{"[a, b]", "[]"}, {"[a, b]", "[a, a]"}, {"[a, b]", "[invalid.name]"}, {"50,", "0,"}, {"1, max", "100, max"}, {"1, max", "null, max"},
 		{"500ms", "0s"}, {"500ms", "3s"}, {"500ms", "123"}, {"  limits: {backendTimeout: 2s}", ""}, {"observe: 2s", "observe: 1s"},
 		{"{weight: 20, observe: 2s}, ", ""}, {"  port:", "  grpc: true\n  port:"}, {"canaryMetrics: {", "canaryMetrics: null\n#"},
@@ -56,6 +68,44 @@ func measuredRoute(t *testing.T) ([]*spec.Object, int, *spec.Route) {
 		PrimaryBackends: spec.CanarySet([]spec.CanaryBackend{{Name: "web-1", IP: "10.0.0.1", Port: 20000}, {Name: "web-2", IP: "10.0.0.2", Port: 20000}}),
 		Backends:        spec.CanarySet([]spec.CanaryBackend{{Name: "preview-1", IP: "10.0.0.1", Port: 21000}})}
 	return objs, i, rt
+}
+
+func TestCanaryCutoverTraffic(t *testing.T) {
+	objs, i, rt := measuredRoute(t)
+	r := New(Config{Node: "a", Transport: &backends{}})
+	rt.Status.Weight = 100
+	check := func(phase string, weight int, metered bool) {
+		t.Helper()
+		rt.Status.Phase = phase
+		objs[i] = rt.Object()
+		r.Update(objs)
+		var hits int
+		for range 10 {
+			resp := get(r, "web.example.com", "/split")
+			if resp.Code != 200 {
+				t.Fatal(resp.Code)
+			}
+			if strings.Contains(resp.Body.String(), ":21000 ") {
+				hits++
+			}
+		}
+		if hits*10 != weight {
+			t.Fatalf("%s: %d%%, want %d%%", phase, hits*10, weight)
+		}
+		reports := r.CanaryReports()
+		if metered && (len(reports) != 1 || reports[0].Requests != uint64(hits)) || !metered && len(reports) != 0 {
+			t.Fatalf("%s: reports %+v", phase, reports)
+		}
+	}
+	check("verifying", 0, false) // no final observation in this spec
+	rt.Spec.CanarySteps[1].Observe = spec.Duration(time.Minute)
+	check("measuring", 0, false) // an older phase can't authorize cutover
+	rt.Status.Weight = 50
+	check("verifying", 50, true)
+	rt.Status.Weight = 100
+	check("verifying", 100, true)
+	check("promoted", 100, false)
+	check("rolledBack", 0, false)
 }
 
 func TestCanaryMeters(t *testing.T) {

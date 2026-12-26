@@ -60,8 +60,9 @@ membership. Press `/` to search across kinds, owners, labels and status.
   probes, restart counts and placement.
 - A [staged Route](network.md#stage-a-canary) shows the leader's committed
   weight and phase. Open it for both Services and any hold or rollback reason.
-  With `canaryMetrics`, `measuring` includes waiting for ingress reports
-  and [checking HTTP traffic](network.md#check-http-traffic-before-promotion).
+  With `canaryMetrics`, `measuring` and `verifying` include waiting for
+  ingress reports and [checking HTTP traffic](network.md#check-http-traffic-before-promotion).
+  At 100%, `verifying` can still roll back on HTTP errors or latency.
   Promote appears only when the leader offers the next manual step.
   Confirming applies only to the Route version shown in the dialog.
 - Live logs starts with the last 100 lines of an instance. Choose another

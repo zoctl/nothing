@@ -310,9 +310,11 @@ For a [manual canary step](network.md#stage-a-canary), use the version
 and target from `approve 100% at version 41` in `get routes`, not the
 spec generation or current weight. The leader rechecks readiness and any
 [HTTP traffic limits](network.md#check-http-traffic-before-promotion), then
-commits just that step. Later automatic steps still run. If the command
-fails or loses its reply, check the Route again before deciding whether
-to retry. Never substitute a newer version without reviewing it.
+commits just that step. Later automatic steps still run. With `observe` on
+100%, approval switches traffic but `verifying` continues until the final
+HTTP check passes or rolls back. If the command fails or loses its reply,
+check the Route again before deciding whether to retry. Never substitute a
+newer version without reviewing it.
 
 ### Delegate one promotion
 

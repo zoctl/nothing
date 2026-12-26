@@ -48,7 +48,7 @@ func (s *Server) armCanaries(ops []store.Op) error {
 					return fmt.Errorf("%s: scoped workers cannot report canary metrics", o.Ref())
 				}
 			}
-			st.Phase = "measuring"
+			st.Phase = route.CanaryMetricPhase()
 		} else if slices.ContainsFunc(route.CanarySteps, func(step spec.CanaryStep) bool { return step.Manual }) {
 			st.Phase = "gated"
 		}
@@ -152,7 +152,7 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 	}
 	steps := r.Spec.CanarySteps
 	next := 0
-	measured := st.Phase == "measuring"
+	measured := r.Spec.CanaryMetrics != nil
 	if st.Weight > 0 || measured {
 		// Start only after the weight has committed. Never count election
 		// grace or time spent waiting for a real heartbeat as observation.
@@ -170,7 +170,7 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 	var observe time.Duration
 	if st.Weight > 0 {
 		i := slices.IndexFunc(steps, func(step spec.CanaryStep) bool { return step.Weight == st.Weight })
-		if i < 0 || i+1 >= len(steps) {
+		if i < 0 || i+1 == len(steps) && st.Phase != "verifying" {
 			return rollback("invalid step")
 		}
 		observe = steps[i].Observe.D()
@@ -189,6 +189,11 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 			return st
 		}
 	}
+	if next == len(steps) {
+		// Full traffic is already committed. Only now stop HTTP checks.
+		st.Phase, st.Since, st.MetricTerm = "promoted", time.Time{}, 0
+		return st
+	}
 	st.Backends = canary.backends
 	if steps[next].Manual {
 		st.Awaiting, st.GateTerm, st.PrimaryBackends = steps[next].Weight, v.LeaderTerm, primary.backends
@@ -200,10 +205,10 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
 	st.Weight, st.Since, st.Awaiting, st.GateTerm = weight, time.Time{}, 0, 0
 	st.MetricTerm = 0
-	if st.Phase != "gated" && st.Phase != "measuring" {
+	if st.Phase == "waiting" {
 		st.Phase = "observing"
 	}
-	if st.Weight == 100 {
+	if weight == 100 && st.Phase != "verifying" {
 		st.Phase = "promoted"
 	}
 	return st
@@ -211,7 +216,8 @@ func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
 
 func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Batch {
 	_, phase := spec.CanaryTraffic(r)
-	if phase != "waiting" && phase != "observing" && phase != "promoted" && phase != "gated" && phase != "measuring" {
+	measured := phase != "" && phase == r.Spec.CanaryMetricPhase()
+	if phase != "waiting" && phase != "observing" && phase != "promoted" && phase != "gated" && !measured {
 		return nil
 	}
 	p, c := samplePool(v, r.Spec.Service, r.Spec.Port), samplePool(v, r.Spec.CanaryService, r.Spec.Port)
@@ -221,13 +227,15 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Ba
 	if approve != 0 {
 		// Re-sampling must produce exactly the gate the operator reviewed,
 		// including both backend sets, the target weight and leader term.
-		if (phase != "gated" && phase != "measuring") || updated.Status != r.Status || r.Status.Awaiting != approve {
+		if (phase != "gated" && !measured) || updated.Status != r.Status || r.Status.Awaiting != approve {
 			return nil
 		}
 		updated.Status = startStep(updated.Status, approve)
 	} else if updated.Status == r.Status {
 		return nil
 	}
+	// Finishing the 100% window is a promotion even without a weight change.
+	advancing := updated.Status.Weight > r.Status.Weight || phase != "promoted" && updated.Status.Phase == "promoted"
 	op := store.Status(r.Kind, r.Name, updated.StatusJSON()).IfVersion(r.Version)
 	op.UID = r.UID
 	return &store.Batch{Ops: []store.Op{op}, BeforeAppend: func() error {
@@ -244,7 +252,7 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Ba
 			if cur == nil && sample.version != 0 || cur != nil && cur.Version != sample.version {
 				return store.ErrConflict
 			}
-			if updated.Status.Weight > r.Status.Weight && v.TTL > 0 {
+			if advancing && v.TTL > 0 {
 				for node := range sample.read.Nodes {
 					if time.Since(v.Seen[node]) > v.TTL {
 						return store.ErrConflict
@@ -256,7 +264,7 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Ba
 		if err := s.store.CheckRollouts(reads); err != nil {
 			return err
 		}
-		if phase == "measuring" && (updated.Status.Weight > r.Status.Weight || updated.Status.Awaiting != 0) {
+		if measured && (advancing || updated.Status.Awaiting != 0) {
 			for _, name := range r.Spec.CanaryMetrics.Ingress {
 				n := s.store.Get(spec.KindNode, name)
 				if n == nil || v.Nodes[name] == nil || n.Version != v.Nodes[name].Version {

@@ -31,7 +31,12 @@ func promote(ctx context.Context, out io.Writer, c *api.Client, args []string) e
 	if err := c.Do(ctx, "POST", path, nil, nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Route/%s promoted to %d%%\n", rest[0], *weight)
+	if *weight == 100 {
+		// Approval commits traffic, not the result of a final HTTP window.
+		fmt.Fprintf(out, "Route/%s approved for 100%% traffic; check status with nothing get routes\n", rest[0])
+	} else {
+		fmt.Fprintf(out, "Route/%s promoted to %d%%\n", rest[0], *weight)
+	}
 	return nil
 }
 

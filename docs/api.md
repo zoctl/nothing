@@ -43,7 +43,10 @@ Ingress agents can include `canaries` in a heartbeat for
 entry identifies the observation (`window`) and counter lifetime (`stream`)
 with elapsed nanoseconds (`elapsed`) and cumulative `requests`, `errors`
 and `slow` counts. The leader keeps these in memory, not in Node status or
-snapshots. Only the Route decision goes through Raft.
+snapshots. Only the Route decision goes through Raft. With `observe` on
+100%, `status.phase` is `verifying` throughout the plan instead of
+`measuring`. A `canaryStep` at 100% starts the last check. Wait for
+`canaryPromoted` or `canaryRolledBack` for its result.
 
 [Scoped workers](cluster.md#scoped-workers) can check their permissions,
 POST their own heartbeat and status and GET their assignment watch over TLS.

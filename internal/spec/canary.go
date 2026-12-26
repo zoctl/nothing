@@ -22,8 +22,8 @@ type CanaryMetrics struct {
 }
 
 func (m *CanaryMetrics) validate(r *RouteSpec) error {
-	if len(r.CanarySteps) < 2 || r.GRPC {
-		return errors.New("canaryMetrics needs at least two HTTP canarySteps")
+	if r.GRPC || len(r.CanarySteps) == 0 || r.CanarySteps[0].Observe == 0 {
+		return errors.New("canaryMetrics needs an HTTP canary step with observe")
 	}
 	if len(m.Ingress) == 0 || len(m.Ingress) > 16 {
 		return errors.New("canaryMetrics requires 1 to 16 ingress nodes")
@@ -42,18 +42,30 @@ func (m *CanaryMetrics) validate(r *RouteSpec) error {
 		return errors.New("canaryMetrics needs positive maxP99 no longer than limits.backendTimeout")
 	}
 	for _, s := range r.CanarySteps {
-		if s.Weight < 100 && s.Observe < r.Limits.BackendTimeout {
+		if s.Observe != 0 && s.Observe < r.Limits.BackendTimeout {
 			return errors.New("canaryMetrics needs observe at least as long as limits.backendTimeout")
 		}
 	}
 	return nil
 }
 
+// A distinct phase from the outset keeps older leaders from promoting a
+// plan at cutover before checking the final observation window.
+func (r *RouteSpec) CanaryMetricPhase() string {
+	if r.CanaryMetrics == nil {
+		return ""
+	}
+	if steps := r.CanarySteps; len(steps) > 0 && steps[len(steps)-1].Observe > 0 {
+		return "verifying"
+	}
+	return "measuring"
+}
+
 // CanaryWindow identifies the exact observation acknowledged by an ingress.
 // An approval offer or change of hold reason doesn't restart its counters.
 func CanaryWindow(r *Route) string {
 	s := r.Status
-	if r.Spec.CanaryMetrics == nil || s.Phase != "measuring" || s.Generation != r.Generation || s.MetricTerm == 0 || s.Since.IsZero() || s.Backends == "" || s.PrimaryBackends == "" {
+	if r.Spec.CanaryMetrics == nil || s.Phase != r.Spec.CanaryMetricPhase() || s.Generation != r.Generation || s.MetricTerm == 0 || s.Since.IsZero() || s.Backends == "" || s.PrimaryBackends == "" {
 		return ""
 	}
 	// Routes created in one batch share a UID and can use the same pools.
@@ -103,15 +115,17 @@ func CanaryTraffic(r *Route) (int, string) {
 	if s.Generation != r.Generation || s.Phase == "" {
 		return 0, "inactive"
 	}
-	measuring := s.Phase == "measuring"
-	if (measuring && r.Spec.CanaryMetrics == nil) || (r.Spec.CanaryMetrics != nil && !measuring && s.Phase != "promoted" && s.Phase != "rolledBack") {
+	metricPhase := r.Spec.CanaryMetricPhase()
+	measuring := s.Phase == metricPhase
+	if metricPhase != "" && !measuring && s.Phase != "promoted" && s.Phase != "rolledBack" {
 		return 0, "inactive"
 	}
 	if s.Phase == "rolledBack" || s.Phase == "waiting" || ((s.Phase == "gated" || measuring) && s.Weight == 0) {
 		return 0, s.Phase
 	}
 	observing := s.Phase == "observing" || s.Phase == "gated" || measuring
-	if s.Backends != "" && (observing && s.Weight > 0 && s.Weight < 100 || s.Phase == "promoted" && s.Weight == 100) {
+	full := s.Phase == "promoted" || measuring && s.Phase == "verifying"
+	if s.Backends != "" && (observing && s.Weight > 0 && s.Weight < 100 || full && s.Weight == 100) {
 		for _, step := range r.Spec.CanarySteps {
 			if step.Weight == s.Weight {
 				return s.Weight, s.Phase

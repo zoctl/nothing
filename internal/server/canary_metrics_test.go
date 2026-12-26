@@ -107,6 +107,14 @@ func TestCanaryMetricWindow(t *testing.T) {
 }
 
 func TestCanaryMetricsBeforeAppend(t *testing.T) {
+	t.Run("increase", func(t *testing.T) { testMetricsBeforeAppend(t, stagedRoute, 5) })
+	t.Run("cutover", func(t *testing.T) {
+		prefix, _, _ := strings.Cut(stagedRoute, "  canarySteps:")
+		testMetricsBeforeAppend(t, prefix+"  canarySteps: [{weight: 100, observe: 1s}]\n", 100)
+	})
+}
+
+func testMetricsBeforeAppend(t *testing.T, route string, weight int) {
 	s := &Server{store: store.New()}
 	write := func(ops ...store.Op) {
 		t.Helper()
@@ -123,7 +131,7 @@ func TestCanaryMetricsBeforeAppend(t *testing.T) {
 		in := &spec.Instance{Meta: spec.Meta{Kind: spec.KindInstance, Name: name + "-1", Owner: svc.Ref()}, Spec: spec.InstanceSpec{Generation: 1, Desired: spec.DesiredRun, Node: "edge", Ports: map[string]int{"http": 20000}}, Status: spec.InstanceStatus{Phase: spec.PhaseRunning, Ready: true, ReadySince: time.Unix(1, 0)}}
 		write(store.Put(svc.Object()), store.Put(in.Object()))
 	}
-	objs, err := spec.ParseYAML([]byte(stagedRoute + `  limits: {backendTimeout: 1s}
+	objs, err := spec.ParseYAML([]byte(route + `  limits: {backendTimeout: 1s}
   canaryMetrics: {ingress: [edge], minRequests: 1, maxP99: 1s}
 `))
 	if err != nil {
@@ -165,6 +173,9 @@ func TestCanaryMetricsBeforeAppend(t *testing.T) {
 	}
 	report(0, 0)
 	commit() // first step
+	if st := read().Status; st.Weight != weight || st.Phase == "promoted" || st.MetricTerm != 0 || !st.Since.IsZero() {
+		t.Fatalf("step skipped observation or reused preflight: %+v", st)
+	}
 	commit() // start observation
 	report(0, 0)
 	commit() // baseline

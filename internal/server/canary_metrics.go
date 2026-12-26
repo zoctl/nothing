@@ -34,7 +34,7 @@ func (t *canaryTraffic) expire(v *ctrl.View) {
 		}
 	}
 	for name := range t.base {
-		if r := v.Routes[name]; r == nil || r.Status.Phase != "measuring" {
+		if r := v.Routes[name]; r == nil || r.Spec.CanaryMetrics == nil || r.Status.Phase != r.Spec.CanaryMetricPhase() {
 			delete(t.base, name)
 		}
 	}

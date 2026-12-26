@@ -970,9 +970,9 @@ func rowsWithServices(kind, title string, objs []*spec.Object, services map[stri
 				target += fmt.Sprintf(" + %d%% %s", weight, canary)
 				if phase != "" {
 					target += " (" + phase + ")"
-				}
-				if (phase == "gated" || phase == "measuring") && r.Status.Awaiting > 0 {
-					target += fmt.Sprintf(" approve %d%% at version %d", r.Status.Awaiting, r.Version)
+					if (phase == "gated" || phase == r.Spec.CanaryMetricPhase()) && r.Status.Awaiting > 0 {
+						target += fmt.Sprintf(" approve %d%% at version %d", r.Status.Awaiting, r.Version)
+					}
 				}
 				if services != nil && !services[canary] {
 					target += " (missing)"

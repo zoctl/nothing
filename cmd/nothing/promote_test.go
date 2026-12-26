@@ -6,10 +6,44 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/server"
+	"github.com/zoctl/nothing/internal/spec"
 )
+
+func TestCanaryCutoverTable(t *testing.T) {
+	r := &spec.Route{Meta: spec.Meta{Kind: spec.KindRoute, Name: "web", Version: 41, Generation: 2}}
+	r.Spec.Service, r.Spec.CanaryService = "web", "next"
+	r.Spec.CanarySteps = []spec.CanaryStep{{Weight: 100, Manual: true, Observe: spec.Duration(time.Second)}}
+	r.Spec.CanaryMetrics = &spec.CanaryMetrics{}
+	r.Status = spec.RouteStatus{Phase: "verifying", Generation: 2, Awaiting: 100, Backends: "next"}
+	var out bytes.Buffer
+	if err := table(&out, r.Kind, "NAME", []*spec.Object{r.Object()}); err != nil || !strings.Contains(out.String(), "0% next (verifying) approve 100% at version 41") {
+		t.Fatal(out.String(), err)
+	}
+	r.Status.Awaiting, r.Status.Weight = 0, 100
+	out.Reset()
+	if err := table(&out, r.Kind, "NAME", []*spec.Object{r.Object()}); err != nil || !strings.Contains(out.String(), "100% next (verifying)") || strings.Contains(out.String(), "approve") {
+		t.Fatal(out.String(), err)
+	}
+}
+
+func TestCanaryCutoverApproval(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v1/routes/split/promote/41/100" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		w.Write([]byte(`{"weight":100}`))
+	})
+	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	err := promote(t.Context(), &out, c, []string{"split", "-version", "41", "-weight", "100"})
+	if err != nil || out.String() != "Route/split approved for 100% traffic; check status with nothing get routes\n" {
+		t.Fatal(err, out.String())
+	}
+}
 
 func TestRollbackPromoterCLI(t *testing.T) {
 	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")

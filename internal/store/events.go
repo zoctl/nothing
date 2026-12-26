@@ -156,7 +156,7 @@ func (r *eventRing) record(index uint64, b *Batch, before, after *spec.Object) {
 		}
 		if a.Phase != b.Phase || a.Weight != b.Weight {
 			switch b.Phase {
-			case "observing", "gated", "measuring":
+			case "observing", "gated", "measuring", "verifying":
 				if b.Weight > 0 {
 					emit("canaryStep")
 				}

@@ -114,6 +114,14 @@ func parseDoc(raw any) (*Object, error) {
 	if kind == KindRoute {
 		fields, _ := d.Spec.(map[string]any)
 		for k, raw := range fields {
+			if strings.EqualFold(k, "canarySteps") {
+				if _, percent := fields["canaryPercent"]; percent || raw == nil {
+					return nil, errors.New("use nonempty canarySteps instead of canaryPercent")
+				}
+				if err := checkCanaryFields(raw); err != nil {
+					return nil, err
+				}
+			}
 			if strings.EqualFold(k, "canaryMetrics") {
 				m, ok := raw.(map[string]any)
 				if !ok {
@@ -163,19 +171,6 @@ func parseDoc(raw any) (*Object, error) {
 				}
 			}
 		}
-		if _, steps := fields["canarySteps"]; steps {
-			if _, percent := fields["canaryPercent"]; percent || fields["canarySteps"] == nil {
-				return nil, errors.New("use nonempty canarySteps instead of canaryPercent")
-			}
-			// A blank manual flag must not turn a gate into automatic promotion.
-			steps, _ := fields["canarySteps"].([]any)
-			for _, raw := range steps {
-				step, _ := raw.(map[string]any)
-				if value, present := step["manual"]; present && value == nil {
-					return nil, errors.New("canarySteps manual must be true or false")
-				}
-			}
-		}
 		if _, present := fields["canaryPercent"]; present && fields["canaryService"] == nil {
 			return nil, errors.New("canaryPercent requires canaryService")
 		}
@@ -189,6 +184,27 @@ func parseDoc(raw any) (*Object, error) {
 		return nil, err
 	}
 	return o, nil
+}
+
+// A blank manual flag or final window would silently skip a check if
+// decoded as the zero value. Match field names as encoding/json does.
+func checkCanaryFields(raw any) error {
+	steps, _ := raw.([]any)
+	for i, entry := range steps {
+		step, _ := entry.(map[string]any)
+		for name, value := range step {
+			if strings.EqualFold(name, "manual") && value == nil {
+				return errors.New("canarySteps manual must be true or false")
+			}
+			if i == len(steps)-1 && strings.EqualFold(name, "observe") {
+				text, _ := value.(string)
+				if d, err := time.ParseDuration(text); err != nil || d <= 0 {
+					return errors.New("final canarySteps observe must be a positive duration like 1m")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func isApplied(kind string) bool {
@@ -823,8 +839,11 @@ func (r *RouteSpec) validate() error {
 				if step.Weight <= last || step.Weight > 100 {
 					return errors.New("canarySteps weights must increase from 1 through 100")
 				}
-				if step.Weight < 100 && step.Observe.D() < time.Second || step.Weight == 100 && step.Observe != 0 {
-					return errors.New("canarySteps need observe of at least 1s except at 100, which takes no observe")
+				if step.Weight == 100 && step.Observe != 0 && r.CanaryMetrics == nil {
+					return errors.New("observe at 100 requires canaryMetrics")
+				}
+				if (step.Weight < 100 || step.Observe != 0) && step.Observe.D() < time.Second {
+					return errors.New("canarySteps need observe of at least 1s, optional at 100")
 				}
 				last = step.Weight
 			}

@@ -310,12 +310,13 @@ function issue(o) {
   }
   return "";
 }
+const canaryGate = (phase) => ["gated", "measuring", "verifying"].includes(phase);
 function canaryLabel(o) {
   const p = o.spec, s = o.status || {};
   if (!p.canarySteps) return `${p.canaryPercent}% ${p.canaryService}`;
   const phase = s.generation === o.generation && s.phase ? s.phase : "inactive";
-  const weight = ["observing", "promoted", "gated", "measuring"].includes(phase) ? s.weight || 0 : 0;
-  const next = ["gated", "measuring"].includes(phase) && s.awaiting ? `, approve ${s.awaiting}%` : "";
+  const weight = canaryGate(phase) || phase === "observing" || phase === "promoted" ? s.weight || 0 : 0;
+  const next = canaryGate(phase) && s.awaiting ? `, approve ${s.awaiting}%` : "";
   return `${weight}% ${p.canaryService} (${phase}${next})`;
 }
 function describe(o) {
@@ -1288,13 +1289,16 @@ const deployment = (o) => o.kind === "Service" || o.kind === "Route";
 const validID = (v) => Number.isSafeInteger(v) && v > 0;
 function canPromote(o) {
   const s = o.status || {};
-  return o.kind === "Route" && ["gated", "measuring"].includes(s.phase) &&
+  return o.kind === "Route" && canaryGate(s.phase) &&
     s.generation === o.generation && s.awaiting && validID(o.version);
 }
 function reviewPromotion(o) {
   const { kind, name, version } = o, weight = o.status.awaiting;
+  const after = o.status.phase === "verifying" && weight === 100
+    ? "HTTP checks can still roll the Route back at 100%."
+    : "Later automatic steps can continue without confirmation.";
   modal(`Promote ${ref(o)} at version ${version}?`,
-    `Send ${esc(weight)}% of requests to ${esc(o.spec.canaryService)}. Later automatic steps can continue without confirmation.`);
+    `Send ${esc(weight)}% of requests to ${esc(o.spec.canaryService)}. ${after}`);
   ready(`Confirm ${weight}%`, () => ({ kind, name, action: "promote", version, weight }));
 }
 function timeline(o, events) {

@@ -339,10 +339,11 @@ to `web-next`.
 
 ### Stage a canary
 
-Upgrade every server and ingress supervisor first. Deploy both Services
-before applying the Route. Each needs a positive fixed replica count (not
-`every`), a `ready` probe and the named port. Use `canarySteps` instead
-of `canaryPercent`:
+Upgrade every server, ingress supervisor, CLI and web console before using
+new steps. Older servers and ingresses don't recognize the `verifying`
+phase. Deploy both Services before applying the Route. Each needs a positive
+fixed replica count (not `every`), a `ready` probe and the named port.
+Use `canarySteps` instead of `canaryPercent`:
 
 ```yaml
 kind: Route
@@ -366,7 +367,7 @@ Set `manual: true` on a step to require approval **before** entering it.
 For example, change the last line to `- {weight: 100, manual: true}` to
 hold at 25% after the five minutes until an operator approves 100%. A
 single manual 100% step gives a blue-green switch from 0%. Manual plans
-show `gated` (`measuring` with `canaryMetrics`). Only a nonzero
+show `gated` unless the plan checks HTTP traffic. Only a nonzero
 `status.awaiting` offers a [promotion](cli.md#promote-a-route). Health
 checks and automatic rollback continue while waiting. A leader change
 invalidates an outstanding offer, not a committed promotion.
@@ -387,10 +388,12 @@ invalidates an outstanding offer, not a committed promotion.
 - `nothing get routes` shows the committed weight and phase, not actual
   request counts. Inspect `status` for the pins, reason and observation
   start. By default a step can pass without a request. Add `canaryMetrics`
-  below to check real HTTP traffic before increasing the weight.
-- To finish, change `service` to `web-next` and remove `canaryService`,
-  `canarySteps` and `canaryMetrics`. To abort, remove those fields but
-  keep `service: web`. Traffic rollback never undoes a Service or migration.
+  below to check real HTTP traffic before increasing the weight or after
+  switching to 100%.
+- To finish, wait for `promoted`, change `service` to `web-next` and remove
+  `canaryService`, `canarySteps` and `canaryMetrics`. To abort, remove those
+  fields but keep `service: web`. Traffic rollback never undoes a Service
+  or migration.
   Reapplying the same spec or editing labels doesn't restart a failed plan.
   Restoring a staged spec from Route history or `snapshot recover` leaves it
   inactive at 0%. To retry, apply a primary-only Route, then the staged one.
@@ -411,13 +414,31 @@ Add these fields to the staged Route's `spec` above:
 List 1 to 16 distinct, trusted ingress node names, not scoped workers.
 Use TLS. The leader trusts agent heartbeats, not an independent observer.
 Other ingresses still route the split but their traffic doesn't count.
-Use at least two HTTP steps (not gRPC). `maxP99` must be positive and no
-longer than `limits.backendTimeout`, which must fit in each `observe`.
+Use HTTP (not gRPC) with at least one `observe`. `maxP99` must be positive
+and no longer than `limits.backendTimeout`, which must fit in each `observe`.
+
+By default HTTP checks stop when traffic reaches 100% and the phase changes
+from `measuring` to `promoted`. To keep checking after cutover, add `observe`
+to the 100% step. For example, for a manual blue-green switch with no
+intermediate weights, replace `canarySteps` with:
+
+```yaml
+  canarySteps:
+    - {weight: 100, manual: true, observe: 5m}
+```
+
+This plan shows `verifying` from the start. Approval sends all traffic to
+`web-next` and starts a new check, not a second approval. Wait for `promoted`
+before retiring the primary. Until then the leader can roll back on HTTP
+errors or latency. Too few requests or missing reports can leave the Route
+at 100% indefinitely. The final `observe` requires `canaryMetrics` and must
+be at least `1s`. Omit it to skip this check. For a single step without
+`observe`, also omit `canaryMetrics`.
 
 - Before the first step, all listed ingresses must report the same ready
   primary and canary sets the leader sees at 0%. This checks their routing
   tables, not whether clients can reach them.
-- At each weight below 100%, the leader takes a new baseline once all
+- At each weight with `observe`, the leader takes a new baseline once all
   reporters see the step. Only changes since that baseline count. It waits
   for a full `observe` on the leader and each ingress, and at least
   `minRequests` canary requests in total (a positive integer). Quiet traffic
@@ -431,8 +452,8 @@ longer than `limits.backendTimeout`, which must fit in each `observe`.
 - With enough samples, more than `maxErrorPercent` errors (whole percent,
   0 to 99, default 0) or more than 1% slower than `maxP99` (nearest-rank
   p99) rolls the Route back to 0%. The leader keeps checking the same
-  cumulative window while awaiting approval. At 100% the HTTP checks stop;
-  the readiness rollback still applies.
+  cumulative window while awaiting approval. After `promoted`, only the
+  readiness and revision checks remain.
 - Reports travel on heartbeats. A missing report, a gap longer than the
   heartbeat TTL, a reporter restart or Node version change restarts
   sampling. A drained reporter holds the step. A leader change discards
