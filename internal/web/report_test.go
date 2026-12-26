@@ -10,7 +10,7 @@ func TestReports(t *testing.T) {
 	data := map[string]string{
 		"/v1/status":                      `{"caught_up":true}`,
 		"/v1/objects/Node":                `[{"kind":"Node","name":"a","status":{"ready":true,"runtimes":["exec"],"cpu":1000}}]`,
-		"/v1/objects/Service":             `[{"kind":"Service","name":"web","spec":{"resources":{"cpu":850},"run":{"exec":"private","args":["${secret.cred.private}"]}},"status":{"message":"no node fits: private"}}]`,
+		"/v1/objects/Service":             `[{"kind":"Service","name":"web","spec":{"roles":{"primary":{"http":"/private"}},"resources":{"cpu":850},"run":{"exec":"private","args":["${secret.cred.private}"]}},"status":{"message":"no node fits: private"}}]`,
 		"/v1/objects/Instance":            `[{"kind":"Instance","name":"web-1","owner":"Service/web","spec":{"node":"a","desired":"run","template":{"resources":{"cpu":400}}}}]`,
 		"/v1/objects/Job":                 `[{"kind":"Job","name":"build","spec":{"run":{"exec":"private"}}}]`,
 		"/v1/objects/Route":               `[{"kind":"Route","name":"plain","spec":{"service":"web"}}]`,
@@ -42,7 +42,7 @@ func TestReports(t *testing.T) {
 	}
 	check("/report/capacity", 200, `"reservedCPU":400`)
 	check("/report/why-pending", 200, "no node fits; see nothing explain service web")
-	check("/report/explain/Service/web", 200, "short by 250 millicores")
+	check("/report/explain/Service/web", 200, "short by 250 millicores", `"roles":[{"role":"primary","ready":0,"unconfirmed":0}]`)
 	check("/report/explain/Job/build", 200, `"rank":1`)
 	check("/report/explain/Instance/web-1", 200, "assigned to a")
 	check("/report/dependencies/Service/web?reveal=1", 200, "Secret/cred", "Route/plain")
@@ -142,6 +142,7 @@ const tracked = {...web,labels:{gitset:"<prod>"},gitCommit:"abc<def>"};
 assert.match(detail(tracked), /Git set &#60;prod&#62;.*Commit <code>abc&#60;def&#62;/);
 assert.match(detail({...tracked,gitCommit:"",gitHold:true}), /No recorded commit.*Rollback paused sync/);
 assert.doesNotMatch(detail(web), /Git set/);
+assert.match(placementView({roles:[{role:"<replica>",ready:2,unconfirmed:1}]}),/Role &#60;replica&#62;.*2 ready.*warn.*1 unconfirmed/);
 const fit=placementView({detail:"one additional replica",nodes:[{node:"a",rank:1},{node:"b",rejected:"<reason>",hint:"<hint>"},{node:"c",assigned:true}]});
 assert.match(fit,/href="#Node\/a".*Fits, rank 1.*&#60;reason&#62;.*&#60;hint&#62;.*Already assigned/);
 assert.match(capacityView([{node:"a",reservedCPU:10,cpu:0,reservedMemory:4,memory:512,freeDynamicPorts:0,reservedForMaintenance:true}]),/maintenance.*10\/\? mCPU.*4\/512 MiB.*0 ports/);

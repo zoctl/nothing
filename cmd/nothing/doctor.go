@@ -30,6 +30,7 @@ type doctorReport struct {
 	Canaries    *canarySummary          `json:"canaries,omitempty"`
 	DomainCheck *domainCheck            `json:"domainCheck,omitempty"`
 	DNS         *roleReport             `json:"dns,omitempty"`
+	Roles       expectedRoles           `json:"roles,omitempty"`
 	Backup      *diagnostic.BackupPoint `json:"backup,omitempty"`
 	Findings    []doctorFinding         `json:"findings"`
 }
@@ -63,6 +64,8 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	role := doctorRole{probe: probe}
 	role.flags(fs)
+	var roles expectedRoles
+	fs.Func("role-count", "check exactly N ready holders of ROLE.SERVICE=N (repeatable)", roles.parse)
 	format := fs.String("o", "", "output format: json (default: text)")
 	canaries := fs.Bool("canaries", false, "check staged Routes for rollback, inactive plans, changed Service revisions and expired deadlines")
 	var monitor backupMonitor
@@ -79,7 +82,7 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 		return err
 	}
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
-		return errors.New("usage: nothing doctor [--canaries] [--failure-domain LABEL] [-o json] [" + roleUsage + "] [" + monitorUsage + "]")
+		return errors.New("usage: nothing doctor [--canaries] [--failure-domain LABEL] [--role-count ROLE.SERVICE=N ...] [-o json] [" + roleUsage + "] [" + monitorUsage + "]")
 	}
 	if err := role.validate(); err != nil {
 		return err
@@ -89,7 +92,7 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 		return err
 	}
 
-	r := doctorReport{Findings: []doctorFinding{}}
+	r := doctorReport{Findings: []doctorFinding{}, Roles: roles}
 	if *canaries {
 		r.Canaries = &canarySummary{}
 	}
@@ -119,6 +122,11 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 		}
 		if d := r.DomainCheck; d != nil {
 			fmt.Fprintf(&text, "single-domain loss: %d domains, Raft and %d services checked\n", d.Domains, d.Services)
+		}
+		for _, c := range r.Roles {
+			if c.Defined && c.Ready == c.Expected && c.Unconfirmed == 0 {
+				fmt.Fprintf(&text, "role %s.%s: %d ready\n", c.Role, c.Service, c.Ready)
+			}
 		}
 		if d := r.DNS; d != nil {
 			fmt.Fprintf(&text, "DNS %s: %d/%d resolvers confirmed against role holder\n", d.Name, d.Matched, d.Resolvers)
@@ -171,7 +179,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 	voters := r.checkNodes(nodes, st.Peers, st.Leader)
 	if st.CaughtUp != nil && !*st.CaughtUp {
 		r.add("readiness", "Raft", "answering server has not caught up")
-	} else if (domain != "" || role.name != "" || r.Canaries != nil) && st.CaughtUp == nil {
+	} else if (domain != "" || role.name != "" || r.Canaries != nil || len(r.Roles) > 0) && st.CaughtUp == nil {
 		r.add("readiness", "Raft", "cannot confirm answering server has caught up")
 	}
 
@@ -238,6 +246,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 			r.add("failure-domain", risk.Object, fmt.Sprintf("worst single loss leaves %d ready, need %d", risk.Remaining, risk.Required))
 		}
 	}
+	r.checkRoles(services, nodes, instances)
 	if role.name != "" {
 		role.check(ctx, r, st.CaughtUp != nil && *st.CaughtUp, nodes, services, instances)
 		return ctx.Err()

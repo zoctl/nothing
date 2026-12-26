@@ -242,6 +242,7 @@ type Placement struct {
 	Object string         `json:"object"`
 	Detail string         `json:"detail"`
 	Nodes  []ctrl.NodeFit `json:"nodes,omitempty"`
+	Roles  []RoleCount    `json:"roles,omitempty"`
 }
 
 func explain(v *ctrl.View, kind, name string) (Placement, error) {
@@ -260,6 +261,7 @@ func explain(v *ctrl.View, kind, name string) (Placement, error) {
 		if s == nil {
 			return Placement{}, errors.New("service not found")
 		}
+		r.Roles = RoleCounts(s, v.Nodes, v.Instances)
 		t, every = &s.Spec.Template, s.Spec.Every
 		r.Detail = "one additional replica"
 		if s.Spec.Stable {

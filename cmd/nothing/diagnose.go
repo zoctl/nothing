@@ -94,6 +94,9 @@ func showPending(out io.Writer, rows []diagnostic.Wait) error {
 func showPlacement(out io.Writer, r diagnostic.Placement) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "%s: %s\n", r.Object, r.Detail)
+	for _, c := range r.Roles {
+		fmt.Fprintf(&text, "  role %s: %d ready, %d unconfirmed\n", c.Role, c.Ready, c.Unconfirmed)
+	}
 	for _, f := range r.Nodes {
 		detail := "fits"
 		switch {

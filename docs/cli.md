@@ -1212,6 +1212,8 @@ the next.
   local report is a finding, not a reason to skip cluster checks.
 - `canary` (opt-in): a staged Route rolled back, has inactive status,
   lost a pinned Service revision or missed its progress deadline.
+- `role` (opt-in): a [role count](#check-role-counts) differs from the
+  expected number, has unconfirmed claims or lacks a configured probe.
 - `dns` (opt-in): a [single-holder role](#check-role-dns) has no clear
   holder, or an answer is missing, ambiguous or different from its node IP.
 
@@ -1260,6 +1262,31 @@ This doesn't predict recovery or test application-level quorum. Use
 `nothing resilience --lose-domain rack=a` to try placing replacements
 for a particular loss. Both checks are also in the
 [web simulator](web.md#simulate-node-loss).
+
+### Check role counts
+
+```sh
+nothing doctor --role-count primary.pg=1 --role-count streaming.pg=2
+nothing explain service pg
+```
+
+Use `--role-count ROLE.SERVICE=N` once per role, without a DNS suffix.
+`N` is exact. Zero still requires a configured role. For example, define
+`streaming` on Service `pg` with an HTTP probe that passes only on a
+streaming replica. `doctor` reads reported probe results. It doesn't
+query the database, measure replication lag or look up DNS.
+
+Only wanted, running, ready Instances claiming the role count. Two on
+one node count twice. A claim is unconfirmed if its node is missing, not
+ready or running only the supervisor, the Instance predates the Service,
+or its probe differs from the current definition. Any unconfirmed claim
+fails the check, even when enough other Instances report the role. A
+successful check doesn't fence a former primary or prove a fresh probe.
+
+`doctor -o json` adds `roles` in flag order with `service`, `role`,
+`defined`, `expected`, `ready` and `unconfirmed`. `explain service` and
+[Explain placement](web.md) show counts for all configured roles without
+setting expectations.
 
 ### Check role DNS
 

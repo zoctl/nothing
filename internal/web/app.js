@@ -1225,6 +1225,10 @@ function placementView(r) {
     : "";
   return (
     `<p>${esc(r.detail)}</p>` +
+    (r.roles || []).map((c) =>
+      `<div class="row item"><strong>Role ${esc(c.role)}</strong><span>${esc(c.ready)} ready</span>` +
+      `<span class="${c.unconfirmed ? "warn" : ""}">${esc(c.unconfirmed)} unconfirmed</span></div>`
+    ).join("") +
     note +
     (r.nodes || [])
       .map((f) => {

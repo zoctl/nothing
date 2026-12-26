@@ -159,6 +159,8 @@ whether each worker has sent a heartbeat with its current key.
   placement. For a Service or Job, rank 1 is where another copy would fit
   now. Ranked nodes show whether they meet any [Service affinity](objects.md#placement)
   preference. A rejected node shows the first blocker and what to check.
+  For a Service, compare [role counts](cli.md#check-role-counts) with the
+  ready replica count. Unconfirmed claims are separate from ready holders.
   An Instance shows its actual assignment, not a new placement.
 - Capacity on Overview or Nodes shows CPU, memory and any configured
   [disk and IOPS reservations](objects.md#resources) against node totals,

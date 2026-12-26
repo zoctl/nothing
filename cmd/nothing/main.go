@@ -140,6 +140,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   ` + fleetUsage + `
   nothing upgrade status [-target VERSION [-node NAME ...]] [-o json]   show versions or check a target
   nothing doctor [--canaries] [--failure-domain LABEL] [-o json]
+                 [--role-count ROLE.SERVICE=N ...]
                  [` + roleUsage + `]
                  [` + monitorUsage + `]
                                          check cluster health, exit 1 on findings or read failure
