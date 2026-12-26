@@ -40,7 +40,7 @@ var version = "dev"
 const usage = `nothing: one binary that runs services, jobs and workflows across a cluster.
 
   nothing agent [-config FILE] [-part control|supervisor]   run this node's agent
-  nothing agent -part supervisor -slots DIR [-config FILE]  start a pinned Linux supervisor
+  nothing agent -part supervisor -slots DIR [-slot-notify] [-config FILE]  start a pinned Linux supervisor
   nothing agent -part supervisor -handoff SERVICE [-config FILE]  allow Linux exec or containerd handoff
   nothing agent -part supervisor -rescue SERVICE [-config FILE]  allow one Linux supervisor crash
   nothing apply [-n NAMESPACE] [-dry] -f FILE|DIR|-...  create or change what the YAML describes
@@ -218,6 +218,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		path := fs.String("config", "/etc/nothing/agent.yaml", "agent config file")
 		part := fs.String("part", "", "control or supervisor (default: both)")
 		slots := fs.String("slots", "", "private Linux supervisor slot directory")
+		notify := fs.Bool("slot-notify", false, "notify systemd when slot startup checks pass")
 		trial := fs.String("trial", "", "internal: confirm a one-shot supervisor trial")
 		handoff := fs.String("handoff", "", "enable planned supervisor handoff for one exec or containerd Service")
 		rescue := fs.String("rescue", "", "keep a Linux parent for one Service")
@@ -237,6 +238,9 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 				slotFlags++
 			}
 		})
+		if *notify && slotFlags == 0 {
+			return errors.New("-slot-notify requires -slots DIR")
+		}
 		if rescuing {
 			if *part != "supervisor" || transferring || inheriting || slotFlags != 0 || spec.ValidName(*rescue, 50) != nil {
 				return errors.New("use -rescue SERVICE only with -part supervisor and without handoff, slots or trial")
@@ -254,9 +258,9 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 				return errors.New("use -slots DIR only with -part supervisor and without -trial")
 			}
 			if *slots != "" {
-				return agent.LaunchSupervisor(*slots, *path)
+				return agent.LaunchSupervisor(*slots, *path, *notify)
 			}
-			return agent.RunTrial(ctx, *trial, *path, version)
+			return agent.RunTrial(ctx, *trial, *path, version, *notify)
 		}
 		cfg, err := agent.Load(*path)
 		if err != nil {

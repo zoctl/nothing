@@ -397,8 +397,38 @@ then checks the cgroup again. It doesn't sweep, heartbeat, replay an offline
 plan or reconcile this probe. This is a startup check, not a quorum lock or
 a reservation. On success it rechecks the running image, renames `attempt`
 to `current`, syncs the folder and starts normal operation with a fresh
-watch. The rename is the acceptance point. A hang, disk failure, failure
-after acceptance or incompatible config may require manual intervention.
+watch. The rename is the acceptance point. By default a hung candidate
+can block startup indefinitely.
+
+### Bound a trial's startup checks
+
+For systemd 246 or newer, you can replace the override in step 2 with:
+
+```ini
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=90s
+TimeoutStartFailureMode=kill
+ExecStart=
+ExecStart=/usr/local/libexec/nothing-launcher agent -part supervisor -slots /var/lib/nothing-slots -slot-notify -config /etc/nothing/agent.yaml
+```
+
+Keep `Restart=always` and `KillMode=mixed`. Test the override on the empty
+node before staging anything. Both the launcher and candidate need
+`-slot-notify`. Don't set `NOTIFY_SOCKET` yourself. The timer starts with
+the unit, so allow time for hashing both binaries, runtime and listener
+setup, and the leader check. If the candidate hangs during those checks,
+systemd kills it. The next start runs `current` because the launcher already
+consumed `next`.
+
+The candidate sends `READY=1` after the checks and immediately before the
+rename. A send error leaves `current` alone. For a normal start or fallback,
+the launcher sends it after validating `current` and before `exec`, so the
+known-good binary doesn't need notification support. In either case this
+ends the startup timer, not a health check on the running workloads. A
+stuck filesystem, a failure after notification or an incompatible config
+can still require manual intervention.
 
 Check `journalctl -u nothing-supervisor`, `current`, `nothing upgrade status`
 and node health before uncordoning. A leftover `attempt` is not a retry

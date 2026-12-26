@@ -54,6 +54,8 @@ func TestSupervisorRescueFlags(t *testing.T) {
 func TestSupervisorSlotFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-slots", "dir"}, {"-part", "control", "-slots", "dir"},
+		{"-slot-notify"}, {"-part", "supervisor", "-slot-notify"},
+		{"-part", "supervisor", "-slot-notify", "-rescue", "web"},
 		{"-part", "supervisor", "-slots="}, {"-part", "supervisor", "-trial="},
 		{"-part", "supervisor", "-slots", "dir", "-trial", "dir"},
 	} {

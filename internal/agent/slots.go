@@ -8,25 +8,58 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/zoctl/nothing/internal/server"
 )
 
 // LaunchSupervisor replaces the stable systemd entry point in place. In
 // particular LISTEN_PID and the inherited listening sockets stay valid.
-func LaunchSupervisor(dir, config string) error {
+func LaunchSupervisor(dir, config string, notify bool) error {
 	if err := slotEnvironment(dir); err != nil {
 		return err
 	}
-	return execSlot(dir, config)
+	return execSlot(dir, config, notify)
 }
 
-func execSlot(dir, config string) error {
+func slotSocket(notify bool) (string, error) {
+	if !notify {
+		return "", nil
+	}
+	address := os.Getenv("NOTIFY_SOCKET")
+	if len(address) < 2 || address[0] != '/' && address[0] != '@' {
+		return "", errors.New("-slot-notify requires a systemd NOTIFY_SOCKET")
+	}
+	return address, nil
+}
+
+func slotReady(address string) error {
+	if address == "" {
+		return nil
+	}
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: address, Net: "unixgram"})
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	_, err = c.Write([]byte("READY=1"))
+	return err
+}
+
+func execSlot(dir, config string, notify bool) error {
+	address, err := slotSocket(notify)
+	if err != nil {
+		return err
+	}
 	path, trial, err := selectSlot(dir)
 	if err != nil {
 		return err
@@ -34,6 +67,20 @@ func execSlot(dir, config string) error {
 	args := []string{path, "agent", "-part", "supervisor", "-config", config}
 	if trial {
 		args = append(args, "-trial", dir)
+		if notify {
+			// An older candidate must reject this flag rather than accept
+			// itself without ever notifying the manager.
+			args = append(args, "-slot-notify")
+		}
+	} else if notify {
+		// The fallback may predate notification support. Only bound
+		// startup of a new candidate, not ordinary workload recovery.
+		if err := os.Unsetenv("NOTIFY_SOCKET"); err != nil {
+			return err
+		}
+		if err := slotReady(address); err != nil {
+			return err
+		}
 	}
 	log.Printf("supervisor slot %s (trial=%t)", filepath.Base(path), trial)
 	return syscall.Exec(path, args, os.Environ())
@@ -137,7 +184,17 @@ func slotImage(dir, name string) (string, error) {
 
 // RunTrial is entered only by the candidate. A failed trial never rewrites
 // current. The next systemd start ignores the leftover attempt marker.
-func RunTrial(ctx context.Context, dir, config, version string) error {
+func RunTrial(ctx context.Context, dir, config, version string, notify bool) error {
+	address, err := slotSocket(notify)
+	if err != nil {
+		return err
+	}
+	if notify {
+		// Keep the manager socket out of runtime probes and workloads.
+		if err := os.Unsetenv("NOTIFY_SOCKET"); err != nil {
+			return err
+		}
+	}
 	if err := slotEnvironment(dir); err != nil {
 		return err
 	}
@@ -149,7 +206,7 @@ func RunTrial(ctx context.Context, dir, config, version string) error {
 		return errors.New("supervisor trial requires cluster TLS without plain, a full node and requireEmptyCgroup")
 	}
 	return runPart(ctx, c, version, "supervisor", func(ctx context.Context) error {
-		if err := acceptSlot(ctx, dir, runningBinary()); err != nil {
+		if err := acceptSlot(ctx, dir, runningBinary(), address); err != nil {
 			return err
 		}
 		log.Printf("accepted supervisor slot %s", version)
@@ -157,7 +214,7 @@ func RunTrial(ctx context.Context, dir, config, version string) error {
 	})
 }
 
-func acceptSlot(ctx context.Context, dir string, self os.FileInfo) error {
+func acceptSlot(ctx context.Context, dir string, self os.FileInfo, address string) error {
 	path, err := slotImage(dir, "attempt")
 	if err != nil {
 		return err
@@ -165,6 +222,13 @@ func acceptSlot(ctx context.Context, dir string, self os.FileInfo) error {
 	fi, err := os.Stat(path)
 	if err != nil || self == nil || !os.SameFile(fi, self) {
 		return errors.New("supervisor trial executable changed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Do not replace the fallback if the manager can't be notified.
+	if err := slotReady(address); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err

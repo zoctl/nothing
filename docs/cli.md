@@ -1060,7 +1060,9 @@ The rescue state doesn't affect the `-target` version check.
 Older nodes and standalone agents don't report that field. With
 [supervisor slots](cluster.md#try-a-supervisor-once), `INSTALLED` refers
 to the executing slot, not the launcher or a staged candidate. Check the
-unit journal and the slot directory for the result of a trial.
+unit journal and the slot directory for the result of a trial. To bound
+startup checks, use `-slot-notify` with `-slots DIR` and a `Type=notify`
+supervisor unit. This doesn't change fleet upgrades.
 
 For a supervisor still on the old version, `STATUS` explains the wait.
 For unfinished or lost assignments, check the node's instances, including

@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func slotDir(t *testing.T) string {
@@ -54,7 +56,7 @@ func TestSupervisorSlots(t *testing.T) {
 	candidate := stageSlot(t, dir, "next", "replacement")
 	check(candidate, true)
 	wrong, _ := os.Stat(broken)
-	if acceptSlot(t.Context(), dir, wrong) == nil {
+	if acceptSlot(t.Context(), dir, wrong, "") == nil {
 		t.Fatal("confirmed wrong executable")
 	}
 	fi, err := os.Stat(candidate)
@@ -63,16 +65,120 @@ func TestSupervisorSlots(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if acceptSlot(ctx, dir, fi) == nil {
+	if acceptSlot(ctx, dir, fi, "") == nil {
 		t.Fatal("confirmed after cancellation")
 	}
-	if err := acceptSlot(t.Context(), dir, fi); err != nil {
+	if err := acceptSlot(t.Context(), dir, fi, ""); err != nil {
 		t.Fatal(err)
 	}
 	check(candidate, false)
-	if acceptSlot(t.Context(), dir, fi) == nil {
+	if acceptSlot(t.Context(), dir, fi, "") == nil {
 		t.Fatal("confirmed twice")
 	}
+}
+
+func slotReceiver(t *testing.T) (string, func()) {
+	t.Helper()
+	// Keep the socket name short even under a long test temp directory.
+	dir, err := os.MkdirTemp("", "slot-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "notify")
+	c, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return path, func() {
+		t.Helper()
+		if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var buf [32]byte
+		n, err := c.Read(buf[:])
+		if err != nil || string(buf[:n]) != "READY=1" {
+			t.Fatalf("notify: n=%d err=%v", n, err)
+		}
+	}
+}
+
+func TestSupervisorSlotNotify(t *testing.T) {
+	dir := slotDir(t)
+	old := stageSlot(t, dir, "current", "good")
+	candidate := stageSlot(t, dir, "next", "new")
+	for _, bad := range []string{"", "@", "relative"} {
+		t.Setenv("NOTIFY_SOCKET", bad)
+		if execSlot(dir, "missing", true) == nil {
+			t.Fatal("missing notify socket accepted")
+		}
+	}
+	path, trial, err := selectSlot(dir)
+	if err != nil || !trial || path != candidate {
+		t.Fatal("invalid setup consumed next", err)
+	}
+	fi, err := os.Stat(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acceptSlot(t.Context(), dir, fi, filepath.Join(dir, "absent")) == nil {
+		t.Fatal("failed send accepted")
+	}
+	if got, err := slotImage(dir, "current"); err != nil || got != old {
+		t.Fatal("lost fallback", err)
+	}
+	socket, receive := slotReceiver(t)
+	if err := acceptSlot(t.Context(), dir, fi, socket); err != nil {
+		t.Fatal(err)
+	}
+	receive()
+	if got, err := slotImage(dir, "current"); err != nil || got != candidate {
+		t.Fatal("not accepted", err)
+	}
+}
+
+func TestSupervisorSlotTimeout(t *testing.T) {
+	if dir := os.Getenv("NOTHING_TEST_TIMED_SLOT"); dir != "" {
+		t.Fatal(execSlot(dir, "config", true))
+	}
+	dir := slotDir(t)
+	socket, receive := slotReceiver(t)
+	stageSlot(t, dir, "current", `#!/bin/sh
+[ "$#" = 5 ] && [ -z "${NOTIFY_SOCKET+x}" ]`)
+	stageSlot(t, dir, "next", `#!/bin/sh
+[ "$6" = -trial ] && [ "$8" = -slot-notify ] && [ -n "$NOTIFY_SOCKET" ] || exit 2
+printf x
+read line`)
+	start := func() *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSupervisorSlotTimeout$")
+		cmd.Env = append(os.Environ(), "NOTHING_TEST_TIMED_SLOT="+dir, "NOTIFY_SOCKET="+socket)
+		return cmd
+	}
+	trial := start()
+	stdin, err := trial.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	stdout, err := trial.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trial.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1]byte
+	_, readErr := stdout.Read(buf[:])
+	// Simulate systemd killing the stuck candidate, then starting the unit again.
+	killErr := trial.Process.Kill()
+	if err := trial.Wait(); err == nil || readErr != nil || buf[0] != 'x' || killErr != nil {
+		t.Fatal("candidate did not reach timeout", err, readErr, killErr)
+	}
+	if out, err := start().CombinedOutput(); err != nil {
+		t.Fatalf("fallback: %s: %v", out, err)
+	}
+	receive()
 }
 
 func TestSupervisorSlotsInvalid(t *testing.T) {
@@ -124,7 +230,7 @@ func TestSupervisorSlotsInvalid(t *testing.T) {
 // acceptance. The next invocation must exec current with no trial flag.
 func TestSupervisorSlotsExec(t *testing.T) {
 	if dir := os.Getenv("NOTHING_TEST_EXEC_SLOT"); dir != "" {
-		t.Fatal(execSlot(dir, "file with spaces"))
+		t.Fatal(execSlot(dir, "file with spaces", false))
 	}
 	dir := slotDir(t)
 	const script = `#!/bin/sh

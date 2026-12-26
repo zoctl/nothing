@@ -65,6 +65,11 @@ leftovers, including a simulated task with no container. The tests don't
 exercise a real daemon or shim. Test those on a disposable Linux node
 before relying on a particular version of `ctr`.
 
+`go test ./internal/agent ./cmd/nothing -run TestSupervisorSlot` checks
+[supervisor slots](cluster.md#try-a-supervisor-once). A local Unix datagram
+socket stands in for systemd. The timeout test kills a stuck shell and
+runs the launcher again. It doesn't exercise the service manager's timer.
+
 On Linux, `go test ./internal/agent ./internal/node -run Rescue` checks
 [one-shot rescue](cluster.md#survive-one-supervisor-crash). `TestRescueGuard`
 checks forwarding `SIGTERM`, then kills a subprocess supervisor and checks
