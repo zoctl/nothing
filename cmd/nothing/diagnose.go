@@ -69,9 +69,11 @@ func showCapacity(out io.Writer, rows []ctrl.NodeCapacity) error {
 		return strconv.Itoa(n)
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NODE\tSTATE\tCPU(m) HELD/TOTAL\tMiB HELD/TOTAL\tFREE PORTS\tMAINTENANCE\tPRESSURE")
+	fmt.Fprintln(w, "NODE\tSTATE\tCPU(m) HELD/TOTAL\tMiB HELD/TOTAL\tDISK(MiB) HELD/TOTAL\tIOPS HELD/TOTAL\tFREE PORTS\tMAINTENANCE\tPRESSURE")
 	for _, r := range rows {
-		fmt.Fprintf(w, "%s\t%s\t%d/%s\t%d/%s\t%d\t%t\t%s\n", r.Node, r.State, r.ReservedCPU, total(r.CPU), r.ReservedMemory, total(r.Memory), r.FreePorts, r.Maintenance, dash(strings.Join(r.Pressure, ",")))
+		fmt.Fprintf(w, "%s\t%s\t%d/%s\t%d/%s\t%d/%d\t%d/%d\t%d\t%t\t%s\n",
+			r.Node, r.State, r.ReservedCPU, total(r.CPU), r.ReservedMemory, total(r.Memory),
+			r.ReservedDisk, r.Disk, r.ReservedIOPS, r.IOPS, r.FreePorts, r.Maintenance, dash(strings.Join(r.Pressure, ",")))
 	}
 	return w.Flush()
 }

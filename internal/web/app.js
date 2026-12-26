@@ -882,6 +882,8 @@ function capacityView(rows) {
           `<small>${esc(r.state)}${r.reservedForMaintenance ? " · reserved for maintenance" : ""}${r.pressure?.length ? " · " + esc(r.pressure.join(", ")) : ""}</small>` +
           `<span>${esc(r.reservedCPU)}/${esc(r.cpu || "?")} mCPU</span>` +
           `<span>${esc(r.reservedMemory)}/${esc(r.memory || "?")} MiB</span>` +
+          (r.disk || r.reservedDisk ? `<span>${esc(r.reservedDisk)}/${esc(r.disk)} MiB disk</span>` : "") +
+          (r.iops || r.reservedIOPS ? `<span>${esc(r.reservedIOPS)}/${esc(r.iops)} IOPS</span>` : "") +
           `<span>${esc(r.state === "missing" ? "?" : r.freeDynamicPorts)} ports</span></div>`,
       )
       .join("") || "No nodes or claims.")

@@ -164,14 +164,20 @@ type ServiceAffinity struct {
 // Resources are what an instance reserves on its node. Nodes advertise
 // what they have; placement skips nodes without room.
 //
-// A node with cgroups holds the instance to them too: Memory is a hard
+// Cgroups enforce CPU and memory only. Memory is a hard
 // cap, swap included, and CPU its share of a busy node. Limit raises the
 // memory cap above what's reserved, and caps CPU, which is otherwise
 // free to use what the node isn't using.
 type Resources struct {
 	CPU    int    `json:"cpu,omitempty"`    // millicores
 	Memory int    `json:"memory,omitempty"` // MiB
+	Disk   int32  `json:"disk,omitempty"`   // MiB, placement only
+	IOPS   int32  `json:"iops,omitempty"`   // operations per second, placement only
 	Limit  *Limit `json:"limit,omitempty"`
+}
+
+func (r *Resources) ReservesStorage() bool {
+	return r != nil && (r.Disk > 0 || r.IOPS > 0)
 }
 
 // Limit is the most an instance may use, in the units of Resources.
@@ -427,8 +433,10 @@ type NodeStatus struct {
 	Arch     string            `json:"arch"`
 	Runtimes []string          `json:"runtimes,omitempty"`
 	Volumes  map[string]string `json:"volumes,omitempty"`
-	CPU      int               `json:"cpu,omitempty"`      // millicores
-	Memory   int               `json:"memory,omitempty"`   // MiB
+	CPU      int               `json:"cpu,omitempty"`    // millicores
+	Memory   int               `json:"memory,omitempty"` // MiB
+	Disk     int32             `json:"disk,omitempty"`
+	IOPS     int32             `json:"iops,omitempty"`
 	Pressure map[string]string `json:"pressure,omitempty"` // configured conditions only: clear, high or unknown
 	// Limits are what the node holds instances to with cgroups: cpu,
 	// memory, both or neither.

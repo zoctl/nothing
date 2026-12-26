@@ -173,7 +173,7 @@ func (v *View) inTheWay(s *spec.Service, old []*spec.Instance) int {
 		if node != "" {
 			// The stop makes room for a later placement. Check the
 			// destination even when we aren't assigning it this tick.
-			v.pinPressure(node, &s.Spec.Template)
+			v.pinPlacement(node, &s.Spec.Template)
 			return i
 		}
 	}

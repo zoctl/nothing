@@ -26,7 +26,7 @@ func testWorkers(t *testing.T, rotate bool) {
 		if name == "bob" {
 			ip = "10.0.0.22"
 		}
-		ws[name] = Worker{TokenSHA256: tokenHash(token), Address: ip + ":4650", IP: ip, Labels: map[string]string{"pool": name}, OS: "linux", Arch: "arm64", Runtimes: []string{"exec"}, CPU: 1000, Memory: 512}
+		ws[name] = Worker{TokenSHA256: tokenHash(token), Address: ip + ":4650", IP: ip, Labels: map[string]string{"pool": name}, OS: "linux", Arch: "arm64", Runtimes: []string{"exec"}, CPU: 1000, Memory: 512, Disk: 4096, IOPS: 120}
 	}
 	if rotate {
 		for name, worker := range ws {
@@ -109,6 +109,7 @@ func testWorkers(t *testing.T, rotate bool) {
 	hb := node.Heartbeat{Labels: map[string]string{"pool": "bob", "name": "bob"}, Status: spec.NodeStatus{Address: peers[0], IP: "10.0.0.22", OS: "darwin", Arch: "amd64", CPU: 9999, Memory: 9999, Runtimes: []string{"containerd"}, Volumes: map[string]string{"db": "/tmp"}}}
 	hb.Status.Version, hb.Status.SupervisorVersion, hb.Status.InstalledVersion = "v2", "v1", "v2"
 	hb.Status.IdleUpgrade = spec.UpgradeAssignments
+	hb.Status.Disk, hb.Status.IOPS = 9999, 9999
 	hb.Status.Pressure = map[string]string{"cpuPressure": "clear"}
 	request(a, "POST", "/v1/nodes/alice/heartbeat", hb, 200)
 	checkIdle := func(want bool) {
@@ -128,6 +129,9 @@ func testWorkers(t *testing.T, rotate bool) {
 	n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](s.store.Get(spec.KindNode, "alice"))
 	if err != nil || !n.Status.Ready || n.Status.Address != ws["alice"].Address || n.Status.IP != ws["alice"].IP || n.Status.OS != "linux" || n.Status.Arch != "arm64" || n.Status.CPU != 1000 || n.Status.Memory != 512 || len(n.Status.Volumes) != 0 || !n.Status.Has("exec") || n.Status.Has("containerd") || len(n.Labels) != 1 || n.Labels["pool"] != "alice" {
 		t.Fatal("heartbeat changed trusted placement")
+	}
+	if n.Status.Disk != 4096 || n.Status.IOPS != 120 {
+		t.Fatal("worker changed storage offers")
 	}
 	if len(n.Status.Pressure) != 0 {
 		t.Fatal("worker controlled placement through pressure")

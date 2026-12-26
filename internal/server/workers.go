@@ -35,6 +35,8 @@ type Worker struct {
 	Volumes     map[string]string `json:"volumes,omitempty"`
 	CPU         int               `json:"cpu"`
 	Memory      int               `json:"memory"`
+	Disk        int32             `json:"disk,omitempty"`
+	IOPS        int32             `json:"iops,omitempty"`
 }
 
 func (ws Workers) Validate(id string, peers []string, keysFile string) error {
@@ -63,6 +65,9 @@ func (ws Workers) Validate(id string, peers []string, keysFile string) error {
 		addresses[w.Address] = true
 		if w.OS == "" || w.Arch == "" || w.CPU <= 0 || w.Memory <= 0 || len(w.Runtimes) == 0 {
 			return fmt.Errorf("workers.%s: need os, arch, positive cpu and memory and runtimes", name)
+		}
+		if w.Disk < 0 || w.IOPS < 0 {
+			return fmt.Errorf("workers.%s: disk and iops can't be negative", name)
 		}
 		for _, rt := range w.Runtimes {
 			switch rt {

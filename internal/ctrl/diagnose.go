@@ -7,8 +7,8 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-// NodeCapacity counts claims, not live use. Zero reported capacity means
-// unknown, not a hard limit of zero. Missing nodes can still have claims.
+// NodeCapacity counts claims, not live use. Zero means unknown for CPU
+// and memory, no offer for disk and IOPS. Missing nodes can still have claims.
 type NodeCapacity struct {
 	Node           string   `json:"node"`
 	State          string   `json:"state"`
@@ -17,6 +17,10 @@ type NodeCapacity struct {
 	ReservedCPU    int      `json:"reservedCPU"`
 	Memory         int      `json:"memory"`
 	ReservedMemory int      `json:"reservedMemory"`
+	Disk           int32    `json:"disk"`
+	ReservedDisk   int64    `json:"reservedDisk"`
+	IOPS           int32    `json:"iops"`
+	ReservedIOPS   int64    `json:"reservedIOPS"`
 	FreePorts      int      `json:"freeDynamicPorts"`
 	Pressure       []string `json:"pressure,omitempty"`
 }
@@ -46,8 +50,10 @@ func (v *View) Capacity() []NodeCapacity {
 	for _, name := range sorted(on) {
 		h := on[name]
 		row := NodeCapacity{Node: name, State: "missing", Maintenance: reserved[name], ReservedCPU: h.cpu, ReservedMemory: h.mem}
+		row.ReservedDisk, row.ReservedIOPS = h.disk, h.iops
 		if n := v.Nodes[name]; n != nil {
 			row.CPU, row.Memory = n.Status.CPU, n.Status.Memory
+			row.Disk, row.IOPS = n.Status.Disk, n.Status.IOPS
 			for _, key := range spec.PressureConditions {
 				if state, ok := n.Status.Pressure[key]; ok {
 					if state != "clear" && state != "high" {
@@ -96,6 +102,10 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = fmt.Sprintf("short by %d millicores; check reservations and node size", h.cpu+t.Resources.CPU-n.Status.CPU)
 	case reason == "not enough memory":
 		f.Hint = fmt.Sprintf("short by %d MiB; check reservations and node size", h.mem+t.Resources.Memory-n.Status.Memory)
+	case reason == "not enough disk":
+		f.Hint = fmt.Sprintf("short by %d MiB; check disk offer and reservations", h.disk+int64(t.Resources.Disk)-int64(n.Status.Disk))
+	case reason == "not enough iops":
+		f.Hint = fmt.Sprintf("short by %d IOPS; check iops offer and reservations", h.iops+int64(t.Resources.IOPS)-int64(n.Status.IOPS))
 	case reason == "not ready":
 		f.Hint = "check agent health and connectivity"
 	case reason == "cordoned":
@@ -106,7 +116,7 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = "check Linux agent pressure settings and sample availability"
 	case strings.HasSuffix(reason, "Pressure high"):
 		f.Hint = "reduce pressure or add a node below its threshold"
-	case reason == "waiting for pressure heartbeat":
+	case reason == waitingForPlacement:
 		f.Hint = "wait for this leader to hear from the node"
 	case reason == "one per node":
 		f.Hint = "add another matching node"

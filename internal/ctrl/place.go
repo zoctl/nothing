@@ -35,14 +35,20 @@ func (v *View) fits(n *spec.Node, t *spec.Template) string {
 	return v.fitsOnNode(n, t, func() *held { return v.usage(n.Name) })
 }
 
-func (v *View) pinPressure(node string, t *spec.Template) {
-	if len(t.Placement.Avoid) == 0 {
+const waitingForPlacement = "waiting for placement heartbeat"
+
+func needsPlacementHeartbeat(t *spec.Template) bool {
+	return len(t.Placement.Avoid) != 0 || t.Resources.ReservesStorage()
+}
+
+func (v *View) pinPlacement(node string, t *spec.Template) {
+	if !needsPlacementHeartbeat(t) {
 		return
 	}
-	if v.PressureNodes == nil {
-		v.PressureNodes = make(map[string]uint64)
+	if v.PlacementNodes == nil {
+		v.PlacementNodes = make(map[string]uint64)
 	}
-	v.PressureNodes[node] = v.Nodes[node].Version
+	v.PlacementNodes[node] = v.Nodes[node].Version
 }
 
 // Load rebalancing only knows the destination's usage. Leave moves that
@@ -69,12 +75,12 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 	if key := t.Placement.FailureDomain; key != "" && NodeLabels(n)[key] == "" {
 		return "missing failure domain label " + key
 	}
+	// Elections seed Seen from the store. Confirm opt-in offers and
+	// readings with this leader. Offline reports have no clock.
+	if needsPlacementHeartbeat(t) && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
+		return waitingForPlacement
+	}
 	for _, condition := range t.Placement.Avoid {
-		// Elections seed Seen from the store. Only an actual heartbeat
-		// confirms the last pressure reading. Offline reports have no clock.
-		if !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
-			return "waiting for pressure heartbeat"
-		}
 		switch n.Status.Pressure[condition] {
 		case "clear":
 		case "high":
@@ -132,24 +138,45 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 			return "no free ports"
 		}
 	}
-	if r := t.Resources; r != nil {
+	return h.resourceFit(n, t.Resources)
+}
+
+func (h *held) resourceFit(n *spec.Node, r *spec.Resources) string {
+	if r != nil {
 		if n.Status.CPU > 0 && r.CPU > 0 && h.cpu+r.CPU > n.Status.CPU {
 			return "not enough cpu"
 		}
 		if n.Status.Memory > 0 && r.Memory > 0 && h.mem+r.Memory > n.Status.Memory {
 			return "not enough memory"
 		}
+		// Unlike CPU and memory, storage has no automatic offer.
+		if r.Disk > 0 && h.disk+int64(r.Disk) > int64(n.Status.Disk) {
+			return "not enough disk"
+		}
+		if r.IOPS > 0 && h.iops+int64(r.IOPS) > int64(n.Status.IOPS) {
+			return "not enough iops"
+		}
 	}
 	return ""
 }
 
-// held is what the instances on a node hold: ports, cpu and memory, and
+// held is what the instances on a node hold: ports and resources, and
 // for place how many of them count there and how many are the owner's.
 type held struct {
 	ports           map[int]bool
 	cpu, mem        int
+	disk, iops      int64 // claims can exceed a 32-bit offer after a capacity reduction
 	siblings, total int
 	neighbor        bool // a live assignment of the affinity target
+}
+
+func (h *held) reserve(r *spec.Resources) {
+	if r != nil {
+		h.cpu += r.CPU
+		h.mem += r.Memory
+		h.disk += int64(r.Disk)
+		h.iops += int64(r.IOPS)
+	}
 }
 
 func (h *held) add(in *spec.Instance, owner string) {
@@ -160,10 +187,7 @@ func (h *held) add(in *spec.Instance, owner string) {
 			}
 			h.ports[p] = true
 		}
-		if r := in.Spec.Template.Resources; r != nil {
-			h.cpu += r.CPU
-			h.mem += r.Memory
-		}
+		h.reserve(in.Spec.Template.Resources)
 	}
 	if live(in) || in.Spec.Ordinal != nil {
 		h.total++
@@ -201,8 +225,8 @@ func (v *View) heldDomain(in *spec.Instance, key string) string {
 }
 
 // resourceScore ranks the fullest resource the new instance reserves.
-// Lower wins. A node with unknown capacity still fits, but ranks after
-// every known fraction in either strategy.
+// Missing CPU or memory totals still fit but rank after known fractions.
+// Storage reservations already passed a positive offer check.
 func (h *held) resourceScore(n *spec.Node, r *spec.Resources, strategy string) float64 {
 	if r.CPU > 0 && n.Status.CPU <= 0 || r.Memory > 0 && n.Status.Memory <= 0 {
 		return 2 // known scores are in [-1, 1]
@@ -213,6 +237,12 @@ func (h *held) resourceScore(n *spec.Node, r *spec.Resources, strategy string) f
 	}
 	if r.Memory > 0 {
 		peak = max(peak, float64(h.mem+r.Memory)/float64(n.Status.Memory))
+	}
+	if r.Disk > 0 {
+		peak = max(peak, float64(h.disk+int64(r.Disk))/float64(n.Status.Disk))
+	}
+	if r.IOPS > 0 {
+		peak = max(peak, float64(h.iops+int64(r.IOPS))/float64(n.Status.IOPS))
 	}
 	if strategy == "binpack" {
 		return -peak
@@ -246,7 +276,7 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 		target = spec.KindService + "/" + affinity.Service
 	}
 	strategy := t.Placement.Strategy
-	if r := t.Resources; r == nil || r.CPU == 0 && r.Memory == 0 {
+	if r := t.Resources; r == nil || r.CPU == 0 && r.Memory == 0 && !r.ReservesStorage() {
 		strategy = ""
 	}
 	var cands []cand
@@ -327,6 +357,10 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	if len(cands) == 0 {
 		if len(v.Nodes) == 0 {
 			return "", nil, "no nodes"
+		}
+		// Don't ask a Pool for new machines while existing nodes may fit.
+		if reasons[waitingForPlacement] != 0 {
+			return "", nil, waitingForPlacement
 		}
 		var parts []string
 		for r, c := range reasons {

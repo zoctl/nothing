@@ -35,8 +35,8 @@ type View struct {
 	HealthyVoters int
 	// Atomic couples dependent writes, including maintenance and preview cleanup.
 	Atomic bool
-	// PressureNodes pins the Node versions that admitted new assignments.
-	PressureNodes map[string]uint64
+	// PlacementNodes pins Node versions for pressure and storage checks.
+	PlacementNodes map[string]uint64
 
 	Services  map[string]*spec.Service
 	Routes    map[string]*spec.Route
@@ -237,7 +237,7 @@ func (v *View) ObserveRollout(s *spec.Service) (spec.ServiceStatus, *store.Rollo
 func Run(v *View) []store.Op {
 	v.defaults()
 	v.Atomic = false
-	v.PressureNodes = nil
+	v.PlacementNodes = nil
 	v.w = writer{at: map[string]int{}}
 	v.byOwner, v.wrote, v.bal = nil, 0, nil
 	if !v.namesHold() {
@@ -409,7 +409,7 @@ func (v *View) newInstance(ownerKind, ownerName string, gen uint64, ownerLabels 
 			in.Spec.PreviewUID = svc.UID
 		}
 	}
-	v.pinPressure(node, t)
+	v.pinPlacement(node, t)
 	v.Instances[name] = in
 	v.byOwner, v.names = nil, nil
 	return in

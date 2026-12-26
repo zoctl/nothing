@@ -222,9 +222,9 @@ nodes that fit after spreading replicas of the same Service and applying
 `prefer` and `affinity`. Ties go to the node with fewer instances, then by node name.
 
 For each resource the new instance reserves, divide the reservations on
-that node, including the new instance, by its capacity. The higher of the
-CPU and memory fractions counts. A node missing a requested capacity ranks
-behind nodes that report it. Without a strategy or without reservations,
+that node, including the new instance, by its capacity. The highest fraction
+across CPU, memory, disk and IOPS counts. A node missing a requested CPU or
+memory total ranks behind nodes that report it. Without a strategy or reservations,
 placement uses the usual instance counts. Limits and live usage don't affect
 that ranking.
 
@@ -246,7 +246,7 @@ for 5 minutes and is as preferred. That happens one move at a time across
 the cluster, only while nothing else is changing. Services with
 `volumes`, whose data stays where it is, or with `surge: 0`, which
 can't run an extra one, never move this way. Load rebalancing counts
-instances, not cpu or memory. It skips `every`, `stable` and Services
+instances, not resource reservations. It skips `every`, `stable` and Services
 with `failureDomain`.
 
 ### Node pressure
@@ -403,10 +403,30 @@ before repurposing a disconnected host.
 
 ## Resources
 
-`resources` is what an instance reserves: `cpu` in millicores and
-`memory` in MiB. Placement only puts it on a node with that much left of
-what the node offers, and pools size their machines from it. On a Linux
-node with cgroup v2 it's also what the instance is held to:
+`resources` reserves capacity per instance, including its sidecars. Placement
+checks the node's remaining offer and Pools use the same units for sizing.
+
+```yaml
+resources: {cpu: 250, memory: 128, disk: 2048, iops: 100}
+```
+
+`disk` (MiB) and `iops` (I/O operations per second) are optional node-wide
+budgets. Upgrade all servers before using them: an older leader can ignore
+or drop the fields. Set the totals in the agent config, for example
+`disk: 32768` and `iops: 800`, leaving room for the OS and unreserved work.
+Use whole numbers from 0 to 2147483647. Missing or zero offers can't satisfy
+positive requests. Check `nothing capacity` before applying the workload.
+The leader waits for a heartbeat in its term before using an offer.
+
+These reservations don't allocate space, bind a volume, measure free space
+or throttle I/O. Use [node pressure](#node-pressure) separately to check
+current load. Stopping instances keep their claims until terminal. Reducing
+an offer doesn't evict running work. Don't use storage reservations with
+`stable`, `offline` or maintenance: those can restart or dispatch in place
+without a fresh placement.
+
+`cpu` is in millicores and `memory` in MiB. On a Linux node with cgroup v2
+the supervisor also enforces these two resources:
 
 | Field | On the node |
 | --- | --- |

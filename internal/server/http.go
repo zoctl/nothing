@@ -756,6 +756,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		hb.Status = spec.NodeStatus{
 			Address: worker.Address, IP: worker.IP, OS: worker.OS, Arch: worker.Arch,
 			Runtimes: worker.Runtimes, Volumes: worker.Volumes, CPU: worker.CPU, Memory: worker.Memory,
+			Disk: worker.Disk, IOPS: worker.IOPS,
 			Limits: hb.Status.Limits, Version: hb.Status.Version,
 			SupervisorVersion: hb.Status.SupervisorVersion, InstalledVersion: hb.Status.InstalledVersion,
 			IdleUpgrade: hb.Status.IdleUpgrade,

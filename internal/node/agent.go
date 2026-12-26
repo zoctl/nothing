@@ -38,10 +38,12 @@ type Config struct {
 	Volumes        map[string]string // name: path on this node
 	CPU            int               // millicores to offer; 0 for no limit
 	Memory         int               // MiB to offer; 0 for no limit
-	Pressure       map[string]int    // resource to percentage that counts as high pressure
-	Version        string            // running supervisor (also control in standalone mode)
-	DataDir        string            // instances live in <DataDir>/instances
-	ControlVersion string            // live control process's version file in split mode
+	Disk           int32             // MiB offered to placement, not free space
+	IOPS           int32
+	Pressure       map[string]int // resource to percentage that counts as high pressure
+	Version        string         // running supervisor (also control in standalone mode)
+	DataDir        string         // instances live in <DataDir>/instances
+	ControlVersion string         // live control process's version file in split mode
 	API            *api.Client
 	Token          string // what callers of this agent's API must send
 
@@ -416,6 +418,7 @@ func (a *Agent) heartbeat() Heartbeat {
 	return Heartbeat{Labels: a.cfg.Labels, Status: spec.NodeStatus{
 		Address: a.cfg.Address, IP: a.cfg.IP, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
+		Disk: a.cfg.Disk, IOPS: a.cfg.IOPS,
 		Limits: a.cg.controllers(), Ready: true,
 		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
 		Pressure:    readPressure(a.cfg.Pressure, a.cfg.DataDir),

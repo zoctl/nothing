@@ -471,7 +471,7 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
   more copy against current claims. Rank 1 would win. If the spec sets
   [Service affinity](objects.md#placement), each ranked node shows whether
   it meets that preference. A rejected node shows
-  the first blocker and a hint, including any CPU or memory shortfall.
+  the first blocker and a hint, including any CPU, memory, disk or IOPS shortfall.
   Clearing one blocker can reveal another. This isn't a record of a past
   decision or a prediction of rollout, retry or queue order. `every` checks
   hosts separately without ranking them; existing assignments include stops
@@ -479,14 +479,16 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
 - `explain instance` shows the assignment, node health, owner generation
   and restarts. A stable ordinal waits for its node, even if a new ordinal
   could fit elsewhere.
-- `capacity` shows reservations, not measured usage: millicores and MiB
-  held against each node's totals (`?` or JSON zero means unknown), free
-  ports in the scheduler's dynamic range, and maintenance reservations
-  against ordinary jobs. Stopping instances still hold resources. Stable
+- `capacity` shows reservations, not measured usage: millicores and memory
+  in MiB (`?` or JSON zero means unknown), disk in MiB and IOPS (zero means
+  none offered), free ports in the scheduler's dynamic range and maintenance
+  reservations against ordinary jobs. Stopping instances still hold resources. Stable
   ordinals keep their claims even on a missing node. The CLI uses its local
   clock for maintenance expiry. Free ports aren't a check of OS listeners.
   `PRESSURE` shows the [last reported conditions](objects.md#node-pressure),
-  not raw utilization. `explain` and `resilience` use those same reports.
+  not raw utilization. `explain` and `resilience` use those same reports
+  and [storage offers](objects.md#resources). `--minimum-spare` still
+  measures CPU and memory only.
   After an election the leader also waits for a new heartbeat, which these
   commands can't see.
 - `dependencies service` lists Secret and Config names from template

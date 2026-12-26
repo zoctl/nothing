@@ -13,19 +13,19 @@ import (
 func TestDiagnose(t *testing.T) {
 	r := doctorCluster()
 	r["/v1/objects/Node"] = `[{"kind":"Node","name":"b","status":{"ready":true,"runtimes":["exec"],"cpu":250,"pressure":{"cpuPressure":"clear","ioPressure":"private-data","private-data":"high"}}},
- {"kind":"Node","name":"a","status":{"ready":true,"runtimes":["exec"],"cpu":1000}}]`
+ {"kind":"Node","name":"a","status":{"ready":true,"runtimes":["exec"],"cpu":1000,"disk":4096,"iops":200}}]`
 	r["/v1/objects/Service"] = `[{"kind":"Service","name":"web","spec":{"run":{"exec":"private-data"},"resources":{"cpu":500},"placement":{"affinity":{"service":"app","mode":"near"}}},"status":{"message":"no node fits: private-data"}},
  {"kind":"Service","name":"db","spec":{"stable":true}}]`
 	r["/v1/objects/Job"] = `[{"kind":"Job","name":"build","status":{"phase":"pending","message":"private-data"}},
  {"kind":"Job","name":"upgrade","spec":{"maintenance":{}},"status":{"phase":"running","maintenance":{"target":"a"}}}]`
 	r["/v1/objects/Instance"] = `[{"kind":"Instance","name":"db-0","owner":"Service/db","spec":{"ordinal":0,"node":"gone","desired":"stop"},"status":{"phase":"lost"}},
- {"kind":"Instance","name":"app-1","owner":"Service/app","spec":{"generation":2,"node":"a","desired":"run","template":{"resources":{"cpu":50}}},"status":{"phase":"pending","message":"private-data","outputs":{"k":"private-data"}}}]`
+ {"kind":"Instance","name":"app-1","owner":"Service/app","spec":{"generation":2,"node":"a","desired":"run","template":{"resources":{"cpu":50,"disk":1024,"iops":80}}},"status":{"phase":"pending","message":"private-data","outputs":{"k":"private-data"}}}]`
 	for _, tt := range []struct {
 		cmd  string
 		args []string
 		want []string
 	}{
-		{"capacity", nil, []string{"50/1000", "0/250", "0/?", "cpuPressure=clear,ioPressure=unknown"}},
+		{"capacity", nil, []string{"50/1000", "0/250", "0/?", "1024/4096", "80/200", "cpuPressure=clear,ioPressure=unknown"}},
 		{"why-pending", nil, []string{"Instance/app-1: assigned to a; waiting for startup", "Instance/db-0: pinned to gone (node missing)", "Job/build: awaiting assignment", "Service/web: no node fits"}},
 		{"explain", []string{"svc", "web"}, []string{"a: fits, rank 1; near Service/app: preference met", "b: not enough cpu; short by 250 millicores"}},
 		{"explain", []string{"job", "build"}, []string{"a: reserved for maintenance", "b: fits, rank 1"}},

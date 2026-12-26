@@ -28,6 +28,8 @@ tokenFile: `+tok+`
 runtimes: [exec, containerd]
 requireEmptyCgroup: true
 reportSecretVersions: true
+disk: 4096
+iops: 150
 pressure: {cpu: 80, memory: 10, io: 20, disk: 90}
 labels: {zone: a}
 `))
@@ -36,6 +38,9 @@ labels: {zone: a}
 	}
 	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
 		t.Fatalf("%+v", c)
+	}
+	if c.Disk != 4096 || c.IOPS != 150 {
+		t.Fatal(c.Disk, c.IOPS)
 	}
 	if len(c.Pressure) != 4 || c.Pressure["disk"] != 90 {
 		t.Fatal(c.Pressure)
@@ -72,6 +77,8 @@ labels: {zone: a}
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /a/../b", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: off\nrequireEmptyCgroup: true", "requireEmptyCgroup"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ndisk: -1", "disk"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\niops: -1", "iops"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\npressure: {cpu: 0}", "pressure.cpu"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\npressure: {disk: 101}", "pressure.disk"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\npressure: {other: 1}", "pressure.other"},

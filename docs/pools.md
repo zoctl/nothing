@@ -11,6 +11,12 @@ node out of the idle count. Even after `drain` expires, the leader waits
 for the reservation to clear before removing it. Shrink operations where
 the cloud picks the machine wait for all reservations in that Pool.
 
+Set `spec.node.disk` (MiB) and `spec.node.iops` (operations per second)
+to match the agent's [storage offers](objects.md#resources). The Pool packs
+requests against both totals. An omitted offer counts as zero.
+After an election, the leader waits for matching nodes to report or time out
+before treating a storage request as unmet.
+
 Work with [pressure requirements](objects.md#node-pressure) doesn't trigger
 Pool growth: a hypothetical machine can't report a clear reading. Keep a
 minimum or provision nodes separately if that work needs room.

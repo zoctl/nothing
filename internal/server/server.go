@@ -444,8 +444,8 @@ func (s *Server) tick(ctx context.Context) error {
 		return nil
 	}
 	b := &store.Batch{Ops: ops, Atomic: v.Atomic}
-	if len(v.PressureNodes) != 0 {
-		b.BeforeAppend = func() error { return s.checkPressure(v) }
+	if len(v.PlacementNodes) != 0 {
+		b.BeforeAppend = func() error { return s.checkPlacement(v) }
 	}
 	r, err := s.apply(ctx, b)
 	if errors.Is(err, store.ErrConflict) {
@@ -464,12 +464,12 @@ func (s *Server) tick(ctx context.Context) error {
 	return nil
 }
 
-// Don't commit a placement (or the stops it allowed) on a stale reading.
-func (s *Server) checkPressure(v *ctrl.View) error {
+// Don't commit placements or related stops on stale offers or readings.
+func (s *Server) checkPlacement(v *ctrl.View) error {
 	if s.raft != nil && (v.LeaderTerm == 0 || v.LeaderTerm != s.raft.ReadyTerm()) {
 		return store.ErrConflict
 	}
-	for name, version := range v.PressureNodes {
+	for name, version := range v.PlacementNodes {
 		n := s.store.Get(spec.KindNode, name)
 		if n == nil || n.Version != version || time.Since(v.Seen[name]) > v.TTL {
 			return store.ErrConflict

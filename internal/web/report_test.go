@@ -144,6 +144,7 @@ const fit=placementView({detail:"one additional replica",nodes:[{node:"a",rank:1
 assert.match(fit,/href="#Node\/a".*Fits, rank 1.*&#60;reason&#62;.*&#60;hint&#62;.*Already assigned/);
 assert.match(capacityView([{node:"a",reservedCPU:10,cpu:0,reservedMemory:4,memory:512,freeDynamicPorts:0,reservedForMaintenance:true}]),/maintenance.*10\/\? mCPU.*4\/512 MiB.*0 ports/);
 assert.match(capacityView([{node:"a",pressure:["diskPressure=high","cpuPressure=clear"]}]), /diskPressure=high, cpuPressure=clear/);
+assert.match(capacityView([{node:"a",disk:2048,reservedDisk:512,iops:90,reservedIOPS:70}]), /512\/2048 MiB disk.*70\/90 IOPS/);
 assert.match(pendingView([{object:"Service/web",detail:"<wait>"}]),/href="#Service\/web".*&#60;wait&#62;/);
 assert.match(dependenciesView({inputs:["Volume/<disk>"],primaryFor:[],canaryFor:[]}),/Volume\/&#60;disk&#62;/);
 const historyRows = [{object:"Service/web",type:"deleted",uid:"1"},{object:"Service/web",type:"created",uid:"9007199254740993"}];

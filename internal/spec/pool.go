@@ -65,6 +65,8 @@ type PoolNode struct {
 	Arch     string   `json:"arch,omitempty"` // amd64
 	CPU      int      `json:"cpu,omitempty"`  // millicores; unknown when 0
 	Memory   int      `json:"memory,omitempty"`
+	Disk     int32    `json:"disk,omitempty"`
+	IOPS     int32    `json:"iops,omitempty"`
 	Runtimes []string `json:"runtimes,omitempty"` // exec and containerd
 	Volumes  []string `json:"volumes,omitempty"`
 }
@@ -133,6 +135,9 @@ func (p *PoolSpec) validate() error {
 	}
 	if g := p.GCP; g != nil && (g.Project == "" || g.Zone == "" || g.Group == "" || g.Secret == "") {
 		return errors.New("gcp: project, zone, group and secret")
+	}
+	if p.Node.Disk < 0 || p.Node.IOPS < 0 {
+		return errors.New("node: disk and iops can't be negative")
 	}
 	for _, r := range p.Node.Runtimes {
 		switch r {

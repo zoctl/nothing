@@ -86,11 +86,11 @@ spec:
 	in := &spec.Instance{}
 	in.Name, in.Owner, in.Spec.Node, in.Spec.Desired = "web-a", "Service/web", "a", spec.DesiredRun
 	v.Instances[in.Name] = in
-	if i := v.inTheWay(v.Services["web"], []*spec.Instance{in}); i != -1 || len(v.PressureNodes) != 0 {
+	if i := v.inTheWay(v.Services["web"], []*spec.Instance{in}); i != -1 || len(v.PlacementNodes) != 0 {
 		t.Fatal("stopping would not clear pressure")
 	}
 	n.Status.Pressure["cpuPressure"] = "clear"
-	if i := v.inTheWay(v.Services["web"], []*spec.Instance{in}); i != 0 || v.PressureNodes["a"] != n.Version {
+	if i := v.inTheWay(v.Services["web"], []*spec.Instance{in}); i != 0 || v.PlacementNodes["a"] != n.Version {
 		t.Fatal("stop did not pin destination")
 	}
 }

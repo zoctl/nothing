@@ -203,7 +203,9 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 		if empty == nil {
 			empty = v.newMachine(p)
 		}
-		if v.fits(empty, t) != "" {
+		// A Pool advertises static offers, not heartbeat evidence. Never
+		// charge a real node's claims against this hypothetical name.
+		if (&View{}).fits(empty, t) != "" {
 			return // a new machine wouldn't help
 		}
 		// All machines in the Pool offer the same domain, except for
@@ -249,24 +251,16 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 		return 0
 	}
 	type box struct {
-		cpu, mem int
-		ports    map[int]bool
-		owners   map[string]bool
+		held
+		owners map[string]bool
 	}
 	var boxes []*box
 	for i, t := range ts {
-		var cpu, mem int
-		if r := t.Resources; r != nil {
-			cpu, mem = r.CPU, r.Memory
-		}
 		room := func(b *box) bool {
 			if (t.Placement.Spread == "node" || t.Placement.FailureDomain == "name") && b.owners[owners[i]] {
 				return false
 			}
-			if c := empty.Status.CPU; c > 0 && b.cpu+cpu > c {
-				return false
-			}
-			if m := empty.Status.Memory; m > 0 && b.mem+mem > m {
+			if b.resourceFit(empty, t.Resources) != "" {
 				return false
 			}
 			for _, port := range t.Ports {
@@ -284,10 +278,11 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 			}
 		}
 		if into == nil {
-			into = &box{ports: map[int]bool{}, owners: map[string]bool{}}
+			into = &box{held: held{ports: map[int]bool{}}, owners: map[string]bool{}}
 			boxes = append(boxes, into)
 		}
-		into.cpu, into.mem, into.owners[owners[i]] = into.cpu+cpu, into.mem+mem, true
+		into.reserve(t.Resources)
+		into.owners[owners[i]] = true
 		for _, port := range t.Ports {
 			if port.Port > 0 {
 				into.ports[port.Port] = true
@@ -317,6 +312,7 @@ func unplaced(msg string) bool {
 func (v *View) newMachine(p *spec.Pool) *spec.Node {
 	n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: p.Name + "-new", Labels: p.Spec.Labels}}
 	n.Status = spec.NodeStatus{Ready: true, OS: p.Spec.Node.OS, Arch: p.Spec.Node.Arch, CPU: p.Spec.Node.CPU,
+		Disk: p.Spec.Node.Disk, IOPS: p.Spec.Node.IOPS,
 		Memory: p.Spec.Node.Memory, Runtimes: p.Spec.Node.Runtimes, Volumes: map[string]string{}}
 	for _, vol := range p.Spec.Node.Volumes {
 		n.Status.Volumes[vol] = ""

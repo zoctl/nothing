@@ -503,6 +503,9 @@ func (r *Resources) validate() error {
 	if r.CPU < 0 || r.Memory < 0 {
 		return errors.New("resources: cpu and memory can't be negative")
 	}
+	if r.Disk < 0 || r.IOPS < 0 {
+		return errors.New("resources: disk and iops can't be negative")
+	}
 	l := r.Limit
 	if l == nil {
 		return nil
@@ -577,6 +580,9 @@ func (s *ServiceSpec) validate() error {
 	if err := s.Template.validate(false); err != nil {
 		return err
 	}
+	if s.Resources.ReservesStorage() && (s.Stable || s.Offline) {
+		return errors.New("resources: disk and iops conflict with stable or offline")
+	}
 	if len(s.Placement.Avoid) != 0 && (s.Every || s.Stable || s.Offline) {
 		return errors.New("placement.avoid conflicts with every, stable or offline")
 	}
@@ -636,6 +642,9 @@ func (s *ServiceSpec) validate() error {
 func (j *JobSpec) validate() error {
 	if err := j.Template.validate(true); err != nil {
 		return err
+	}
+	if j.Resources.ReservesStorage() && j.Maintenance != nil {
+		return errors.New("resources: disk and iops conflict with maintenance")
 	}
 	if len(j.Placement.Avoid) != 0 && (j.Every || j.Maintenance != nil) {
 		return errors.New("placement.avoid conflicts with every or maintenance")

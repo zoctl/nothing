@@ -74,7 +74,8 @@ report. The six-second overview refresh doesn't replace your results. The
   now. Ranked nodes show whether they meet any [Service affinity](objects.md#placement)
   preference. A rejected node shows the first blocker and what to check.
   An Instance shows its actual assignment, not a new placement.
-- Capacity on Overview or Nodes shows claims against reported totals,
+- Capacity on Overview or Nodes shows CPU, memory and any configured
+  [disk and IOPS reservations](objects.md#resources) against node totals,
   free dynamic ports, maintenance reservations and the last reported
   [node pressure](objects.md#node-pressure). Use Explain placement to see
   which conditions block a new assignment. Compare with the live graphs

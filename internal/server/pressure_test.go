@@ -30,15 +30,15 @@ func TestPressureBeforeAppend(t *testing.T) {
 		controllerOps(v)
 		return v
 	}
-	if v := plan(now.Add(-time.Second)); len(v.Instances) != 0 || len(v.PressureNodes) != 0 {
+	if v := plan(now.Add(-time.Second)); len(v.Instances) != 0 || len(v.PlacementNodes) != 0 {
 		t.Fatal("used election seed")
 	}
 	v := plan(now)
-	if len(v.Instances) != 1 || v.PressureNodes["a"] == 0 || s.checkPressure(v) != nil {
+	if len(v.Instances) != 1 || v.PlacementNodes["a"] == 0 || s.checkPlacement(v) != nil {
 		t.Fatal("missing placement read set")
 	}
 	v.Seen["a"] = now.Add(-time.Minute)
-	if !errors.Is(s.checkPressure(v), store.ErrConflict) {
+	if !errors.Is(s.checkPlacement(v), store.ErrConflict) {
 		t.Fatal("used expired evidence")
 	}
 	v.Seen["a"] = now
@@ -46,7 +46,7 @@ func TestPressureBeforeAppend(t *testing.T) {
 	if err := guardWrite(s.store, store.Put(n.Object())); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(s.checkPressure(v), store.ErrConflict) || len(plan(now).Instances) != 0 {
+	if !errors.Is(s.checkPlacement(v), store.ErrConflict) || len(plan(now).Instances) != 0 {
 		t.Fatal("accepted stale plan after pressure changed")
 	}
 }

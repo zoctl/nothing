@@ -57,6 +57,8 @@ type Config struct {
 	Volumes           map[string]string `json:"volumes,omitempty"`
 	CPU               int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
 	Memory            int               `json:"memory,omitempty"` // MiB to offer; all when 0
+	Disk              int32             `json:"disk,omitempty"`
+	IOPS              int32             `json:"iops,omitempty"`
 	Pressure          map[string]int    `json:"pressure,omitempty"`
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
@@ -171,6 +173,9 @@ func Parse(b []byte) (*Config, error) {
 }
 
 func (c *Config) fill() error {
+	if c.Disk < 0 || c.IOPS < 0 {
+		return fmt.Errorf("disk and iops can't be negative")
+	}
 	for resource, percent := range c.Pressure {
 		if !slices.Contains(spec.PressureConditions, resource+"Pressure") || percent < 1 || percent > 100 {
 			return fmt.Errorf("pressure.%s: want cpu, memory, io or disk with a percentage from 1 to 100", resource)
@@ -570,6 +575,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		ncfg := node.Config{
 			Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
 			CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
+			Disk: c.Disk, IOPS: c.IOPS,
 			Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
 			Pressure:             c.Pressure,
 			RequireEmptyCgroup:   c.RequireEmptyCgroup,
