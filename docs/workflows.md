@@ -304,10 +304,12 @@ Upgrade the CLI, servers and ingress agents first. A run token can't stage.
    of `checkout`, `test`, `build`, `package` and `archive` in a successful
    workspace Run. Job names and a digest aren't proof of provenance. Trust
    the builder and the package, including any deploy actions.
-2. Retrieve the [artifact](#local-artifacts) and publish it separately at
+2. Retrieve the [artifact](#local-artifacts) and publish it at
    `https://files.example.com/SHA256.zgap` using the lowercase digest.
-   Keep it available for restarts. The Service fetches without credentials
-   and checks the digest. The plan doesn't check the host or file.
+   Use [`stage publish`](#publish-a-signed-package) for signed packages on
+   a local file server or arrange publication separately. Keep the package
+   available for restarts. The Service fetches without credentials and
+   checks the digest. The plan doesn't check the host or file.
 3. Use a permanent primary Service with a readiness probe, fixed replica
    count and port `http`. The Route name can have up to 24 characters.
    Use a primary-only HTTP Route outside Git, sets and previews, without
@@ -391,6 +393,36 @@ and approval. The signature covers the Run name and UID, Workflow generation,
 commit, package SHA-256, host and Route name. It has no expiry. It doesn't
 cover ingress selection or live Route state, replace either approval,
 prove how the worker built the file or restrict direct `apply` writes.
+
+### Publish a signed package
+
+On the file server, pin `public_key` to the trusted `stageSigner.publicKey`
+from the operator, not a value supplied with the build. Copy the reviewed
+package and signature there, outside the served tree. Check that the host,
+Route, Run and commit are the ones you intend to publish. No cluster token,
+private key or running agent is needed.
+
+```sh
+nothing stage publish -run build-7 -uid 12 -generation 3 -commit "$commit" \
+  -host files.example.com -route web -public-key "$public_key" \
+  -signature "$(openssl base64 -A -in signature)" -dir /srv/releases/www app.zgap
+```
+
+- Serve only `/srv/releases/www` over HTTPS, without directory listings or
+  script execution. Use a dedicated publishing account. Keep the absolute
+  root and its parent on the same local filesystem with hard links. Both
+  directories must already exist, writable by the publisher but not group
+  or other, with no symlinks at either path. Protect all ancestors from
+  untrusted writers. Keep the builder away from this account and directory.
+- The command copies a nonempty regular file into a private directory
+  beside the root. It verifies the signed statement against the copy, then
+  links it as `SHA256.zgap` with mode `0444`. Publish only packages safe
+  for anyone with read access. It won't overwrite a name, even on retry.
+  After an interruption, check the destination digest and look for leftover
+  `.stage-*` directories in the parent.
+- Compare the printed URL's digest with the reviewed Run before `prepare`.
+  The command doesn't contact the host, check the Run, inspect or execute
+  package contents, authorize deployment or remove old packages.
 
 ### Delegate a signed stage action
 

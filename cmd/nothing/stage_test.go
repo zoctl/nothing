@@ -2,11 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +81,111 @@ func TestStageCommand(t *testing.T) {
 	tamper = true
 	if run("-ingress", "a,b") == nil || out.Len() != 0 || calls != 3 {
 		t.Fatal("accepted missing promotion gate")
+	}
+}
+
+func TestStagePublish(t *testing.T) {
+	parent := artifactStore(t)
+	root := filepath.Join(parent, "www")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	const body = "reviewed package"
+	path := write(t, "app.zgap", body)
+	args := []string{"-run", "build-7", "-commit", strings.Repeat("b", 40), "-route", "web", "-host", "files.example.com", "-uid", "12", "-generation", "3"}
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := stageCmd(t.Context(), &out, append(append([]string{"statement"}, args...), path), nil); err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, out.Bytes()))
+	flags := append(append([]string{"publish"}, args...), "-public-key", base64.StdEncoding.EncodeToString(der), "-signature", sig, "-dir", root)
+	run := func(ctx context.Context, file string, extra ...string) error {
+		out.Reset()
+		return stageCmd(ctx, &out, append(append(flags, extra...), file), nil)
+	}
+	clean := func() {
+		t.Helper()
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 || out.Len() != 0 {
+			t.Fatal("published unverified data")
+		}
+		if entries, err := os.ReadDir(parent); err != nil || len(entries) != 1 {
+			t.Fatal("left staging files")
+		}
+	}
+	for _, extra := range [][]string{
+		{"-uid", "13"}, {"-route", "other"}, {"-host", "other.example.com"},
+		{"-public-key", base64.StdEncoding.EncodeToString(der)}, {"-dir", root}, {"-approve", "x"}, {"-signature", sig},
+	} {
+		if run(t.Context(), path, extra...) == nil {
+			t.Fatalf("accepted %s override", extra[0])
+		}
+		clean()
+	}
+	link := filepath.Join(t.TempDir(), "www")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ flag, value string }{
+		{"-dir", link}, {"-dir", "."}, {"-dir", parent + "/../www"}, {"-public-key", "invalid"},
+		{"-signature", base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))},
+	} {
+		bad := slices.Clone(flags)
+		bad[slices.Index(bad, tc.flag)+1] = tc.value
+		out.Reset()
+		if stageCmd(t.Context(), &out, append(bad, path), nil) == nil {
+			t.Fatalf("accepted invalid %s", tc.flag)
+		}
+		clean()
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{write(t, "altered", "tampered package"), path + ".link", root} {
+		if run(t.Context(), file) == nil {
+			t.Fatal("accepted invalid package")
+		}
+		clean()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(run(ctx, path), context.Canceled) {
+		t.Fatal("ignored cancel")
+	}
+	clean()
+	if err := os.Chmod(root, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if run(t.Context(), path) == nil {
+		t.Fatal("accepted group-writable root")
+	}
+	clean()
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("%x.zgap", sha256.Sum256([]byte(body)))
+	if err := run(t.Context(), path); err != nil || out.String() != "https://files.example.com/"+name+"\n" {
+		t.Fatal("publish", err, out.String())
+	}
+	if !errors.Is(run(t.Context(), path), os.ErrExist) || out.Len() != 0 {
+		t.Fatal("overwrote existing package")
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(root, name)
+	if b, err := os.ReadFile(dst); err != nil || string(b) != body {
+		t.Fatal("wrong bytes")
+	}
+	if st, err := os.Lstat(dst); err != nil || st.Mode() != 0444 {
+		t.Fatal("wrong mode")
 	}
 }
 

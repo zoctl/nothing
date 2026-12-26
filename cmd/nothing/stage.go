@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -19,6 +20,8 @@ import (
 )
 
 const stageUsage = `nothing stage statement -run build-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN FILE
+  nothing stage publish -run build-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN
+                        -public-key BASE64 -signature BASE64 -dir ROOT FILE
   nothing stage prepare|attach -run build-N -commit SHA -route NAME -host ARTIFACTS [-signature BASE64] [-ingress NODE,...] [-approve PLAN]`
 
 func stageCmd(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
@@ -33,22 +36,40 @@ func stageCmd(ctx context.Context, out io.Writer, args []string, client func(str
 	fs.StringVar(&p.Commit, "commit", "", "reviewed commit")
 	fs.StringVar(&p.Route, "route", "", "primary-only Route")
 	fs.StringVar(&p.Host, "host", "", "artifact server name")
-	if p.Action == "statement" {
+	once := func(dst *string) func(string) error {
+		return func(v string) error {
+			if *dst != "" || v == "" {
+				return usage
+			}
+			*dst = v
+			return nil
+		}
+	}
+	if p.Action == "statement" || p.Action == "publish" {
+		publish := p.Action == "publish"
 		p.Action = "prepare"
 		uid := fs.Uint64("uid", 0, "Run UID")
 		gen := fs.Uint64("generation", 0, "Workflow generation")
+		var dir string
+		var signer server.StageSigner
+		if publish {
+			fs.Func("signature", "Ed25519 signature", once(&p.Signature))
+			fs.Func("public-key", "trusted Ed25519 public key", once(&signer.PublicKey))
+			fs.Func("dir", "static file root", once(&dir))
+		}
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 || *uid == 0 || *gen == 0 || !p.Valid() {
 			return usage
 		}
-		return stageStatement(ctx, out, server.StagePlan{StageRequest: p, RunUID: *uid, WorkflowGeneration: *gen}, fs.Arg(0))
-	}
-	fs.Func("signature", "Ed25519 signature", func(v string) error {
-		if p.Signature != "" || v == "" {
-			return usage
+		plan := server.StagePlan{StageRequest: p, RunUID: *uid, WorkflowGeneration: *gen}
+		if publish {
+			if dir == "" || signer.PublicKey == "" || p.Signature == "" {
+				return usage
+			}
+			return publishStage(ctx, out, plan, signer, dir, fs.Arg(0))
 		}
-		p.Signature = v
-		return nil
-	})
+		return stageStatement(ctx, out, plan, fs.Arg(0))
+	}
+	fs.Func("signature", "Ed25519 signature", once(&p.Signature))
 	fs.Func("ingress", "reporting ingress nodes", func(v string) error {
 		if p.Ingress != nil {
 			return usage
@@ -56,13 +77,7 @@ func stageCmd(ctx context.Context, out io.Writer, args []string, client func(str
 		p.Ingress = strings.Split(v, ",")
 		return nil
 	})
-	fs.Func("approve", "apply this plan", func(v string) error {
-		if v == "" || p.Approval != "" {
-			return usage
-		}
-		p.Approval = v
-		return nil
-	})
+	fs.Func("approve", "apply this plan", once(&p.Approval))
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || !p.Valid() {
 		return usage
 	}
@@ -101,6 +116,61 @@ func stageStatement(ctx context.Context, out io.Writer, plan server.StagePlan, p
 	}
 	plan.SHA256 = fmt.Sprintf("%x", h.Sum(nil))
 	_, err = out.Write(plan.Statement())
+	return err
+}
+
+// Keep even partial copies outside the served tree. Check the bytes we
+// actually link, not a builder's digest or a path we have to reopen.
+func publishStage(ctx context.Context, out io.Writer, plan server.StagePlan, signer server.StageSigner, root, src string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	parent := filepath.Dir(root)
+	if root == parent || !hookDir(root, 0022) || !hookDir(parent, 0022) {
+		return errors.New("stage publish needs an absolute static root and parent without group or other write access")
+	}
+	d, err := os.Open(root)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	tmp, err := os.MkdirTemp(parent, ".stage-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	stage, err := os.Open(tmp)
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
+	pkg := filepath.Join(tmp, "app.zgap")
+	defer os.Remove(pkg)
+	plan.SHA256, err = copyArtifact(ctx, src, stage, pkg, "")
+	if err != nil {
+		return err
+	}
+	if err := signer.VerifySignature(plan); err != nil {
+		return err
+	}
+	info, err := os.Stat(pkg)
+	if err != nil || info.Size() == 0 {
+		return errors.New("expected a nonempty package")
+	}
+	if err := os.Chmod(pkg, 0444); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name := plan.SHA256 + ".zgap"
+	if err := os.Link(pkg, filepath.Join(root, name)); err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "https://%s/%s\n", plan.Host, name)
 	return err
 }
 

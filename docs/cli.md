@@ -47,6 +47,8 @@ status from one exported Run and posts it only with the preview's approval diges
 [`nothing stage`](workflows.md#stage-a-build) prepares a digest-pinned Service
 and attaches it to a Route with a second approval. `stage statement` hashes
 an artifact offline for [signature verification](workflows.md#require-a-signed-package-statement).
+[`stage publish`](workflows.md#publish-a-signed-package) checks the signature
+and installs a copy under a local static file root.
 [`nothing preview`](workflows.md#pull-request-previews) plans an expiring Service
 and Route for a trusted image offline. Only `-approve DIGEST` creates them.
 

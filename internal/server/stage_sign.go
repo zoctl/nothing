@@ -83,6 +83,12 @@ func (s *StageSigner) verify(p StagePlan) error {
 		}
 		return nil
 	}
+	return s.VerifySignature(p)
+}
+
+// VerifySignature always requires a signed statement, even when used offline.
+// The caller supplies validated statement fields and the actual package digest.
+func (s StageSigner) VerifySignature(p StagePlan) error {
 	if key := s.key(); key == nil || !ed25519.Verify(key, p.Statement(), stageSignature(p.Signature)) {
 		return errors.New("need a valid signature for this build and destination")
 	}

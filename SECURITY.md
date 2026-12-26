@@ -62,7 +62,9 @@ one before anything is made public. Only the latest release is fixed.
 - `stageSigner` requires an independent package signature on the staging
   endpoints, not on direct administrator writes. A signer must verify the
   source and package independently. Keep its private key outside the cluster
-  and never make it available to build jobs.
+  and never make it available to build jobs. For [publication](docs/workflows.md#publish-a-signed-package),
+  pin the public key independently of the builder. Signed packages are
+  still readable by anyone who can fetch them.
 - An optional [backup credential](docs/cli.md#scheduled-backups) can export
   the whole Raft checkpoint over TLS. Secret values stay sealed, but KV,
   specs, outputs and other data can contain credentials in plaintext. Give
