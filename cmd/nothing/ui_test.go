@@ -247,6 +247,41 @@ func TestUIBrowse(t *testing.T) {
 	u.handle(logMsg{id: v.id, data: []byte("late\n")}) // a closed view's: dropped
 }
 
+func TestUIRollbackPins(t *testing.T) {
+	cl := newCluster()
+	o := cl.objs[spec.KindService][0]
+	o.UID, o.Version, o.Generation = 7, 20, 4
+	u, _ := testUI(t, cl)
+	u.root(spec.KindService, "web")
+	cl.asked = nil
+	keys(u, "b", "n", "b")
+	if s := screen(t, u); !strings.Contains(s, "Roll back Service/web g4 to g3 (v20)?") || len(cl.asked) != 0 {
+		t.Fatalf("expected confirmation only: %v\n%s", cl.asked, s)
+	}
+	replacement := o.Clone()
+	replacement.UID, replacement.Version, replacement.Generation = 25, 32, 2
+	u.handle(listMsg{kind: o.Kind, objs: []*spec.Object{replacement}})
+	keys(u, "y")
+	if !slices.Equal(cl.asked, []string{"POST /v1/objects/Service/web/restore/7/20/3"}) {
+		t.Fatal(cl.asked)
+	}
+	for _, change := range []func(*spec.Object){
+		func(o *spec.Object) { o.Generation = 1 },
+		func(o *spec.Object) { o.UID = 0 },
+		func(o *spec.Object) { o.Version = 0 },
+		func(o *spec.Object) { o.PreviewUntil = time.Now().Add(time.Hour) },
+		func(o *spec.Object) { o.Owner = "Run/build" },
+	} {
+		bad := o.Clone()
+		change(bad)
+		u.handle(listMsg{kind: o.Kind, objs: []*spec.Object{bad}})
+		keys(u, "b")
+		if u.confirm != nil || len(cl.asked) != 1 {
+			t.Fatal("offered an unchecked rollback")
+		}
+	}
+}
+
 func TestUIActions(t *testing.T) {
 	cl := newCluster()
 	u, logs := testUI(t, cl)

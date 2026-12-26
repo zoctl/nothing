@@ -10,11 +10,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
 )
+
+// RestorePath pins a rollback to the reviewed object. Callers must not fall
+// back to /rollback if an older server doesn't recognize the path.
+func RestorePath(kind, name string, uid, version, generation uint64) (string, error) {
+	if !slices.Contains(spec.Applied, kind) || kind == spec.KindSecret || spec.ValidName(name, 63) != nil || uid == 0 || version == 0 || generation == 0 {
+		return "", errors.New("expected a non-Secret applied object and positive UID, version and target generation")
+	}
+	return fmt.Sprintf("/v1/objects/%s/%s/restore/%d/%d/%d", kind, name, uid, version, generation), nil
+}
 
 // Error is a non-2xx answer.
 type Error struct {

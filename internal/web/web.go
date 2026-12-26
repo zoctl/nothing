@@ -282,10 +282,8 @@ func (a change) request() (string, string, any, error) {
 		case "delete":
 			return "DELETE", p, nil, nil
 		case "rollback":
-			if a.UID == 0 || a.Version == 0 || a.Generation == 0 {
-				return "", "", nil, invalid
-			}
-			return "POST", fmt.Sprintf("%s/restore/%d/%d/%d", p, a.UID, a.Version, a.Generation), nil, nil
+			path, err := api.RestorePath(k, n, a.UID, a.Version, a.Generation)
+			return "POST", path, nil, err
 		}
 	}
 	switch k + "/" + a.Action {

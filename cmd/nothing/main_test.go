@@ -36,6 +36,52 @@ func TestSupervisorSlotFlags(t *testing.T) {
 	}
 }
 
+func TestRollbackPins(t *testing.T) {
+	var calls int
+	var path string
+	var code int
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "POST" || r.URL.RequestURI() != path {
+			t.Errorf("unexpected %s %s, want POST %s", r.Method, r.URL, path)
+		}
+		if code != 200 {
+			http.Error(w, "restore unavailable", code)
+			return
+		}
+		w.Write([]byte(`{"ref":"Service/web","generation":5}`))
+	})
+	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	for _, args := range []string{
+		"svc web -uid 7 -version 20", "svc web -uid 7 -to 2", "svc web -version 20 -to 2",
+		"svc web -uid 0", "svc web -version=0 -to 2", "svc web -uid 7 -version 20 -to 0",
+		"svc ../web -uid 7 -version 20 -to 2", "secret web -uid 7 -version 20 -to 2",
+	} {
+		if err := rollback(t.Context(), &out, c, strings.Fields(args)); err == nil || calls != 0 {
+			t.Fatal("accepted", args)
+		}
+	}
+	for _, tc := range []struct{ args, path string }{
+		{"svc web", "/v1/objects/svc/web/rollback?generation=0"},
+		{"svc web -to 2", "/v1/objects/svc/web/rollback?generation=2"},
+		{"-uid 7 svc web -version 20 -to 2", "/v1/objects/Service/web/restore/7/20/2"},
+	} {
+		for _, code = range []int{200, 404, 409} {
+			out.Reset()
+			path, calls = tc.path, 0
+			err := rollback(t.Context(), &out, c, strings.Fields(tc.args))
+			want := ""
+			if code == 200 {
+				want = "Service/web rolled back, now generation 5\n"
+			}
+			if (err == nil) != (code == 200) || calls != 1 || out.String() != want {
+				t.Fatalf("%s: %d: %d calls, output %q, err %v", tc.args, code, calls, out.String(), err)
+			}
+		}
+	}
+}
+
 func TestCanaryPromote(t *testing.T) {
 	var calls int
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

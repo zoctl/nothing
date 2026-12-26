@@ -22,7 +22,7 @@ nothing top                     # htop for the cluster
 nothing dns-check -resolver 10.0.0.53:53 primary.pg.nothing  # docs/network.md
 nothing ui                      # move around the cluster, as k9s
 nothing web -socket /run/operator/ui.sock -origin https://ops.example.com  # docs/web.md
-nothing rollback service web
+nothing rollback service web    # previous spec by name, without a version check
 nothing node drain node2
 nothing node gc -dry node2       # unused images and finished instances' files it would remove
 nothing secret set web databaseURL < url.txt   # one value, the rest kept
@@ -98,13 +98,36 @@ instances, a schedule's jobs, a workflow's runs, a run's jobs, an
 instance's log) and Esc comes back. `d`
 shows an object's YAML with its history, `l` an instance's log as it
 comes (`s` the next sidecar, `w` wraps, `/` searches), `ctrl-d` deletes
-and `b` rolls back after asking, `c` `u` and `r` cordon, uncordon and
+and `b` asks before [rolling back](#checked-rollback) the selected version
+one generation. `c` `u` and `r` cordon, uncordon and
 drain a node, `t` runs a schedule's job or starts a workflow's run, `s`
 cancels a run or a job after asking and `x` reveals a secret.
 Instances and nodes have CPU and memory columns from `/v1/top`;
 `N` `A` `C` `M` sort by name, age, CPU and memory. `?` lists the keys.
 It needs no module past the standard library: the terminal is set raw
 and drawn with escape codes.
+
+## Checked rollback
+
+```sh
+nothing get service web -o json
+nothing rollback service web -to 3 -uid 7 -version 20
+```
+
+Read `uid` and `version` from the object and choose a `generation` from
+its `history`. The example restores the spec of generation 3 only if the
+Service still has UID 7 and version 20. A replacement or any write, even
+a status update, invalidates that review. Read the object again before
+retrying. Supplying either pin requires both and a positive `-to`.
+
+`nothing ui` uses the same check. Press `b` on a list row to see the
+source and target generations and version. Confirmation uses that version
+even if the list refreshes. Both clients require servers with the
+[restore endpoint](api.md) and never retry a checked request as unchecked.
+
+Without either pin, `nothing rollback KIND NAME [-to GEN]` still targets
+by name. Omitting `-to` restores the preceding spec. A [rollback](objects.md)
+creates a new generation, not a restore of data or dependent objects.
 
 ## Check permissions
 

@@ -94,8 +94,9 @@ Only schedulable nodes participate at admission. This isn't an offline
 queue or an exactly-once guarantee. Use idempotent commands, `retries: 0`
 for disruptive changes, and check recovery before returning success.
 
-Each change of a spec is a new generation; `rollback` applies an earlier
-one's spec as the next generation. A rollout with nowhere to surge to (a
+Each spec change starts a new generation. Use a [checked rollback](cli.md#checked-rollback)
+to apply an earlier spec as the next generation only if the object is
+unchanged since review. A rollout with nowhere to surge to (a
 fixed port or `spread: node` with the old instances on every node that
 fits) replaces them in place instead, one at a time, whatever
 `unavailable` says, unless that would break `minAvailable`.

@@ -48,7 +48,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing edit [-dry] KIND NAME          edit live YAML (also KIND/NAME)
   nothing delete KIND NAME | -f FILE...  delete objects
   nothing delete KIND -l a=b             delete every object of the kind with the labels
-  nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
+  nothing rollback KIND NAME [-to GEN [-uid U -version V]]   restore an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
   nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
@@ -309,19 +309,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		c.HTTP.Timeout = 10 * time.Second
 		return autoscale(ctx, out, c, args)
 	case "rollback":
-		fs := flag.NewFlagSet("rollback", flag.ExitOnError)
-		to := fs.Uint64("to", 0, "generation (the one before when 0)")
-		rest := parse(fs, args)
-		if len(rest) != 2 {
-			return errors.New("usage: nothing rollback KIND NAME [-to GEN]")
-		}
-		var r server.ApplyResult
-		path := "/v1/objects/" + url.PathEscape(rest[0]) + "/" + url.PathEscape(rest[1]) + "/rollback?generation=" + strconv.FormatUint(*to, 10)
-		if err := cli().Do(ctx, http.MethodPost, path, nil, &r); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "%s rolled back, now generation %d\n", r.Ref, r.Generation)
-		return nil
+		return rollback(ctx, out, cli(), args)
 	case "logs":
 		return logs(ctx, out, os.Stderr, cli(), args)
 	case "run":
@@ -491,6 +479,41 @@ func printApply(out io.Writer, rs []server.ApplyResult, dry bool) error {
 		}
 		fmt.Fprintf(out, "%s %s%s\n", r.Ref, r.Action, suffix)
 	}
+	return nil
+}
+
+func rollback(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
+	fs := flag.NewFlagSet("rollback", flag.ExitOnError)
+	to := fs.Uint64("to", 0, "target generation (previous spec if unpinned and 0)")
+	uid := fs.Uint64("uid", 0, "reviewed object UID, requires -version and -to")
+	version := fs.Uint64("version", 0, "reviewed object version, requires -uid and -to")
+	rest := parse(fs, args)
+	if len(rest) != 2 {
+		return errors.New("usage: nothing rollback KIND NAME [-to GEN [-uid U -version V]]")
+	}
+	// Even an explicit zero requests a checked restore, never a blind write.
+	checked := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "uid" || f.Name == "version" {
+			checked = true
+		}
+	})
+	var path string
+	if checked {
+		kind, _ := spec.KnownKind(rest[0])
+		var err error
+		path, err = api.RestorePath(kind, rest[1], *uid, *version, *to)
+		if err != nil {
+			return err
+		}
+	} else {
+		path = "/v1/objects/" + url.PathEscape(rest[0]) + "/" + url.PathEscape(rest[1]) + "/rollback?generation=" + strconv.FormatUint(*to, 10)
+	}
+	var r server.ApplyResult
+	if err := c.Do(ctx, http.MethodPost, path, nil, &r); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s rolled back, now generation %d\n", r.Ref, r.Generation)
 	return nil
 }
 

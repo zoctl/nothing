@@ -572,13 +572,25 @@ func (u *ui) listKey(v *uiView, k string) {
 			return flashMsg{text: ref + " deleted", err: err}
 		})
 	case "b":
-		if slices.Contains(spec.Applied, o.Kind) {
-			u.ask("Roll "+ref+" back to its last spec?", func() any {
-				var r server.ApplyResult
-				err := u.call(http.MethodPost, "/v1/objects/"+url.PathEscape(o.Kind)+"/"+url.PathEscape(o.Name)+"/rollback", nil, &r)
-				return flashMsg{text: fmt.Sprintf("%s rolled back, now generation %d", ref, r.Generation), err: err}
-			})
+		if !slices.Contains(spec.Applied, o.Kind) || o.Kind == spec.KindSecret {
+			return
 		}
+		if o.Owner != "" || !o.PreviewUntil.IsZero() || o.Generation < 2 {
+			u.say("No previous user-applied spec for "+ref, false)
+			return
+		}
+		// List replies can replace the selection while the prompt is open.
+		path, err := api.RestorePath(o.Kind, o.Name, o.UID, o.Version, o.Generation-1)
+		if err != nil {
+			u.say(err.Error(), false)
+			return
+		}
+		q := fmt.Sprintf("Roll back %s g%d to g%d (v%d)?", ref, o.Generation, o.Generation-1, o.Version)
+		u.ask(q, func() any {
+			var r server.ApplyResult
+			err := u.call(http.MethodPost, path, nil, &r)
+			return flashMsg{text: fmt.Sprintf("%s rolled back, now generation %d", ref, r.Generation), err: err}
+		})
 	case "t":
 		if o.Kind == spec.KindSchedule {
 			u.spawn(func() any {
@@ -1096,7 +1108,7 @@ func (u *ui) hints() []uiHint {
 		case spec.KindSecret:
 			h = append(h, uiHint{"x", "reveal"})
 		}
-		if slices.Contains(spec.Applied, v.kind) {
+		if slices.Contains(spec.Applied, v.kind) && v.kind != spec.KindSecret {
 			h = append(h, uiHint{"b", "rollback"})
 		}
 		h = append(h, uiHint{"ctrl-d", "delete"}, uiHint{"/", "filter"}, uiHint{":", "kind"})
@@ -1612,7 +1624,7 @@ Lists
   a                instances: show finished ones too, or not
   N A C M          sort by name, age (newest first), CPU or memory; again reverses
   ctrl-d           delete (asks first); an instance's owner makes another
-  b                roll back to the spec before (asks first)
+  b                roll back this version to the preceding spec (asks first)
   c u r            nodes: cordon, uncordon, drain (drain asks first)
   t                schedules: run the job now
   x                secrets: reveal the values
