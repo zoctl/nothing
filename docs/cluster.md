@@ -90,7 +90,8 @@ On Linux, set `requireEmptyCgroup: true` in `agent.yaml` to require a
 working cgroup v2 setup. Don't combine it with `cgroup: off`. Upgrade
 both parts before adding the key: older versions reject unknown fields.
 
-The supervisor still tries to stop leftover runs on startup. After that
+Except during a [trial](#try-a-supervisor-once), the supervisor still
+tries to stop leftover runs on startup. After that
 sweep it requires `populated 0` in the node's `cgroup.events` before the
 first heartbeat, assignment watch or offline start. If the subtree is
 still populated or the check fails, the supervisor exits with an error.
@@ -105,6 +106,7 @@ idle. A failed check defers the upgrade until a later watch.
 Keep the node name and cgroup path stable. This checks only that subtree
 at the time of the read, not other paths, runtimes or hosts. It doesn't
 fence another supervisor or adopt a running workload.
+
 ## Upgrade an idle supervisor
 
 On Linux, to let an idle supervisor pick up the next installed version,
@@ -138,6 +140,71 @@ settings-only change still needs a manual restart.
 See [`nothing upgrade status`](cli.md#upgrade-status) for the versions and
 last reported wait on each node. The optional Node status field
 `idleUpgrade` comes from the supervisor, not the control process.
+
+## Try a supervisor once
+
+On a Linux split node you can keep a known-good supervisor and give a
+replacement one startup attempt. If it exits before acceptance, systemd
+starts the previous binary. This is an alternative to `NOTHING_UPGRADE_IDLE`,
+not an automatic restart. It doesn't protect running workloads. Cordon the
+node, drain it if necessary and verify it has no unfinished or lost
+assignments, including `every` Services, **before** restarting. A normal
+stop ends runs and a fallback does the usual startup sweep.
+
+Use cluster TLS without `plain`, the full node credential and
+`requireEmptyCgroup: true`. Keep the same config, node identity, cgroup,
+data and runtime paths across both versions. Verify both builds and keep
+a separate trusted copy of `nothing` as the launcher. The launcher and
+candidate must support slots. Neither the control service nor zgap manages
+these files.
+
+1. As the service user, make a persistent `0700` directory on an executable
+   local filesystem with trusted parents, separate from the agent data and
+   runtime directories. Only the operator and the unit may write there.
+   Copy the known-good binary into it as a regular file named by its
+   lowercase SHA-256 digest, mode `0500`. Write that digest alone to
+   `current` (regular file, mode `0600`, optional final newline). The
+   digest checks the copy, not its provenance. Never edit a binary in place.
+2. Keep `Restart=always`, unset `NOTHING_UPGRADE_IDLE` and override the
+   supervisor unit's command. For example, with the launcher installed at
+   `/usr/local/libexec/nothing-launcher`:
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/usr/local/libexec/nothing-launcher agent -part supervisor -slots /var/lib/nothing-slots -config /etc/nothing/agent.yaml
+   ```
+
+   Reload systemd and verify a start from `current` first. The launcher
+   uses `exec` so the PID and any systemd listeners stay with the process.
+3. To try a candidate, install it the same way under its own digest. Write
+   a fresh marker like `current` and rename it to `next` in that directory.
+   Any subsequent start, including a reboot, consumes it. Restart the unit
+   once. Use one unit and one operator. Don't stage another trial or change
+   any slot files during startup. Never invoke the internal `-trial` flag.
+
+The launcher checks `current`, renames `next` to `attempt` and syncs the
+folder before checking and executing the candidate. Without `next` it
+always runs `current`, even if `attempt` remains. A missing or invalid
+`current` stops startup. Check permissions, free space and systemd start
+limits if the unit won't restart.
+
+After listener setup, the candidate checks for an empty cgroup and no
+saved offline work. It requests a full leader watch (5s per server, 15s
+total), checks the cordon, address, previous runtimes and assignments,
+then checks the cgroup again. It doesn't sweep, heartbeat, replay an offline
+plan or reconcile this probe. This is a startup check, not a quorum lock or
+a reservation. On success it rechecks the running image, renames `attempt`
+to `current`, syncs the folder and starts normal operation with a fresh
+watch. The rename is the acceptance point. A hang, disk failure, failure
+after acceptance or incompatible config may require manual intervention.
+
+Check `journalctl -u nothing-supervisor`, `current`, `nothing upgrade status`
+and node health before uncordoning. A leftover `attempt` is not a retry
+request. Keep the old binary for a manual rollback. To switch back after
+acceptance, stop the supervisor and any socket unit on the emptied node,
+replace `current` atomically with the old digest, ensure there's no `next`
+and start the units again.
 
 ## Keep DNS and ingress sockets open
 

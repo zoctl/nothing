@@ -205,3 +205,120 @@ func TestUpgradeIdleChecks(t *testing.T) {
 	a.cfg.ControlVersion = ""
 	state("")
 }
+
+func TestSupervisorTrial(t *testing.T) {
+	for _, tc := range []string{"offline", "unreachable", "timeout", "zero", "unchanged", "delta", "missing", "duplicate", "other address", "not cordoned", "lost runtime", "populated", "lost", "running", "write failed", "ok"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "n1", UID: 1, Version: 2}, Spec: spec.NodeSpec{Unschedulable: true}, Status: spec.NodeStatus{Address: "n1:4650", Runtimes: []string{spec.RuntimeExec}}}
+				in := protectedService()
+				in.Status.Phase = spec.PhaseStopped
+				probe := Watch{Index: 10}
+				populated := "0"
+				switch tc {
+				case "zero":
+					probe.Index = 0
+				case "unchanged":
+					probe.Unchanged = true
+				case "delta":
+					probe.Delta = true
+				case "missing":
+					n.Name = "elsewhere"
+				case "duplicate":
+					probe.Objects = append(probe.Objects, n.Object())
+				case "other address":
+					n.Status.Address = "n2:4650"
+				case "not cordoned":
+					n.Spec.Unschedulable = false
+				case "lost runtime":
+					n.Status.Runtimes = []string{spec.RuntimeContainerd}
+				case "populated":
+					populated = "1"
+				case "lost":
+					in.Status.Phase = spec.PhaseLost
+				case "running":
+					in.Status.Phase = spec.PhaseRunning
+				}
+				probe.Objects = append(probe.Objects, n.Object(), in.Object())
+				accepted := false
+				var attempts, watches, syncs int
+				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != "GET" {
+						if !accepted {
+							t.Error("wrote before acceptance", r.URL)
+						}
+						return
+					}
+					watches++
+					if r.URL.RequestURI() != watchPath+"&index=0&bootstrap=1" {
+						t.Error("not a full leader request", r.URL)
+					}
+					if tc == "populated" || tc == "offline" {
+						t.Error("watched with local work")
+					}
+					if watches == 1 {
+						if accepted {
+							t.Error("accepted before first watch")
+						}
+						switch tc {
+						case "timeout":
+							// A late success must not outlive the whole trial budget.
+							time.Sleep(16 * time.Second)
+						case "unreachable":
+							http.Error(w, "unavailable", 503)
+							return
+						}
+						json.NewEncoder(w).Encode(probe)
+						return
+					}
+					if !accepted {
+						t.Error("normal watch before acceptance")
+					}
+					json.NewEncoder(w).Encode(Watch{Index: 11, Objects: []*spec.Object{n.Object()}})
+				})
+				a := upgradeAgent(t, h)
+				a.cfg.Address = "n1:4650"
+				a.cfg.UpgradeIdle = nil
+				a.cfg.RequireEmptyCgroup = true
+				if tc == "offline" {
+					if err := os.WriteFile(filepath.Join(a.cfg.DataDir, "offline.json"), []byte(`[{}]`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cg, err := newCgroups(fakeCgroups(t, "cpu"), "/nothing", "n1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.cg = cg
+				if err := cgwrite(filepath.Join(cg.mount, cg.base), "cgroup.events", "populated "+populated+"\n"); err != nil {
+					t.Fatal(err)
+				}
+				a.cfg.AcceptTrial = func(context.Context) error {
+					attempts++
+					if tc == "write failed" {
+						return fmt.Errorf("slot unavailable")
+					}
+					accepted = true
+					return nil
+				}
+				a.cfg.OnSync = func(objs []*spec.Object) {
+					syncs++
+					if !accepted || len(objs) != 1 {
+						t.Error("reconciled probe")
+					}
+					cancel()
+				}
+				err = a.Run(ctx)
+				if tc == "ok" {
+					if err != nil || !accepted || attempts != 1 || watches != 2 || syncs != 1 {
+						t.Fatalf("%v accepted=%v attempts=%d watches=%d syncs=%d", err, accepted, attempts, watches, syncs)
+					}
+				} else if err == nil || accepted || syncs != 0 || watches > 1 || (attempts == 1) != (tc == "write failed") || ctx.Err() != nil {
+					t.Fatalf("%v accepted=%v attempts=%d watches=%d syncs=%d", err, accepted, attempts, watches, syncs)
+				}
+			})
+		})
+	}
+}

@@ -52,7 +52,9 @@ type Config struct {
 	InstalledVersion func(control string) string
 	// UpgradeIdle is set only on a split supervisor managed by a restarter.
 	// It confirms that the local control process runs the installed file.
-	UpgradeIdle          func() bool
+	UpgradeIdle func() bool
+	// AcceptTrial commits the supervisor slot before any work starts.
+	AcceptTrial          func(context.Context) error
 	ReportSecretVersions bool
 
 	// Cgroup is where instances' cgroups go on Linux, like /nothing: a
@@ -346,11 +348,18 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(a.cfg.DataDir, "instances"), 0o711); err != nil {
 		return err
 	}
-	// Nothing runs here yet: what's in the cgroups is an earlier agent's.
-	a.cg.sweep()
-	if a.cfg.RequireEmptyCgroup {
-		if err := a.cg.checkEmpty(); err != nil {
-			return fmt.Errorf("requireEmptyCgroup: startup sweep: %w", err)
+	// A trial must find an empty node, not kill processes to make it one.
+	if a.cfg.AcceptTrial != nil {
+		if err := a.confirmTrial(ctx); err != nil {
+			return fmt.Errorf("supervisor trial: %w", err)
+		}
+	} else {
+		// Nothing runs here yet: what's in the cgroups is an earlier agent's.
+		a.cg.sweep()
+		if a.cfg.RequireEmptyCgroup {
+			if err := a.cg.checkEmpty(); err != nil {
+				return fmt.Errorf("requireEmptyCgroup: startup sweep: %w", err)
+			}
 		}
 	}
 	beat, stopBeat := context.WithCancel(context.WithoutCancel(ctx))
@@ -521,7 +530,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		var w Watch
 		confirm := refresh != 0 || strictRouting
 		leader := high == 0 || confirm
-		path := fmt.Sprintf("/v1/watch?kinds=Node,Instance,Secret,Config,Route&index=%d", index)
+		path := fmt.Sprintf(watchPath+"&index=%d", index)
 		if leader {
 			path += "&bootstrap=1"
 		}

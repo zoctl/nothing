@@ -8,10 +8,83 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 )
+
+const watchPath = "/v1/watch?kinds=Node,Instance,Secret,Config,Route"
+
+func (a *Agent) noOfflinePlan() bool {
+	data, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "offline.json"))
+	return errors.Is(err, os.ErrNotExist) || (err == nil && string(data) == "null")
+}
+
+// confirmTrial probes bootstrap without reconciling the result. After
+// acceptance the normal watcher starts from scratch, not from this sample.
+func (a *Agent) confirmTrial(ctx context.Context) error {
+	if err := a.cg.checkEmpty(); err != nil {
+		return err
+	}
+	if !a.noOfflinePlan() {
+		return errors.New("cannot rule out an offline plan")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var raw json.RawMessage
+	if err := a.cfg.API.DoWithin(ctx, 5*time.Second, http.MethodGet, watchPath+"&index=0&bootstrap=1", nil, &raw); err != nil {
+		return errors.New("leader watch unavailable")
+	}
+	var w Watch
+	if json.Unmarshal(raw, &w) != nil || w.Index == 0 || w.Unchanged || w.Delta || len(w.Live) != 0 {
+		return errors.New("expected a full leader watch")
+	}
+	var found bool
+	for _, o := range w.Objects {
+		if o == nil || o.Name == "" || o.UID == 0 || o.Version == 0 {
+			return errors.New("invalid watch object")
+		}
+		switch o.Kind {
+		case spec.KindNode:
+			if o.Name != a.cfg.Name {
+				continue
+			}
+			n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
+			if err != nil || found || !n.Spec.Unschedulable || n.Status.Address != a.cfg.Address {
+				return errors.New("expected one cordoned node at this address")
+			}
+			runtimes := a.RuntimeNames()
+			if len(runtimes) == 0 {
+				return errors.New("no runtimes available")
+			}
+			for _, rt := range n.Status.Runtimes {
+				if !slices.Contains(runtimes, rt) {
+					return errors.New("previous runtime unavailable")
+				}
+			}
+			found = true
+		case spec.KindInstance:
+			in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+			if err != nil || in.Spec.Node == "" {
+				return errors.New("invalid watched instance")
+			}
+			if in.Spec.Node == a.cfg.Name && (!in.Status.Terminal() || in.Status.Phase == spec.PhaseLost) {
+				return errors.New("unfinished or lost assignment")
+			}
+		}
+	}
+	if !found {
+		return errors.New("node missing from leader watch")
+	}
+	if err := a.cg.checkEmpty(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.cfg.AcceptTrial(ctx)
+}
 
 // upgradeIdle runs only on the watch goroutine, between syncs. Returning
 // true ends that goroutine: later assignments wait for the next supervisor.
@@ -31,8 +104,7 @@ func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
 	}
 	// A failed attempt to clear the offline plan must not permit a stale
 	// assignment to start if the cluster goes away during the restart.
-	data, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "offline.json"))
-	if !errors.Is(err, os.ErrNotExist) && (err != nil || string(data) != "null") {
+	if !a.noOfflinePlan() {
 		a.upgradeWait.Store(spec.UpgradePlan)
 		return false
 	}

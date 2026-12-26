@@ -23,6 +23,19 @@ func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
+func TestSupervisorSlotFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"-slots", "dir"}, {"-part", "control", "-slots", "dir"},
+		{"-part", "supervisor", "-slots="}, {"-part", "supervisor", "-trial="},
+		{"-part", "supervisor", "-slots", "dir", "-trial", "dir"},
+	} {
+		err := dispatch(t.Context(), &bytes.Buffer{}, "agent", append([]string{"-config", "missing.yaml"}, args...))
+		if err == nil || !strings.Contains(err.Error(), "-slots DIR") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
 func TestCanaryPromote(t *testing.T) {
 	var calls int
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

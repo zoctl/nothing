@@ -39,7 +39,8 @@ var version = "dev"
 
 const usage = `nothing: one binary that runs services, jobs and workflows across a cluster.
 
-  nothing agent [-config FILE]           run this node's agent (/etc/nothing/agent.yaml)
+  nothing agent [-config FILE] [-part control|supervisor]   run this node's agent
+  nothing agent -part supervisor -slots DIR [-config FILE]  start a pinned Linux supervisor
   nothing apply [-dry] -f FILE|DIR|-...  create or change what the YAML describes
   nothing check -f FILE|DIR|-...         check YAML without a cluster
   nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
@@ -191,7 +192,27 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		fs := flag.NewFlagSet("agent", flag.ExitOnError)
 		path := fs.String("config", "/etc/nothing/agent.yaml", "agent config file")
 		part := fs.String("part", "", "control or supervisor (default: both)")
-		parse(fs, args)
+		slots := fs.String("slots", "", "private Linux supervisor slot directory")
+		trial := fs.String("trial", "", "internal: confirm a one-shot supervisor trial")
+		fs.Parse(args)
+		if fs.NArg() != 0 {
+			return errors.New("agent takes flags only")
+		}
+		var slotFlags int
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "slots" || f.Name == "trial" {
+				slotFlags++
+			}
+		})
+		if slotFlags != 0 {
+			if *part != "supervisor" || slotFlags != 1 || (*slots == "" && *trial == "") {
+				return errors.New("use -slots DIR only with -part supervisor and without -trial")
+			}
+			if *slots != "" {
+				return agent.LaunchSupervisor(*slots, *path)
+			}
+			return agent.RunTrial(ctx, *trial, *path, version)
+		}
 		cfg, err := agent.Load(*path)
 		if err != nil {
 			return err

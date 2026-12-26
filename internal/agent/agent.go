@@ -486,6 +486,10 @@ func Run(ctx context.Context, c *Config, version string) error {
 // RunPart lets systemd keep the workload supervisor running across changes
 // to the API, Raft and controllers. Standalone agents still run both.
 func RunPart(ctx context.Context, c *Config, version, part string) error {
+	return runPart(ctx, c, version, part, nil)
+}
+
+func runPart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error) error {
 	if part != "" && part != "control" && part != "supervisor" {
 		return fmt.Errorf("unknown agent part %q", part)
 	}
@@ -591,6 +595,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 			Pressure:             c.Pressure,
 			RequireEmptyCgroup:   c.RequireEmptyCgroup,
 			ReportSecretVersions: c.ReportSecretVersions,
+			AcceptTrial:          acceptTrial,
 		}
 		if c.Cgroup == "off" {
 			ncfg.Cgroup = ""

@@ -481,7 +481,10 @@ last reported versions. `-` means unknown. `versions match` compares
 labels on one ready node, not checksums, cluster health or a desired tag.
 `IDLE UPGRADE` is the split supervisor's last local check, or `manual`
 when [idle upgrades](cluster.md#upgrade-an-idle-supervisor) are off.
-Older nodes and standalone agents don't report that field.
+Older nodes and standalone agents don't report that field. With
+[supervisor slots](cluster.md#try-a-supervisor-once), `INSTALLED` refers
+to the executing slot, not the launcher or a staged candidate. Check the
+unit journal and the slot directory for the result of a trial.
 
 For a supervisor still on the old version, `STATUS` explains the wait.
 For unfinished or lost assignments, check the node's instances, including
