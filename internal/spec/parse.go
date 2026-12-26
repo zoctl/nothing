@@ -487,6 +487,26 @@ func (t *Template) validate(job bool) error {
 			return errors.New("placement.affinity.mode must be near or avoid")
 		}
 	}
+	if rules := t.Placement.Topology; rules != nil {
+		if job || len(rules) == 0 || len(rules) > 8 {
+			return errors.New("placement.topology requires 1 to 8 Service spread rules")
+		}
+		seen := map[string]bool{}
+		for _, r := range rules {
+			if !ValidLabelKey(r.Key) || seen[r.Key] || slices.Contains(t.Placement.DomainKeys(), r.Key) {
+				return fmt.Errorf("placement.topology: invalid or repeated key %q", r.Key)
+			}
+			seen[r.Key] = true
+			if len(r.Values) < 2 || len(r.Values) > 32 || r.MaxSkew < 1 || r.MaxSkew > 10000 {
+				return fmt.Errorf("placement.topology %s: need 2 to 32 values and maxSkew from 1 to 10000", r.Key)
+			}
+			for i, value := range r.Values {
+				if !ValidLabelKey(value) || slices.Contains(r.Values[:i], value) {
+					return fmt.Errorf("placement.topology %s: invalid or repeated value %q", r.Key, value)
+				}
+			}
+		}
+	}
 	if keys := t.Placement.FailureDomains; keys != nil {
 		if t.Placement.FailureDomain != "" || len(keys) == 0 || len(keys) > 8 {
 			return errors.New("placement.failureDomains requires 1 to 8 labels without failureDomain")
@@ -621,6 +641,9 @@ func (s *ServiceSpec) validate() error {
 	}
 	if len(s.Placement.Avoid) != 0 && (s.Every || s.Stable || s.Offline) {
 		return errors.New("placement.avoid conflicts with every, stable or offline")
+	}
+	if len(s.Placement.Topology) > 0 && (s.Every || s.Stable || s.Offline || s.Rebalance != nil) {
+		return errors.New("placement.topology conflicts with every, stable, offline or rebalance")
 	}
 	if s.Offline {
 		name := s.Placement.Nodes["name"]

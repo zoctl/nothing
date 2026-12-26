@@ -108,6 +108,12 @@ func pendingRecovery(s *spec.Service) int {
 // replicas keeps Replicas instances anywhere, rolling a new generation
 // in with surge and unavailable like a Kubernetes Deployment.
 func (v *View) replicas(s *spec.Service) string {
+	if len(s.Spec.Placement.Topology) > 0 {
+		s.Status.Moving = ""
+		if v.incomplete {
+			return "waiting for complete topology inventory"
+		}
+	}
 	n := s.Spec.ReplicaCount()
 	surge, unavailable, minReady := s.Spec.RolloutPolicy()
 	var cur, old []*spec.Instance
@@ -172,6 +178,7 @@ func (v *View) replicas(s *spec.Service) string {
 	}
 	sortForStop(v, old, minReady, s.Spec.Placement.Prefer)
 	for len(old) > 0 {
+		v.pickTopologyStop(s, old, minReady)
 		in := old[0]
 		ready := v.ready(in, minReady)
 		if ready && readyCount-1 < n-unavailable {
@@ -194,7 +201,7 @@ func (v *View) replicas(s *spec.Service) string {
 			msg = ""
 		}
 	}
-	if len(old) == 0 && msg == "" {
+	if len(old) == 0 && msg == "" && len(s.Spec.Placement.Topology) == 0 {
 		in := v.moveToPreferred(s, cur, n, minReady)
 		if in == nil && len(cur) == n && s.Spec.Rebalance == nil {
 			in = v.rebalance(s, cur, minReady)
@@ -214,7 +221,9 @@ func (v *View) replicas(s *spec.Service) string {
 			reason = "moved"
 		}
 		sortForStop(v, cur, minReady, s.Spec.Placement.Prefer)
-		for _, in := range cur[:len(cur)-n] {
+		for i := 0; i < len(cur)-n; i++ {
+			v.pickTopologyStop(s, cur[i:], minReady)
+			in := cur[i]
 			if !v.disrupt(in, reason) {
 				return msg
 			}
@@ -428,6 +437,44 @@ func (v *View) balance() *balance {
 		}
 	}
 	return b
+}
+
+// Among equally ready copies, retire one from the fullest domains. Recount
+// after each stop, preserving sortForStop's order on ties. Multiple rules can
+// conflict; this is a preference, never a reason to block a scale-down.
+func (v *View) pickTopologyStop(s *spec.Service, ins []*spec.Instance, minReady time.Duration) {
+	rules := s.Spec.Placement.Topology
+	if len(rules) == 0 || len(ins) < 2 {
+		return
+	}
+	counts := v.topologyCounts(s.Ref(), rules)
+	ready := v.ready(ins[0], minReady)
+	best, score := 0, -1
+	for i, in := range ins {
+		if v.ready(in, minReady) != ready {
+			break
+		}
+		n := v.Nodes[in.Spec.Node]
+		if n == nil {
+			continue
+		}
+		labels := NodeLabels(n)
+		total := 0
+		for _, rule := range rules {
+			value := labels[rule.Key]
+			if !slices.Contains(rule.Values, value) {
+				total += len(v.Instances) + 1
+				continue
+			}
+			total += counts.all[domainValue{rule.Key, value}]
+		}
+		if total > score {
+			best, score = i, total
+		}
+	}
+	in := ins[best]
+	copy(ins[1:best+1], ins[:best])
+	ins[0] = in
 }
 
 // sortForStop orders instances of one owner by how little stopping them

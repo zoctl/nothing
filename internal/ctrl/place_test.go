@@ -122,6 +122,145 @@ func TestPortsRunOut(t *testing.T) {
 	}
 }
 
+func TestTopologySpread(t *testing.T) {
+	s := newSim(t, "missing")
+	for name, rack := range map[string]string{"a": "east", "b": "east", "c": "east", "d": "west", "x": "unknown"} {
+		s.node(name, map[string]string{"rack": rack})
+	}
+	s.apply(`kind: Service
+name: web
+spec:
+  replicas: 4
+  placement:
+    spread: node
+    prefer: {rack: east}
+    topology: [{key: rack, values: [east, west], maxSkew: 1}]
+  run: {exec: web}
+`)
+	s.tick(time.Second)
+	if got := nodesOf(s.instances("Service/web")); got != "a,d,b" {
+		t.Fatalf("placements %s", got)
+	}
+	v, errs := Load(s.st)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now
+	tmpl := &v.Services["web"].Spec.Template
+	trace := v.ExplainPlacement("Service/web", tmpl, false)
+	if len(trace) != 6 || trace[2].Rejected != "topology rack=east would exceed maxSkew 1" || trace[2].Hint == "" || trace[4].Rejected != "missing or unlisted topology label rack" || trace[5].Rejected != trace[4].Rejected {
+		t.Fatal(trace)
+	}
+	tmpl.Placement.Topology[0].MaxSkew = 2
+	if node, _, _ := v.place("Service/web", tmpl); node != "c" {
+		t.Fatal("larger skew should admit c", node)
+	}
+	v.incomplete = true
+	if node, _, why := v.place("Service/web", tmpl); node != "" || !strings.Contains(why, "complete topology inventory") {
+		t.Fatal(node, why)
+	}
+	s.node("e", map[string]string{"rack": "west"})
+	s.tick(time.Second)
+	if got := nodesOf(s.instances("Service/web")); got != "a,d,b,e" {
+		t.Fatal(got)
+	}
+	v, errs = Load(s.st)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now
+	loss := SimulateLoss(v, []string{"d", "e"})
+	if len(loss) != 1 || loss[0].Unplaced != 2 || !strings.Contains(loss[0].Reason, "maxSkew 1") {
+		t.Fatalf("lost west: %+v", loss)
+	}
+	loss = SimulateLoss(v, []string{"a"})
+	if len(loss) != 1 || strings.Join(loss[0].Placed, ",") != "c" {
+		t.Fatalf("lost east node: %+v", loss)
+	}
+}
+
+func TestTopologyScaleDown(t *testing.T) {
+	s := newSim(t)
+	s.node("a", map[string]string{"rack": "east"})
+	s.node("b", map[string]string{"rack": "west"})
+	const service = `kind: Service
+name: web
+spec:
+  replicas: 6
+  placement:
+    prefer: {rack: east}
+    topology: [{key: rack, values: [east, west], maxSkew: 1}]
+  run: {exec: web}
+`
+	s.apply(service)
+	s.tick(time.Second)
+	s.tick(time.Second)
+	small := strings.Replace(service, "replicas: 6", "replicas: 2", 1)
+	s.apply(small)
+	s.tick(time.Second)
+	s.tick(time.Hour)
+	if got := nodesOf(s.instances("Service/web")); got != "a,b" {
+		t.Fatalf("after scale down: %s", got)
+	}
+	s.apply(strings.Replace(small, "exec: web", "exec: next", 1))
+	for range 8 {
+		s.tick(time.Second)
+	}
+	ins := s.instances("Service/web")
+	if got := nodesOf(ins); (got != "a,b" && got != "b,a") || !spec.RolloutReady(s.service("web")) {
+		t.Fatalf("after rollout: %s, %+v", got, s.service("web").Status)
+	}
+}
+
+func TestTopologyDimensions(t *testing.T) {
+	s := newSim(t)
+	for name, pair := range map[string]string{"a": "11", "b": "12", "c": "21", "d": "22"} {
+		s.node(name, map[string]string{"power": pair[:1], "rack": pair[1:]})
+	}
+	s.apply(`kind: Service
+name: web
+spec:
+  replicas: 2
+  placement:
+    topology:
+    - {key: power, values: ["1", "2"], maxSkew: 1}
+    - {key: rack, values: ["1", "2"], maxSkew: 1}
+  run: {exec: web}
+`)
+	v, errs := Load(s.st)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now
+	v.Seen = s.seen
+	Run(v)
+	if got := nodesOf(v.owned("Service/web")); got != "a,d" || !v.Atomic || !v.CheckPlacementIndex {
+		t.Fatalf("placements %s without atomic index check: %v %v", got, v.Atomic, v.CheckPlacementIndex)
+	}
+}
+
+func TestTopologyValidation(t *testing.T) {
+	const rule = `{key: rack, values: [east, west], maxSkew: 1}`
+	for _, bad := range []string{
+		`[]`, `[` + rule + `,` + rule + `]`,
+		`[{key: rack, values: [east, east], maxSkew: 1}]`,
+		`[{key: rack, values: [east, west]}]`,
+		`[{key: rack, values: [east], maxSkew: 1}]`,
+		`[{key: rack, values: [east, 'bad value'], maxSkew: 1}]`,
+		`[{key: 'bad key', values: [east, west], maxSkew: 1}]`,
+		`[` + rule + `], failureDomain: rack`,
+	} {
+		if _, err := spec.ParseYAML([]byte(`{kind: Service, name: web, spec: {run: {exec: x}, placement: {topology: ` + bad + `}}}`)); err == nil || !strings.Contains(err.Error(), "placement.topology") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	for _, prefix := range []string{`Job, name: web, spec: {`, `Service, name: web, spec: {every: true, `, `Service, name: web, spec: {stable: true, `, `Service, name: web, spec: {rebalance: {minGain: 1}, `} {
+		if _, err := spec.ParseYAML([]byte(`{kind: ` + prefix + `run: {exec: x}, placement: {topology: [` + rule + `]}}}`)); err == nil || !strings.Contains(err.Error(), "placement.topology") {
+			t.Errorf("%s: %v", prefix, err)
+		}
+	}
+}
+
 func TestFailureDomainPlacement(t *testing.T) {
 	s := newSim(t, "missing")
 	s.node("empty", map[string]string{"rack": ""})

@@ -215,6 +215,40 @@ Pools for that Service.
 already in use. They use current node labels. Changing a label doesn't move
 an existing replica.
 
+To allow more replicas than racks, give the Service an explicit list of
+racks and the largest allowed difference in replica counts. Upgrade all
+servers first.
+
+```yaml
+placement:
+  spread: node
+  topology:
+    - {key: rack, values: [east, west], maxSkew: 1}
+```
+
+With two copies in `east` and one in `west`, the fourth needs another
+node in `west`. A missing or unlisted label won't do. A rack with no nodes
+still counts as zero, even after a failure. Check `nothing resilience
+--lose-domain rack=west` before choosing the limit: spare machines in
+`east` alone might not restore the replica count.
+
+Each new assignment must leave its own domain at most `maxSkew` above
+the least populated listed value. This lets an underfilled domain catch
+up. Count all wanted, unfinished copies of the Service, including surge
+and pending starts, not copies asked to stop. During rollout the new
+copies must also fit on their own, so old copies can't mask an imbalance.
+Use one to eight rules with
+distinct keys, separate from any `failureDomain` or `failureDomains` keys.
+Each takes 2 to 32 distinct values in label-key syntax and a `maxSkew` of
+1 to 10000. All rules must pass. Don't combine with `every`, `stable`,
+`offline` or `rebalance`.
+
+The limit applies to placement, not ongoing health. On scale-down and
+rollout, among equally ready candidates the controller prefers to stop a
+copy in fuller domains. Conflicting rules, drains, failures and label
+changes can leave an uneven distribution. There's no automatic move to
+repair it. `prefer` still ranks new assignments.
+
 To keep new assignments off nodes under load, use [node pressure](#node-pressure).
 Unlike the affinity preference below, `placement.avoid` is a requirement.
 
@@ -271,7 +305,8 @@ for 5 minutes and is as preferred. That happens one move at a time across
 the cluster, only while nothing else is changing. Services with
 `volumes`, whose data stays where it is, or with `surge: 0`, which
 can't run an extra one, never move this way. Load rebalancing skips
-`every`, `stable` and Services with `failureDomain` or `failureDomains`.
+`every`, `stable` and Services with `failureDomain`, `failureDomains` or
+`topology`. With `topology`, moves to preferred nodes are also off.
 
 ### Recovery nodes
 
@@ -320,7 +355,7 @@ report those capacities.
 
 Use fixed replicas, a positive surge and at least one reservation. Don't
 combine this with `every`, `stable`, `offline`, `volumes`, `roles`,
-`failureDomain` or `failureDomains`. The destination must have fewer
+`failureDomain`, `failureDomains` or `topology`. The destination must have fewer
 replicas, be as preferred,
 meet placement requirements and have been ready for five minutes. The
 controller skips previews, Git holds, canary pairs and unresolved rollout

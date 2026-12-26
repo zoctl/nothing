@@ -2,6 +2,7 @@ package ctrl
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -43,6 +44,10 @@ func needsPlacementHeartbeat(t *spec.Template) bool {
 }
 
 func (v *View) pinPlacement(node string, t *spec.Template) {
+	if len(t.Placement.Topology) > 0 {
+		// Both the label inventory and sibling counts must still match at append.
+		v.Atomic, v.CheckPlacementIndex = true, true
+	}
 	_, worker := v.WorkerGrants[node]
 	if needsPlacementHeartbeat(t) || worker || v.Nodes[node].Status.WorkspaceRun != "" || v.Nodes[node].Status.RecoveryOnly {
 		v.pinNode(node)
@@ -75,7 +80,7 @@ func (v *View) workerBlock(n *spec.Node) string {
 // Load rebalancing only knows the destination's usage. Leave moves that
 // require checking other nodes to place (including moves to preferred nodes).
 func (v *View) fitsBeside(n *spec.Node, t *spec.Template, on func() *held) string {
-	if len(t.Placement.DomainKeys()) != 0 {
+	if len(t.Placement.DomainKeys()) != 0 || len(t.Placement.Topology) != 0 {
 		return "can't verify failure domain from one node"
 	}
 	return v.fitsOnNode(n, t, false, on)
@@ -105,12 +110,24 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, recovery bool, on func
 			return "workspace run not active here"
 		}
 	}
-	if len(t.Placement.Nodes) > 0 && !t.Placement.Nodes.Matches(NodeLabels(n)) {
+	var labels map[string]string
+	if len(t.Placement.Nodes) > 0 || len(t.Placement.DomainKeys()) > 0 || len(t.Placement.Topology) > 0 {
+		labels = NodeLabels(n)
+	}
+	if !t.Placement.Nodes.Matches(labels) {
 		return "labels don't match"
 	}
 	for _, key := range t.Placement.DomainKeys() {
-		if NodeLabels(n)[key] == "" {
+		if labels[key] == "" {
 			return "missing failure domain label " + key
+		}
+	}
+	if v.incomplete && len(t.Placement.Topology) > 0 {
+		return "waiting for complete topology inventory"
+	}
+	for _, rule := range t.Placement.Topology {
+		if !slices.Contains(rule.Values, labels[rule.Key]) {
+			return "missing or unlisted topology label " + rule.Key
 		}
 	}
 	if why := v.workerBlock(n); why != "" {
@@ -271,6 +288,51 @@ func (v *View) heldDomain(in *spec.Instance, key string) string {
 	return unknownDomain
 }
 
+type topologyUsage struct {
+	all, current map[domainValue]int
+}
+
+// Count desired assignments, including earlier placements in this pass. Scan
+// Instances directly: rollout probes temporarily remove a copy from this map.
+func (v *View) topologyCounts(owner string, rules []spec.TopologySpread) *topologyUsage {
+	if len(rules) == 0 {
+		return nil
+	}
+	counts := &topologyUsage{all: make(map[domainValue]int), current: make(map[domainValue]int)}
+	svc := v.Services[strings.TrimPrefix(owner, "Service/")]
+	for _, in := range v.Instances {
+		if in.Owner != owner || !live(in) {
+			continue
+		}
+		if n := v.Nodes[in.Spec.Node]; n != nil {
+			labels := NodeLabels(n)
+			// A surge must fit both now and after the old copies stop.
+			keep := svc == nil || (v.current(in, svc) && !(svc.Spec.MinAvailable > 0 && n.Spec.Drain))
+			for _, rule := range rules {
+				d := domainValue{rule.Key, labels[rule.Key]}
+				counts.all[d]++
+				if keep {
+					counts.current[d]++
+				}
+			}
+		}
+	}
+	return counts
+}
+
+// A deficit elsewhere must not prevent an underfilled domain catching up.
+// Count only real assignments toward the floor, not speculative Pool claims.
+func (u *topologyUsage) room(rule spec.TopologySpread, value string) int {
+	remaining := func(counts map[domainValue]int) int {
+		floor := counts[domainValue{rule.Key, value}]
+		for _, other := range rule.Values {
+			floor = min(floor, counts[domainValue{rule.Key, other}])
+		}
+		return rule.MaxSkew - (counts[domainValue{rule.Key, value}] - floor)
+	}
+	return min(remaining(u.all), remaining(u.current))
+}
+
 // resourceScore ranks the fullest resource the new instance reserves.
 // Missing CPU or memory totals still fit but rank after known fractions.
 // Storage reservations already passed a positive offer check.
@@ -343,6 +405,7 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	// that would do asks.
 	var on map[string]*held
 	keys := t.Placement.DomainKeys()
+	counts := v.topologyCounts(owner, t.Placement.Topology)
 	occupied := map[domainValue]bool{}
 	none := &held{}
 	for _, name := range sorted(v.Nodes) {
@@ -390,6 +453,16 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 				}
 				if value := labels[key]; occupied[domainValue{key, value}] {
 					r = "failure domain " + key + "=" + value + " already in use"
+					break
+				}
+			}
+		}
+		if r == "" && counts != nil {
+			labels := NodeLabels(n)
+			for _, rule := range t.Placement.Topology {
+				value := labels[rule.Key]
+				if counts.room(rule, value) <= 0 {
+					r = fmt.Sprintf("topology %s=%s would exceed maxSkew %d", rule.Key, value, rule.MaxSkew)
 					break
 				}
 			}

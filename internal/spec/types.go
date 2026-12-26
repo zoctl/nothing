@@ -161,7 +161,15 @@ type Placement struct {
 	Spread         string           `json:"spread,omitempty"`
 	FailureDomain  string           `json:"failureDomain,omitempty"`
 	FailureDomains []string         `json:"failureDomains,omitempty"`
+	Topology       []TopologySpread `json:"topology,omitempty"`
 	Strategy       string           `json:"strategy,omitempty"` // balanced or binpack by projected reservations
+}
+
+// Explicit values keep an empty domain in the calculation even after node loss.
+type TopologySpread struct {
+	Key     string   `json:"key"`
+	Values  []string `json:"values"`
+	MaxSkew int      `json:"maxSkew"`
 }
 
 // DomainKeys returns the hard separation rules in diagnostic order.

@@ -105,7 +105,7 @@ func SimulateRecovery(base *View, lost []string) ([]ServiceLoss, *Spare) {
 
 func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {
 	before := View{Instances: base.Instances}
-	v := View{Now: base.Now, Nodes: maps.Clone(base.Nodes), Instances: maps.Clone(base.Instances)}
+	v := View{Now: base.Now, Nodes: maps.Clone(base.Nodes), Instances: maps.Clone(base.Instances), Services: base.Services, incomplete: base.incomplete}
 	v.defaults()
 	for _, name := range lost {
 		delete(v.Nodes, name)

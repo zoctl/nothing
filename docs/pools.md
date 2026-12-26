@@ -18,6 +18,12 @@ A Pool packs pending Service copies in [priority class order](objects.md#placeme
 then by name, before Jobs. Changing the order can change how many machines
 it requests. It doesn't override growth limits.
 
+For [topology spread](objects.md#placement), each Pool can claim only as
+many copies as fit under every `maxSkew`. Pools sharing a rack share its
+allowance, even if several copies fit on one machine. Starting machines
+don't raise the minimum domain count until replicas are placed. Rules on
+`name` don't trigger growth: the Pool can't predict a new node's name.
+
 Set `spec.node.disk` (MiB) and `spec.node.iops` (operations per second)
 to match the agent's [storage offers](objects.md#resources). The Pool packs
 requests against both totals. An omitted offer counts as zero.

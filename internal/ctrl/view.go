@@ -42,8 +42,8 @@ type View struct {
 	PlacementNodes map[string]uint64
 	// DisruptionServices pins budgets shared with explicit preemptions.
 	DisruptionServices map[string]uint64
-	// A resource move or loss replacement depends on the whole placement
-	// view. The leader checks for competing writes since Index at append.
+	// Check the whole placement view for competing writes before committing
+	// a resource move, loss replacement or topology spread decision.
 	Index               uint64
 	CheckPlacementIndex bool
 	ExpiredNodes        []string // recheck late heartbeats before committing a recovery

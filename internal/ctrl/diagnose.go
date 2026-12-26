@@ -126,6 +126,10 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = "check the worker's enrollment and expiry on the leader"
 	case reason == "one per node":
 		f.Hint = "add another matching node"
+	case strings.HasPrefix(reason, "topology "):
+		f.Hint = "add capacity in a less populated domain"
+	case strings.HasPrefix(reason, "missing or unlisted topology label "):
+		f.Hint = "compare the node label with placement.topology values"
 	case strings.HasPrefix(reason, "failure domain "):
 		f.Hint = "use a node in a different failure domain"
 	case strings.HasPrefix(reason, "missing failure domain label "):

@@ -93,6 +93,48 @@ func TestPoolMaintenance(t *testing.T) {
 	}
 }
 
+func TestTopologyPools(t *testing.T) {
+	for _, spread := range []string{"", "spread: node,"} {
+		s := newSim(t)
+		s.apply(`kind: Pool
+name: first
+spec:
+  labels: {pool: first, rack: east}
+  max: 5
+  aws: {region: us-east-1, group: first, secret: aws}
+---
+kind: Pool
+name: second
+spec:
+  labels: {pool: second, rack: east}
+  max: 5
+  aws: {region: us-east-1, group: second, secret: aws}
+---
+kind: Pool
+name: third
+spec:
+  labels: {pool: third, rack: west}
+  max: 5
+  aws: {region: us-west-1, group: third, secret: aws}
+---
+kind: Service
+name: web
+spec:
+  replicas: 3
+  placement: {` + spread + ` topology: [{key: rack, values: [east, west], maxSkew: 2}]}
+  run: {exec: web}
+`)
+		s.tick(time.Second)
+		first := 1
+		if spread != "" {
+			first = 2
+		}
+		if a, b, c := s.pool("first").Status.Desired, s.pool("second").Status.Desired, s.pool("third").Status.Desired; a != first || b != 0 || c != 1 {
+			t.Fatalf("%s: got %d %d %d", spread, a, b, c)
+		}
+	}
+}
+
 func TestFailureDomainPool(t *testing.T) {
 	s := newSim(t)
 	s.node("old", map[string]string{"rack": "east"})

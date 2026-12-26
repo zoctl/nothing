@@ -14,7 +14,7 @@ import (
 // against pending work while reserving every label against later Pools.
 type domainClaims struct {
 	replicas int
-	used     map[domainValue]bool
+	used     map[domainValue]int
 }
 
 // pools sizes each pool: more machines when work waits for a node that a
@@ -221,6 +221,10 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 		if (&View{}).fits(empty, t) != "" {
 			return // a new machine wouldn't help
 		}
+		missing -= claimed[owner].replicas
+		if missing <= 0 {
+			return
+		}
 		// Only the built-in name differs across new machines in a Pool.
 		var offered []domainValue
 		for _, key := range t.Placement.DomainKeys() {
@@ -229,7 +233,7 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 			}
 			value := NodeLabels(empty)[key]
 			d := domainValue{key, value}
-			if claimed[owner].replicas >= missing || claimed[owner].used[d] {
+			if claimed[owner].used[d] > 0 {
 				return
 			}
 			for _, in := range v.owned(owner) {
@@ -239,9 +243,27 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 			}
 			offered = append(offered, d)
 		}
-		if len(offered) != 0 {
-			domains[owner] = offered
+		if len(offered) > 0 {
 			missing = 1
+		}
+		if rules := t.Placement.Topology; len(rules) > 0 {
+			if v.incomplete {
+				return
+			}
+			counts := v.topologyCounts(owner, rules)
+			labels := NodeLabels(empty)
+			for _, rule := range rules {
+				// The hypothetical node's name isn't the one that will join.
+				if rule.Key == "name" {
+					return
+				}
+				d := domainValue{rule.Key, labels[rule.Key]}
+				missing = min(missing, counts.room(rule, d.value)-claimed[owner].used[d])
+				offered = append(offered, d)
+			}
+		}
+		if len(offered) > 0 {
+			domains[owner] = offered
 		}
 		for range missing {
 			ts, owners = append(ts, t), append(owners, owner)
@@ -272,12 +294,12 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 	}
 	type box struct {
 		held
-		owners map[string]bool
+		owners map[string]int
 	}
 	var boxes []*box
 	for i, t := range ts {
 		room := func(b *box) bool {
-			if (t.Placement.Spread == "node" || slices.Contains(t.Placement.DomainKeys(), "name")) && b.owners[owners[i]] {
+			if (t.Placement.Spread == "node" || slices.Contains(t.Placement.DomainKeys(), "name")) && b.owners[owners[i]] > 0 {
 				return false
 			}
 			if b.resourceFit(empty, t.Resources) != "" {
@@ -298,11 +320,11 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 			}
 		}
 		if into == nil {
-			into = &box{held: held{ports: map[int]bool{}}, owners: map[string]bool{}}
+			into = &box{held: held{ports: map[int]bool{}}, owners: map[string]int{}}
 			boxes = append(boxes, into)
 		}
 		into.reserve(t.Resources)
-		into.owners[owners[i]] = true
+		into.owners[owners[i]]++
 		for _, port := range t.Ports {
 			if port.Port > 0 {
 				into.ports[port.Port] = true
@@ -311,16 +333,16 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]domainClaims, capacity i
 	}
 	// Only claim work this Pool can actually cover, including boots in flight.
 	for _, b := range boxes[:min(capacity, len(boxes))] {
-		for owner := range b.owners {
+		for owner, copies := range b.owners {
 			if offered := domains[owner]; len(offered) != 0 {
 				c := claimed[owner]
 				if c.used == nil {
-					c.used = map[domainValue]bool{}
+					c.used = map[domainValue]int{}
 				}
 				for _, d := range offered {
-					c.used[d] = true
+					c.used[d] += copies
 				}
-				c.replicas++
+				c.replicas += copies
 				claimed[owner] = c
 			}
 		}
