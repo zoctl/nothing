@@ -1,5 +1,8 @@
 # DNS and the ingress
 
+On Linux, [systemd socket activation](cluster.md#keep-dns-and-ingress-sockets-open)
+can keep DNS and ingress ports bound during supervisor restarts.
+
 ## DNS
 
 Every agent answers the cluster's zone on `127.0.0.1:5354`:

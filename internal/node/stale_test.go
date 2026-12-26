@@ -352,8 +352,11 @@ func TestLeavingStaysNotReady(t *testing.T) {
 	in.Name, in.UID = "pg-0", 7
 	in.Status = spec.InstanceStatus{Phase: spec.PhaseRunning, Ready: true, Roles: []string{"primary"}}
 	r := newRunner(a, in)
+	a.runners[in.Name] = r
 	r.leave()
 	r.set(func(s *spec.InstanceStatus) { s.Ready, s.Roles = true, []string{"primary"} })
+	// A report copied before leave, delayed until after the withdrawal.
+	a.report(in.Name, in.UID, in.Status)
 	a.mu.Lock()
 	got, ok := a.dirty["pg-0"]
 	a.mu.Unlock()

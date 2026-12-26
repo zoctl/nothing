@@ -901,9 +901,15 @@ func (a *Agent) startRunner(ctx context.Context, in *spec.Instance, until time.T
 func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	// A probe may have copied readiness before the expiry callback took mu.
-	if r := a.runners[name]; r != nil && r.uid == uid && r.isStopped() && (st.Ready || len(st.Roles) > 0) {
-		return
+	// A probe can copy readiness before leave or partition expiry and
+	// queue it after the withdrawal. Check again under the queue lock.
+	if r := a.runners[name]; r != nil && r.uid == uid && (st.Ready || len(st.Roles) > 0) {
+		r.mu.Lock()
+		withdrawn := r.leaving || r.isStopped()
+		r.mu.Unlock()
+		if withdrawn {
+			return
+		}
 	}
 	a.reportLocked(name, uid, st)
 }

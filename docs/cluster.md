@@ -68,8 +68,9 @@ older nodes that don't report these fields. In JSON the status fields are
 By default, changing supervisor code or settings (including credentials,
 labels and runtimes) needs `systemctl restart nothing-supervisor` or a reboot. Drain
 first when needed and do this one host at a time. To take a host out, stop
-both units. Don't run another agent against the same data. Standalone
-`nothing agent` still runs both parts in one process. A supervisor stop
+both units and, if configured, the [socket unit](#keep-dns-and-ingress-sockets-open).
+Don't run another agent against the same data. Standalone `nothing agent`
+still runs both parts in one process. A supervisor stop
 withdraws readiness, then stops its runs; a supervisor crash can require
 cleanup and relaunch, not adoption of arbitrary orphan processes.
 
@@ -110,6 +111,64 @@ settings-only change still needs a manual restart.
 See [`nothing upgrade status`](cli.md#upgrade-status) for the versions and
 last reported wait on each node. The optional Node status field
 `idleUpgrade` comes from the supervisor, not the control process.
+
+## Keep DNS and ingress sockets open
+
+On Linux, systemd can hold the listening sockets across supervisor
+restarts. New connections and datagrams queue until the replacement has
+its first full watch and has updated DNS and ingress. Starting offline
+workloads doesn't open the queues. Without a leader, requests can time
+out. Queues are finite and accepted connections don't transfer. This
+neither preserves workloads nor makes a restart interruption-free.
+
+For `dns.listen: 127.0.0.1:5354` and `ingress.listen: ":8080"`, create
+`/etc/systemd/system/nothing-supervisor.socket`:
+
+```ini
+[Socket]
+ListenDatagram=127.0.0.1:5354
+ListenStream=127.0.0.1:5354
+ListenStream=[::]:8080
+BindIPv6Only=both
+Accept=no
+Service=nothing-supervisor.service
+```
+
+On an IPv4-only host use `ListenStream=0.0.0.0:8080` and omit
+`BindIPv6Only`. Match the configured ports and addresses. Use canonical
+IP literals or `:port` for a wildcard. Omit both DNS sockets if DNS is
+off, or the ingress socket if ingress is absent. Missing, extra or
+mismatched sockets fail startup. Don't enable this on scoped workers.
+
+Create `/etc/systemd/system/nothing-supervisor.service.d/sockets.conf`:
+
+```ini
+[Unit]
+Requires=nothing-supervisor.socket
+After=nothing-supervisor.socket
+
+[Service]
+Environment=NOTHING_SUPERVISOR_SOCKETS=1
+```
+
+Keep the packaged service enabled. It starts the socket, so don't enable
+the socket separately. For the first conversion, install a supporting
+binary, drain if needed and switch one host at a time. The old supervisor
+must release the ports before systemd can bind them:
+
+```sh
+systemctl stop nothing-supervisor.service
+systemctl daemon-reload
+systemctl start nothing-supervisor.service
+systemctl status nothing-supervisor.socket nothing-supervisor.service
+```
+
+Check DNS and a real Route. For later upgrades restart only the service.
+Stopping just the service leaves traffic able to start it again. For
+maintenance, stop both with `systemctl stop nothing-supervisor.socket
+nothing-supervisor.service`. Do that before changing ports or reverting
+to an older binary without socket support. To revert, remove both files
+above, reload systemd and start the service again.
 
 ## Partitions
 

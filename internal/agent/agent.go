@@ -430,6 +430,13 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		return fmt.Errorf("unknown agent part %q", part)
 	}
 	control, supervise := part != "supervisor", part != "control"
+	activated, err := supervisorSockets(c, part)
+	if err != nil {
+		return err
+	}
+	if activated != nil {
+		defer activated.close()
+	}
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	logf := logger.Printf
 	if err := os.MkdirAll(c.DataDir, 0o711); err != nil {
@@ -486,6 +493,10 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		})
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errc := make(chan error, 4)
+	var ingressSrv *http.Server
 	var ag *node.Agent
 	var later []node.Runtime
 	var router *ingress.Router
@@ -504,6 +515,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 
 		if c.Ingress != nil {
 			router = ingress.New(ingress.Config{Logf: logf})
+			ingressSrv = &http.Server{Addr: cmp.Or(c.Ingress.Listen, ":8080"), Handler: router, ReadHeaderTimeout: 10 * time.Second}
 		}
 		zone = dns.New(c.DNS.Domain, 0)
 		var rts []node.Runtime
@@ -523,6 +535,20 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		}
 		if router != nil {
 			ncfg.OnSync = router.Update
+		}
+		if activated != nil {
+			ncfg.OnSync = afterFirstWatch(ncfg.OnSync, func() {
+				if ctx.Err() != nil {
+					return
+				}
+				if activated.udp != nil {
+					go zone.Serve(ctx, activated.udp, activated.tcp)
+				}
+				if activated.ingress != nil {
+					go func() { errc <- ingressSrv.Serve(activated.ingress) }()
+				}
+				logf("serving systemd sockets after first watch")
+			})
 		}
 		if part == "supervisor" {
 			ncfg.ControlVersion = controlVersion
@@ -554,17 +580,14 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		return err
 	}
 	defer ln.Close()
-	errc := make(chan error, 4)
 	go func() { errc <- serve(hs, ln, tc, plain) }()
 	logf("nothing %s agent %s %s on %s", version, c.Name, part, ln.Addr())
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	for _, rt := range later {
 		go await(ctx, ag, rt, logf)
 	}
 
-	if supervise && c.DNS.Listen != "" && c.DNS.Listen != "off" {
+	if supervise && activated == nil && c.DNS.Listen != "" && c.DNS.Listen != "off" {
 		pc, err := net.ListenPacket("udp", c.DNS.Listen)
 		if err != nil {
 			return fmt.Errorf("dns: %w", err)
@@ -595,13 +618,8 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		logf("etcd v3 API on %s", listen)
 	}
 
-	var ingressSrv *http.Server
-	if router != nil {
-		listen := c.Ingress.Listen
-		if listen == "" {
-			listen = ":8080"
-		}
-		ingressSrv = &http.Server{Addr: listen, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+	if ingressSrv != nil && activated == nil {
+		listen := ingressSrv.Addr
 		il, err := net.Listen("tcp", listen)
 		if err != nil {
 			return err
@@ -634,6 +652,11 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 	case err = <-agentDone:
 		supervise = false
 		cancel()
+	}
+	if activated != nil && activated.ingress != nil {
+		// Leave the backlog to systemd while local workloads stop. Shutdown
+		// below still gives accepted requests time to finish.
+		activated.ingress.Close()
 	}
 	if supervise {
 		if e := <-agentDone; err == nil {
