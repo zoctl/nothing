@@ -72,6 +72,7 @@ type Server struct {
 	export     sync.Mutex // at most one checkpoint in memory for download
 	workerKeys workerKeyCache
 	traffic    canaryTraffic
+	preemptKey [32]byte // approvals last at most one leader term, never across restarts
 
 	mu          sync.Mutex
 	beats       map[string]time.Time
@@ -122,6 +123,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logf = func(string, ...any) {}
 	}
 	s := &Server{cfg: cfg, store: store.New(), seal: newSealer(cfg.Token), beats: map[string]time.Time{}, leases: map[int64]time.Time{}, gone: map[string]time.Time{}, stop: make(chan struct{})}
+	rand.Read(s.preemptKey[:])
 	n, err := raft.New(raft.Config{
 		ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, FSM: s.store,
 		Transport: &raft.HTTPTransport{Client: cfg.HTTP, Scheme: cfg.Scheme, Token: cfg.Token},
@@ -444,7 +446,7 @@ func (s *Server) tick(ctx context.Context) error {
 		return nil
 	}
 	b := &store.Batch{Ops: ops, Atomic: v.Atomic}
-	if len(v.PlacementNodes) != 0 {
+	if len(v.PlacementNodes) != 0 || len(v.DisruptionServices) != 0 {
 		b.BeforeAppend = func() error { return s.checkPlacement(v) }
 	}
 	r, err := s.apply(ctx, b)
@@ -464,7 +466,7 @@ func (s *Server) tick(ctx context.Context) error {
 	return nil
 }
 
-// Don't commit placements or related stops on stale offers or readings.
+// Don't commit placements or related stops on stale offers, readings or budgets.
 func (s *Server) checkPlacement(v *ctrl.View) error {
 	if s.raft != nil && (v.LeaderTerm == 0 || v.LeaderTerm != s.raft.ReadyTerm()) {
 		return store.ErrConflict
@@ -472,6 +474,12 @@ func (s *Server) checkPlacement(v *ctrl.View) error {
 	for name, version := range v.PlacementNodes {
 		n := s.store.Get(spec.KindNode, name)
 		if n == nil || n.Version != version || time.Since(v.Seen[name]) > v.TTL {
+			return store.ErrConflict
+		}
+	}
+	for name, version := range v.DisruptionServices {
+		svc := s.store.Get(spec.KindService, name)
+		if svc == nil || svc.Version != version {
 			return store.ErrConflict
 		}
 	}

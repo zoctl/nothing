@@ -49,6 +49,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
+  nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
   nothing recommend [-interval 30s] [-count 20] [-o json] SERVICE   sample CPU and memory for sizing
   nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m]
@@ -195,6 +196,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 			return err
 		}
 		return agent.RunPart(ctx, cfg, version, *part)
+	case "preempt":
+		return preemptCmd(ctx, out, args, bearerClient)
 	case "promote":
 		return promote(ctx, out, cli(), args)
 	case "apply":

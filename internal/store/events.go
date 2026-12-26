@@ -34,6 +34,7 @@ func (r *eventRing) add(e ClusterEvent) {
 	// not necessarily from one of our own constants.
 	switch e.Type {
 	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
+		"preemptionRequested",
 		"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
 		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack",
 		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
@@ -84,6 +85,12 @@ func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Objec
 		return
 	case before.Generation != after.Generation:
 		emit("spec")
+		if o.Kind == spec.KindInstance {
+			var in struct{ Desired, Reason string }
+			if json.Unmarshal(o.Spec, &in) == nil && in.Desired == spec.DesiredStop && strings.HasPrefix(in.Reason, "preempted for Service/") {
+				emit("preemptionRequested")
+			}
+		}
 	}
 	if bytes.Equal(before.Status, after.Status) {
 		return

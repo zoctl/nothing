@@ -585,6 +585,14 @@ func (s *ServiceSpec) validate() error {
 	default:
 		return errors.New("priorityClass must be high, normal or low")
 	}
+	if s.Preemptible {
+		if s.PriorityClass != "low" || s.MinAvailable < 1 {
+			return errors.New("preemptible requires priorityClass low and a positive minAvailable")
+		}
+		if s.Every || s.Stable || s.Offline || len(s.Roles) != 0 || len(s.Volumes) != 0 || s.Rollout != nil && s.Rollout.Guard != nil {
+			return errors.New("preemptible conflicts with every, stable, offline, roles, volumes or rollout.guard")
+		}
+	}
 	if s.Resources.ReservesStorage() && (s.Stable || s.Offline) {
 		return errors.New("resources: disk and iops conflict with stable or offline")
 	}

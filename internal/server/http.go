@@ -59,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
 	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
 	mux.HandleFunc("POST "+PreviewPath, s.handlePreview)
+	mux.HandleFunc("POST "+PreemptPath, s.handlePreempt)
 	mux.HandleFunc("GET /v1/objects/{kind}", s.read(s.handleList))
 	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))

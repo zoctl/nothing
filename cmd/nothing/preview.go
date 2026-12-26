@@ -52,16 +52,27 @@ func previewCmd(ctx context.Context, out io.Writer, args []string, client func(s
 	if p.Approval != plan.Approval {
 		return errors.New("preview approval does not match the plan")
 	}
-	c, err := client("preview")
+	var created server.PreviewCreated
+	if err := postPlan(ctx, client, "preview", server.PreviewPath, p, &created); err != nil {
+		return err
+	}
+	if created.Name != plan.Service.Name || created.Approval != plan.Approval || created.UID == 0 || created.Until.IsZero() {
+		return errors.New("unexpected preview response; check the cluster before retrying")
+	}
+	return json.NewEncoder(out).Encode(created)
+}
+
+func postPlan(ctx context.Context, client func(string) (*api.Client, error), command, path string, p, result any) error {
+	c, err := client(command)
 	if err != nil {
 		return err
 	}
 	if c.Token == "" || strings.TrimSpace(c.Token) != c.Token {
-		return errors.New("preview needs a cluster token")
+		return fmt.Errorf("%s needs a cluster token", command)
 	}
-	requests, err := httpsRequests(ctx, c, http.MethodPost, server.PreviewPath)
+	requests, err := httpsRequests(ctx, c, http.MethodPost, path)
 	if err != nil || len(requests) == 0 {
-		return errors.New("preview requires verified HTTPS server addresses")
+		return fmt.Errorf("%s requires verified HTTPS server addresses", command)
 	}
 	// An ambiguous write may have committed. Don't replay it on failover.
 	data, err := json.Marshal(p)
@@ -76,17 +87,15 @@ func previewCmd(ctx context.Context, out io.Writer, args []string, client func(s
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return errors.New("preview request failed; check the cluster before retrying")
+		return fmt.Errorf("%s request failed; check the cluster before retrying", command)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("preview returned HTTP %d; check the cluster before retrying", resp.StatusCode)
+		return fmt.Errorf("%s returned HTTP %d; check the cluster before retrying", command, resp.StatusCode)
 	}
-	var created server.PreviewCreated
 	data, err = io.ReadAll(io.LimitReader(resp.Body, 4097))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &created) != nil ||
-		created.Name != plan.Service.Name || created.Approval != plan.Approval || created.UID == 0 || created.Until.IsZero() {
-		return errors.New("unexpected preview response; check the cluster before retrying")
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, result) != nil {
+		return fmt.Errorf("unexpected %s response; check the cluster before retrying", command)
 	}
-	return json.NewEncoder(out).Encode(created)
+	return nil
 }

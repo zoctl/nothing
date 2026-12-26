@@ -39,6 +39,7 @@ func TestAccessCheck(t *testing.T) {
 		}
 	}
 	for _, op := range []string{
+		"preempt instance/web-1",
 		"get status", "get targets", "get metrics", "get events", "get svc/web",
 		"get Secret/db", "reveal secret/db", "deploy service/web", "apply jobs/first",
 		"run workflow/build", "run workflow/other", "heartbeat node/alice", "heartbeat node/bob",

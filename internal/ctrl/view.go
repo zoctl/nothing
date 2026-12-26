@@ -37,6 +37,8 @@ type View struct {
 	Atomic bool
 	// PlacementNodes pins Node versions for pressure and storage checks.
 	PlacementNodes map[string]uint64
+	// DisruptionServices pins budgets shared with explicit preemptions.
+	DisruptionServices map[string]uint64
 
 	Services  map[string]*spec.Service
 	Routes    map[string]*spec.Route
@@ -238,6 +240,7 @@ func Run(v *View) []store.Op {
 	v.defaults()
 	v.Atomic = false
 	v.PlacementNodes = nil
+	v.DisruptionServices = nil
 	v.w = writer{at: map[string]int{}}
 	v.byOwner, v.wrote, v.bal = nil, 0, nil
 	if !v.namesHold() {
@@ -371,6 +374,17 @@ func holds(in *spec.Instance) bool { return running(in) || in.Spec.Ordinal != ni
 func (v *View) stop(in *spec.Instance, reason string) {
 	if in.Spec.Desired == spec.DesiredStop {
 		return
+	}
+	// A concurrent preemption decrements its owner's ready count in the
+	// same batch. Never spend a budget computed before that write, even
+	// if the owner opted in after this view was loaded.
+	if name, ok := strings.CutPrefix(in.Owner, "Service/"); ok {
+		if s := v.Services[name]; s != nil {
+			if v.DisruptionServices == nil {
+				v.DisruptionServices = make(map[string]uint64)
+			}
+			v.DisruptionServices[name] = s.Version
+		}
 	}
 	in.Spec.Desired, in.Spec.Reason = spec.DesiredStop, reason
 	save(v, in)

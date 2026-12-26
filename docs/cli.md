@@ -126,6 +126,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `get` | `status`, `metrics`, `targets`, `events` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
+| `preempt` | `instance/NAME` (check or request a stop) |
 | `run` | `workflow/NAME` |
 | `reveal` | `secret/NAME` |
 | `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |
@@ -136,6 +137,43 @@ The [check](api.md#check-permissions) doesn't read the object or run the
 operation. It checks permission, not existence, manifest validity, node
 address conflicts or leader readiness. During rotation servers can disagree.
 Set `NOTHING_ADDR` to one trusted server at a time to check each.
+
+## Manual preemption
+
+```sh
+nothing why-pending
+nothing preempt web cache-31abc
+# Review the JSON, then pass its approval field within one minute:
+nothing preempt web cache-31abc -approve PLAN
+nothing events --object Instance/cache-31abc
+```
+
+Use the full cluster token over HTTPS. The first call makes no changes.
+It names the waiting Service, the Instance to stop, its UID, node and
+owner, and how many ready replicas the owner would keep (`remaining`)
+against `minAvailable`. Check `requested: false` before approving.
+
+- `web` must be short of a replica, `priorityClass: high`, with no node
+  that fits. The leader simulates placement after the named stop, including
+  earlier high-priority Services. `web` must get the freed slot.
+- `cache` must have [opted in](objects.md#placement), be fully ready and
+  keep at least its floor. Both Services need fixed, current replicas, all
+  existing copies ready through `minReady` with no active roles. No moves,
+  rollout guards, canaries, previews, Git holds, offline or stable copies.
+  Replicas on Pool nodes, scoped workers, supervisor-only or cordoned
+  nodes don't qualify.
+- Wait for maintenance and other Service stops to finish, all Raft voters
+  to catch up and every schedulable node to heartbeat in the current term.
+  The leader checks again on approval. A leadership change or a new version
+  of either Service, their Instances or the nodes they run on invalidates
+  the plan. A concurrent placement or status write can also cause a 409.
+
+`requested: true` means the stop request committed, not that the instance
+has stopped. The owner still wants the same replica count. Nothing reserves
+capacity: after the agent reports the stop, the next pass places work from
+then-current state. The low-priority Service can stay short, and pending
+work can still grow a Pool. If the response is lost, check the Instance and
+its `preemptionRequested` event before making another plan.
 
 ## Worker credentials
 

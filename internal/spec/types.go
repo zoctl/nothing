@@ -220,6 +220,7 @@ type StopPolicy struct {
 type ServiceSpec struct {
 	Template
 	PriorityClass string   `json:"priorityClass,omitempty"`
+	Preemptible   bool     `json:"preemptible,omitempty"`
 	Replicas      *int     `json:"replicas,omitempty"`
 	MinAvailable  int      `json:"minAvailable,omitempty"`
 	Every         bool     `json:"every,omitempty"`

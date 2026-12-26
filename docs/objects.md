@@ -179,6 +179,11 @@ The usual placement rules, budgets and rollout guards still apply. Upgrade
 all servers before using classes. `nothing explain service NAME` shows an
 explicit class.
 
+A low-priority Service can opt in to [manual preemption](cli.md#manual-preemption)
+with `spec.preemptible: true`. Set a positive `minAvailable`. Use only
+stateless replicas: `every`, `stable`, `offline`, role probes, volumes
+and `rollout.guard` are incompatible. Priority alone never requests a stop.
+
 `spread: node` keeps replicas on different nodes. To keep them in different
 failure domains, set `placement: {failureDomain: rack}`. Use any node label
 key, for example `zone` or `powerFeed`. Each new replica needs a nonempty

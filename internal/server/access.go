@@ -47,6 +47,8 @@ func accessTarget(action, resource string) (string, string) {
 		return "GET", "/v1/objects/" + kind + "/" + name
 	case action == "deploy" && kind == spec.KindService, action == "apply" && slices.Contains(spec.Applied, kind):
 		return "POST", "/v1/apply"
+	case action == "preempt" && kind == spec.KindInstance:
+		return "POST", PreemptPath
 	case action == "reveal" && kind == spec.KindSecret:
 		return "GET", "/v1/objects/Secret/" + name + "?reveal=1"
 	case action == "run" && kind == spec.KindWorkflow:
