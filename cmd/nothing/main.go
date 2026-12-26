@@ -63,8 +63,9 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing recommend [-interval 30s] [-count 20] [-o json] SERVICE   sample CPU and memory for sizing
   nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m]
                     [--max-growth N] [--scale-down-delay D] [--scheduled-min 'N=CRON']
-                    [--metrics FILE --per-replica NAME=N|--threshold NAME=N] [--apply] SERVICE
-                                         preview or apply one checked scaling decision
+                    [--metrics FILE --per-replica NAME=N|--threshold NAME=N]
+                    [--interval D [--scale-down-window D]] [--apply] SERVICE
+                                         preview or apply checked scaling decisions
   nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
                                          one instance's log, or every live instance's
                                          whose name matches (all with none), each line
@@ -347,9 +348,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		c.HTTP.Timeout = 10 * time.Second
 		return recommend(ctx, out, c, args)
 	case "autoscale":
-		c := cli()
-		c.HTTP.Timeout = 10 * time.Second
-		return autoscale(ctx, out, c, args)
+		return autoscale(ctx, out, nil, args)
 	case "rollback":
 		c, err := bearerClient("rollback")
 		if err != nil {

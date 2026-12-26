@@ -510,7 +510,7 @@ Review the commit before approving its full ID. Approval pins the Git
 input, not the previous preview. The second invocation compares again and
 applies that comparison in one [checked write](api.md#checked-apply).
 A concurrent change can abort it. Recheck drift after an error. Don't
-manage the same replica count from both Git and an autoscale timer.
+manage the same replica count from both Git and `autoscale`.
 
 ## Git sync
 
@@ -671,9 +671,9 @@ nothing autoscale --min 2 --max 8 --target 70 web           # preview, reads onl
 nothing autoscale --min 2 --max 8 --target 70 --apply web   # at most one replica
 ```
 
-Run the second command on a timer, for example once a minute. Each run
-makes one decision and exits. Nothing keeps scaling after you stop the
-timer. A later `apply` of a manifest can reset the replica count.
+Each command makes one decision and exits. You can run the second on a
+timer or have the CLI [repeat it](#repeat-scaling-decisions). A later
+`apply` of a manifest can reset the replica count.
 
 Use a fixed Service with a positive `resources.cpu` reservation in
 millicores. Its count must already be between `--min` (default 1, at least
@@ -710,6 +710,29 @@ changed. The leader checks the Service and sampled instances by UID and
 version and rechecks rollout readiness. On a conflict, let the next run
 sample again.
 
+### Repeat scaling decisions
+
+```sh
+nothing autoscale --max 8 --interval 1m --scale-down-window 10m web
+nothing autoscale --max 8 --interval 1m --scale-down-window 10m --apply web
+```
+
+Use the cluster token and verified HTTPS addresses. Preview first, then
+run one writer per Service. The CLI checks immediately, waits `--interval`
+(10s to 24h) after each decision and reads fresh state for the next. It
+waits through a rollout or stabilization. An error, including a sample
+failure, a checked write conflict or a different Service UID, stops the
+loop. Review the live state before restarting. Scaling stops with the CLI.
+
+With `--interval`, an optional positive `--scale-down-window` requires
+consecutive decisions to agree on removing a copy for at least that long.
+The first eligible decision starts the clock, after `--scale-down-delay`
+if set. This measures sampled demand, not traffic between samples. A hold,
+growth, a change of Service or replica version or membership, or more than
+10s of extra time beyond the interval and sample restarts the window. So
+does a removal, even in preview. Nothing saves the window on exit. Growth
+never waits for this window.
+
 ### Scheduled minimums
 
 ```sh
@@ -718,7 +741,7 @@ nothing autoscale --min 2 --max 10 --max-growth 2 --scale-down-delay 10m \
 ```
 
 This previews a floor of six on weekdays from 08:00 to 18:00 UTC. From
-two replicas it can add two at a time. Allow for the timer, startup and
+two replicas it can add two at a time. Allow for the interval, startup and
 stabilization when choosing when to start. Outside that window the floor
 returns to two, not a forced scale-down. Each `--scheduled-min` is
 `N=CRON` with `N` between the base bounds. The largest floor matching the

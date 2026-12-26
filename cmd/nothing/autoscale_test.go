@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -32,6 +33,8 @@ func TestAutoscaleFlags(t *testing.T) {
 		"--max 3 --metrics f web", "--max 3 --threshold latency=1 web",
 		"--max 3 --metrics f --per-replica queue=0 web", "--max 3 --metrics f --threshold p95=NaN web",
 		"--max 3 --metrics f --per-replica q=1 --threshold q=2 web",
+		"--max 3 --interval 9s web", "--max 3 --interval 0s web", "--max 3 --interval 25h web",
+		"--max 3 --scale-down-window 1m web", "--max 3 --interval 1m --scale-down-window 0s web",
 	} {
 		if err := autoscale(t.Context(), io.Discard, nil, strings.Fields(args)); err == nil {
 			t.Errorf("accepted %q", args)
@@ -117,15 +120,8 @@ func TestAutoscale(t *testing.T) {
 }
 
 func (tc autoscaleCase) run(t *testing.T) {
+	s, ins := scaleFixtures()
 	start := time.Now()
-	s := spec.Service{}
-	s.Kind, s.Name, s.UID, s.Generation = spec.KindService, "web", 7, 4
-	s.Version = 11
-	s.Labels = map[string]string{"team": "apps"}
-	s.Updated = start.Add(-10 * time.Minute)
-	s.Spec.Replicas, s.Spec.Run.Exec = new(2), "serve"
-	s.Spec.Resources = &spec.Resources{CPU: 500, Memory: 128}
-	s.Status = spec.ServiceStatus{Generation: 4, Replicas: 2, Updated: 2, Ready: 2}
 	switch tc.name {
 	case "every":
 		s.Spec.Every = true
@@ -138,6 +134,19 @@ func (tc autoscaleCase) run(t *testing.T) {
 	case "no reservation":
 		s.Spec.Resources = nil
 	}
+	tc.sample(t, start, s, ins)
+}
+
+func scaleFixtures() (spec.Service, []spec.Instance) {
+	start := time.Now()
+	s := spec.Service{}
+	s.Kind, s.Name, s.UID, s.Generation = spec.KindService, "web", 7, 4
+	s.Version = 11
+	s.Labels = map[string]string{"team": "apps"}
+	s.Updated = start.Add(-10 * time.Minute)
+	s.Spec.Replicas, s.Spec.Run.Exec = new(2), "serve"
+	s.Spec.Resources = &spec.Resources{CPU: 500, Memory: 128}
+	s.Status = spec.ServiceStatus{Generation: 4, Replicas: 2, Updated: 2, Ready: 2}
 	var ins []spec.Instance
 	for _, name := range []string{"web-a", "web-b"} {
 		// Two instances made in one batch can have the same UID.
@@ -148,6 +157,10 @@ func (tc autoscaleCase) run(t *testing.T) {
 		in.Status = spec.InstanceStatus{Phase: spec.PhaseRunning, Ready: true, ReadySince: s.Updated}
 		ins = append(ins, in)
 	}
+	return s, ins
+}
+
+func (tc autoscaleCase) sample(t *testing.T, start time.Time, s spec.Service, ins []spec.Instance) {
 	reads, lists, samples, posts := 0, 0, 0, 0
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
@@ -296,6 +309,123 @@ func (tc autoscaleCase) checkApply(t *testing.T, body io.Reader, s spec.Service)
 	}
 }
 
+func TestAutoscaleInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		rounds, write int
+	}{
+		{"idle", 3, 1}, {"preview", 3, 0}, {"busy", 2, 3},
+		{"member changed", 4, 1}, {"service changed", 4, 1}, {"recreated", 2, 0},
+		{"conflict", 3, 1}, {"late", 4, 1}, {"hold", 5, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, ins := scaleFixtures()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+				defer cancel()
+				var reads, samples, posts int
+				start := time.Now()
+				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					enc := json.NewEncoder(w)
+					switch r.URL.Path {
+					case "/v1/objects/Service/web":
+						reads++
+						if reads == 3 {
+							switch tc.name {
+							case "member changed":
+								ins[1].Version++
+							case "service changed":
+								s.Version++
+							case "recreated":
+								s.UID++
+							case "late":
+								<-time.After(scaleFresh + time.Second)
+							}
+						}
+						enc.Encode(s)
+					case "/v1/objects/Instance":
+						enc.Encode(ins)
+					case "/v1/top":
+						samples++
+						usec := uint64(1)
+						if samples >= 4 {
+							switch tc.name {
+							case "busy":
+								usec += 5000000
+							case "hold":
+								usec += 1500000 // 60% across both replicas: hold the current count
+							}
+						}
+						usage := &node.Usage{Time: time.Now()}
+						for _, in := range ins {
+							usage.Instances = append(usage.Instances, node.InstanceUsage{Name: in.Name, UID: in.UID, Procs: 1, CgroupCPU: &node.CgroupCPU{ID: in.Name, Time: time.Now(), UsageUsec: &usec}})
+						}
+						enc.Encode([]server.TopNode{{Node: "n1", Usage: usage}})
+					case "/v1/apply-checked":
+						posts++
+						if tc.write == 0 || posts != 1 || reads != 2*tc.rounds || samples != reads {
+							t.Fatalf("unexpected apply: %d reads, %d samples, %d posts", reads, samples, posts)
+						}
+						var req checkedApply
+						if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Objects) != 1 || req.Expect[s.Ref()].Version != s.Version || req.Members["web-b"].Version != ins[1].Version {
+							t.Fatalf("bad checks: %v %+v", err, req)
+						}
+						var change spec.ServiceSpec
+						if json.Unmarshal(req.Objects[0].Spec, &change) != nil || change.Replicas == nil || *change.Replicas != tc.write {
+							t.Fatalf("change: %+v", change)
+						}
+						if tc.name == "conflict" {
+							http.Error(w, "changed", 409)
+							return
+						}
+						fmt.Fprint(w, `[{"ref":"Service/web","action":"changed"}]`)
+					default:
+						t.Fatal(r.URL)
+					}
+				})
+				c := &api.Client{Addrs: []string{"https://example.com"}, Token: "test", HTTP: &http.Client{Transport: handlerTransport{h}}}
+				args := strings.Fields("--max 8 --interval 10s --scale-down-window 30s")
+				if tc.name != "preview" {
+					args = append(args, "--apply")
+				}
+				// Stop halfway through the wait, not when the next pass starts.
+				duration := time.Duration(tc.rounds)*15*time.Second - 5*time.Second
+				if tc.name == "late" {
+					duration += scaleFresh + time.Second
+				}
+				time.AfterFunc(duration, cancel)
+				var out strings.Builder
+				err := autoscale(ctx, &out, c, append(args, "web"))
+				switch tc.name {
+				case "conflict":
+					if err == nil || !strings.Contains(err.Error(), "409") {
+						t.Fatal(err)
+					}
+				case "recreated":
+					if err == nil || !strings.Contains(err.Error(), "replaced") || reads != 3 || samples != 2 {
+						t.Fatal(err, reads, samples)
+					}
+				default:
+					if err != nil || time.Since(start) != duration || reads != 2*tc.rounds || samples != reads || ctx.Err() == nil {
+						t.Fatal(err, time.Since(start), reads, samples, out.String())
+					}
+				}
+				if (tc.write > 0) != (posts == 1) || !strings.Contains(out.String(), "waiting for low demand") || (tc.name == "preview" && !strings.Contains(out.String(), "2 -> 1 (dry run)")) {
+					t.Fatal(posts, out.String())
+				}
+			})
+		})
+	}
+}
+
+func TestAutoscaleIntervalCredentials(t *testing.T) {
+	for _, c := range []*api.Client{{Addrs: []string{"https://example.com"}}, {Token: "test", Addrs: []string{"https://example.com", "http://example.com"}}} {
+		c.HTTP = &http.Client{Transport: handlerTransport{http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected request") })}}
+		if err := autoscale(t.Context(), io.Discard, c, strings.Fields("--max 8 --interval 1m web")); err == nil {
+			t.Fatal("accepted unsafe client")
+		}
+	}
+}
 func TestAutoscaleSchedules(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	var p scalePolicy

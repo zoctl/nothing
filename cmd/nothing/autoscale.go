@@ -9,8 +9,10 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zoctl/nothing/internal/api"
@@ -18,26 +20,91 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+type scaleLoop struct {
+	policy                           scalePolicy
+	sample, stable, interval, window time.Duration
+	apply                            bool
+	uid                              uint64
+	low                              lowDemand
+}
+
+type lowDemand struct {
+	since, last time.Time
+	version     uint64
+	members     map[string]server.Match
+}
+
 func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	fs := flag.NewFlagSet("autoscale", flag.ContinueOnError)
-	var policy scalePolicy
-	policy.flags(fs)
-	sample := fs.Duration("sample", 5*time.Second, "time between CPU readings")
-	stable := fs.Duration("stabilize", 2*time.Minute, "minimum time unchanged and ready")
-	apply := fs.Bool("apply", false, "apply the proposed change")
+	var loop scaleLoop
+	loop.policy.flags(fs)
+	fs.DurationVar(&loop.sample, "sample", 5*time.Second, "time between CPU readings")
+	fs.DurationVar(&loop.stable, "stabilize", 2*time.Minute, "minimum time unchanged and ready")
+	fs.DurationVar(&loop.interval, "interval", 0, "wait between decisions (10s to 24h)")
+	fs.DurationVar(&loop.window, "scale-down-window", 0, "require repeated low demand over this period (needs --interval)")
+	fs.BoolVar(&loop.apply, "apply", false, "apply proposed changes")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || *sample < time.Second || *stable <= 0 {
+	if fs.NArg() != 1 || loop.sample < time.Second || loop.stable <= 0 {
 		return errors.New("usage: nothing autoscale [options] --max N [--apply] SERVICE (sample >= 1s, stabilize > 0)")
 	}
-	if err := policy.validate(); err != nil {
+	var badInterval, badWindow bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "interval":
+			badInterval = loop.interval < 10*time.Second || loop.interval > 24*time.Hour
+		case "scale-down-window":
+			badWindow = loop.interval == 0 || loop.window <= 0
+		}
+	})
+	if badInterval {
+		return errors.New("autoscale --interval must be from 10s to 24h")
+	}
+	if badWindow {
+		return errors.New("autoscale --scale-down-window needs a positive duration and --interval")
+	}
+	if err := loop.policy.validate(); err != nil {
 		return err
 	}
 	name := fs.Arg(0)
 	if err := spec.ValidName(name, 50); err != nil {
 		return err
 	}
+	if c == nil {
+		if loop.interval == 0 {
+			c = cli()
+		} else {
+			var err error
+			c, err = bearerClient("autoscale")
+			if err != nil {
+				return err
+			}
+		}
+		c.HTTP.Timeout = 10 * time.Second
+	}
+	if loop.interval > 0 {
+		if c.Token == "" || strings.TrimSpace(c.Token) != c.Token {
+			return errors.New("autoscale --interval needs a bearer token")
+		}
+		if _, err := c.HTTPSRequests(ctx, http.MethodGet, "/"); err != nil {
+			return err
+		}
+	}
+	for {
+		if err := loop.once(ctx, out, c, name); err != nil || loop.interval == 0 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(loop.interval):
+		}
+	}
+}
+
+func (l *scaleLoop) once(ctx context.Context, out io.Writer, c *api.Client, name string) error {
+	policy := &l.policy
 	path := "/v1/objects/Service/" + name
 	var cur spec.Object
 	if _, err := c.Get(ctx, path, &cur); err != nil {
@@ -52,33 +119,46 @@ func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string)
 		s.Updated.IsZero() || s.Spec.Every || n < policy.floor || n > policy.ceiling {
 		return errors.New("autoscale needs a fixed Service with a replica count within min and max")
 	}
+	if l.uid != 0 && l.uid != s.UID {
+		return fmt.Errorf("%s was replaced; restart autoscale after review", s.Ref())
+	}
+	l.uid = s.UID
 	if s.Spec.Resources == nil || s.Spec.Resources.CPU <= 0 {
 		return fmt.Errorf("%s needs a positive resources.cpu reservation", s.Ref())
 	}
 	guard := s.Status.Guard
 	if !spec.RolloutReady(s) || s.Status.Moving != "" || (guard.Generation == s.Generation && guard.Result != "ready") {
+		l.low = lowDemand{}
 		fmt.Fprintf(out, "%s unchanged: rollout not ready\n", s.Ref())
 		return nil
 	}
-	if time.Since(s.Updated) < *stable {
-		fmt.Fprintf(out, "%s unchanged: stabilizing for %s after last update\n", s.Ref(), *stable)
+	if time.Since(s.Updated) < l.stable {
+		l.low = lowDemand{}
+		fmt.Fprintf(out, "%s unchanged: stabilizing for %s after last update\n", s.Ref(), l.stable)
 		return nil
 	}
 
 	obs := scaleObservation{stableSince: s.Updated}
-	if err := obs.sample(ctx, c, s, &cur, *sample, *stable, policy.metricsFile); err != nil {
+	if err := obs.sample(ctx, c, s, &cur, l.sample, l.stable, policy.metricsFile); err != nil {
 		return err
 	}
-	next, detail, err := policy.decide(n, s.Spec.MinAvailable, obs, time.Now())
+	now := time.Now()
+	next, detail, err := policy.decide(n, s.Spec.MinAvailable, obs, now)
 	if err != nil {
 		return err
+	}
+	if next < n && !l.canShrink(now, s.Version, obs.members) {
+		next = n
+		detail += fmt.Sprintf(", waiting for low demand over %s", l.window)
+	} else {
+		l.low = lowDemand{}
 	}
 	fmt.Fprintf(out, "%s generation %d CPU %.1f%% (target %d%%)%s replicas %d -> %d", s.Ref(), s.Generation, obs.cpu, policy.target, detail, n, next)
 	if next == n {
 		fmt.Fprintln(out, " (unchanged)")
 		return nil
 	}
-	if !*apply {
+	if !l.apply {
 		fmt.Fprintln(out, " (dry run)")
 		return nil
 	}
@@ -102,6 +182,19 @@ func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string)
 	req.Members = obs.members
 	_, err = req.send(ctx, c, false)
 	return err
+}
+
+// Don't carry idle time over a replacement, a version change or a missed pass.
+func (l *scaleLoop) canShrink(now time.Time, version uint64, members map[string]server.Match) bool {
+	if l.window == 0 {
+		return true
+	}
+	low := &l.low
+	if low.version != version || !maps.Equal(low.members, members) || now.Sub(low.last)-l.interval-l.sample > scaleFresh {
+		*low = lowDemand{since: now, version: version, members: members}
+	}
+	low.last = now
+	return now.Sub(low.since) >= l.window
 }
 
 type scaleObservation struct {
