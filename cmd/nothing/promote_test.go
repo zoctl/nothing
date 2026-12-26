@@ -45,6 +45,40 @@ func TestCanaryCutoverApproval(t *testing.T) {
 	}
 }
 
+func TestNamespaceScaleCLI(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	t.Setenv("NOTHING_TOKEN", "test-key")
+	var out bytes.Buffer
+	for _, bad := range []string{"blue/web/1/2/03", "blue/web/1/2/-1", "blue/../1/2/1", "blue/web/1/0/1", "blue/web/1/2/3 -run workflow/build/1/2"} {
+		if mintPromoter(t.Context(), &out, strings.Fields("mint -scale "+bad+" oncall")) == nil || out.Len() != 0 {
+			t.Fatal("accepted invalid scale")
+		}
+	}
+	const scope = "blue/web/1/2/3"
+	if err := mintPromoter(t.Context(), &out, []string{"mint", "-scale", scope, "oncall"}); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	h := server.Auth("test-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.URL.Path != "/v1/scale/"+scope || r.Method != "POST" {
+			t.Fatal("wrong request")
+		}
+		w.Write([]byte(`{"replicas":3}`))
+	}))
+	tr := handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { r.TLS = &tls.ConnectionState{}; h.ServeHTTP(w, r) })}
+	c := &api.Client{Token: strings.TrimSpace(out.String()), Addrs: []string{"https://cluster", "http://other"}, HTTP: &http.Client{Transport: tr}}
+	out.Reset()
+	if scaleService(t.Context(), &out, c, []string{scope}) == nil || called {
+		t.Fatal("allowed plain fallback")
+	}
+	c.Addrs = c.Addrs[:1]
+	if err := scaleService(t.Context(), &out, c, []string{scope}); err != nil || !called || out.String() != "scaled "+scope+"\n" {
+		t.Fatal("scale failed", err)
+	}
+}
+
 func TestRollbackPromoterCLI(t *testing.T) {
 	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
 	t.Setenv("NOTHING_CACERT", "")

@@ -35,7 +35,8 @@ type Config struct {
 	Peers             []string // every server's host:port, this one included
 	Dir               string   // Raft's directory
 	Token             string   // cluster token; also keys the secrets
-	Workers           Workers  // trusted placements, identical on every server
+	Namespaces        Namespaces
+	Workers           Workers // trusted placements, identical on every server
 	WorkerNetwork     *WorkerNetwork
 	WorkerKeysFile    string // optional, active credentials for those workers
 	BackupTokenSHA256 string // optional, only for TLS checkpoint export
@@ -100,6 +101,9 @@ type Server struct {
 }
 
 func New(cfg Config) (*Server, error) {
+	if err := cfg.Namespaces.Validate(cfg.Token, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
+		return nil, err
+	}
 	if cfg.Audit && !clusterKey(cfg.Token) {
 		return nil, errors.New("audit requires the cluster token")
 	}
@@ -376,6 +380,10 @@ func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, erro
 			}
 			break
 		}
+	}
+	check, err := s.quotaCheck(b, check)
+	if err != nil {
+		return nil, err
 	}
 	v, err := s.raft.ApplyIf(ctx, store.Encode(b), check)
 	if err != nil {

@@ -174,6 +174,32 @@ check the result and [events](api.md#cluster-events) before issuing another
 credential. The rollback pauses Git sync for managed objects and clears
 staged Route approvals. It doesn't start a rollout guard.
 
+## Delegate one scale
+
+On a [namespaced Service](cluster.md#service-namespaces), an administrator
+can authorize a named operator or automation to change just `replicas`.
+Review the current UID, version and spec first. For example, to change
+`web` in `blue` from one to three replicas at UID 7, version 20:
+
+```sh
+approval=$(nothing promoter mint -scale blue/web/7/20/3 -ttl 5m oncall)
+```
+
+Pass the credential privately to `oncall`, listed in `blue.scalers`.
+With that credential as `NOTHING_TOKEN` and only HTTPS servers configured:
+
+```sh
+nothing auth can-i scale blue/web/7/20/3 &&
+nothing scale blue/web/7/20/3
+```
+
+The permission check doesn't test quota or freshness. The write checks both,
+including `minAvailable`. Zero can stop a Service. Only use this for an
+unmanaged Service without a rollout guard, not Git, previews or managed sets.
+It grants no reads or general apply. On conflict or lost reply, check the
+current version before minting another credential. Even a status change
+can invalidate the review. With auditing enabled the actor is `promoter/oncall`.
+
 ## Check permissions
 
 ```sh
@@ -194,6 +220,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
+| `scale` | `NAMESPACE/SERVICE/UID/VERSION/REPLICAS` (one checked scale) |
 | `stage` | `route/NAME` (prepare or attach a build) |
 | `preempt` | `instance/NAME` (check or request a stop) |
 | `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |

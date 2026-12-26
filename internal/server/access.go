@@ -27,6 +27,10 @@ func accessTarget(action, resource string) (string, string) {
 		if resource == "audit" || validObserverReads([]string{resource}) {
 			return "GET", "/v1/" + resource
 		}
+	case "scale":
+		if path := ScalePath(resource); path != "" {
+			return "POST", path
+		}
 	case "promote":
 		if path := promotionTarget(resource); path != "" {
 			return "POST", path
@@ -123,8 +127,8 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 		name := s.workerName(target, token)
 		allowed = name != "" && s.workerOperation(target, name) != nil
 	default:
-		_, err := apiPolicy(s.cfg.Token)(target)
-		allowed = err == nil
+		g, err := apiPolicy(s.cfg.Token)(target)
+		allowed = err == nil && (q.Get("action") != "scale" || s.allowsScale(path, g.promoter))
 	}
 	writeJSON(w, 0, map[string]bool{"allowed": allowed})
 }

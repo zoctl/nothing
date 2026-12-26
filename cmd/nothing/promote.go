@@ -40,21 +40,39 @@ func promote(ctx context.Context, out io.Writer, c *api.Client, args []string) e
 	return nil
 }
 
+func scaleService(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
+	if len(args) != 1 || server.ScalePath(args[0]) == "" {
+		return errors.New("usage: nothing scale NAMESPACE/SERVICE/UID/VERSION/REPLICAS")
+	}
+	path := server.ScalePath(args[0])
+	if _, err := httpsRequests(ctx, c, "POST", path); err != nil {
+		return err
+	}
+	if err := c.Do(ctx, "POST", path, nil, nil); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(out, "scaled", args[0])
+	return err
+}
+
 func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("promoter mint", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	scope := fs.String("rollback", "", "service or route: kind/name/uid/version/generation")
 	run := fs.String("run", "", "one Workflow start: workflow/name/uid/version")
+	scale := fs.String("scale", "", "one namespace scale: namespace/service/uid/version/replicas")
 	route := fs.String("route", "", "Route name")
 	version := fs.Uint64("version", 0, "Route version")
 	weight := fs.Int("weight", 0, "awaiting weight")
 	ttl := fs.Duration("ttl", 5*time.Minute, "credential lifetime")
 	if len(args) == 0 || args[0] != "mint" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN | -run workflow/NAME/UID/VERSION) [-ttl 5m] NAME")
+		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN | -run workflow/NAME/UID/VERSION | -scale NS/SERVICE/UID/VERSION/REPLICAS) [-ttl 5m] NAME")
 	}
-	var restore, promote, start bool
+	var restore, promote, start, resize bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "scale":
+			resize = true
 		case "run":
 			start = true
 		case "rollback":
@@ -63,8 +81,8 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 			promote = true
 		}
 	})
-	if restore && promote || start && (restore || promote) {
-		return errors.New("cannot combine promotion, rollback and Workflow start scopes")
+	if restore && promote || start && (restore || promote) || resize && (restore || promote || start) {
+		return errors.New("cannot combine promoter scopes")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -75,6 +93,8 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	}
 	var credential string
 	switch {
+	case resize:
+		credential, err = server.ScaleToken(c.Token, fs.Arg(0), *scale, *ttl)
 	case start:
 		credential, err = server.WorkflowStartToken(c.Token, fs.Arg(0), *run, *ttl)
 	case restore:

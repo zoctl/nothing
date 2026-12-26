@@ -18,6 +18,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | Restore a retained spec, by default the preceding one. Doesn't pin the object reviewed by the caller. |
 | `POST /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}` | [Reviewed rollback](web.md#deployment-timeline). For `Service` and `Route` only, also accepts a [delegated rollback](cli.md#delegate-one-rollback) over HTTPS. No query or body. Pass the current UID and version and the **earlier** generation to restore. Only user-applied objects with revision history, not previews or generated objects. Returns 404 for a missing object or revision, 409 for a stale review or a spec already current. |
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
+| `POST /v1/scale/{namespace}/{name}/{uid}/{version}/{replicas}` | [Checked scale](cli.md#delegate-one-scale). No query or body. Requires HTTPS and the cluster token or a named promoter listed in the namespace. Returns `{"replicas":N}`, 400 for an invalid count or exceeded quota, 403 for a policy denial or 409 for a stale or managed target. |
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
 | `GET /v1/canary/{name}/{uid}/{generation}` | [Check a staged Route](cli.md#check-a-canary) with the cluster token or a [named observer](#named-observers). Returns `{name, uid, generation, phase, weight, confirmed}` after a Raft no-op. Check `confirmed`, not HTTP 200 or the weight. Returns 409 for a missing, replaced, changed or unstaged Route. |
 | `POST /v1/schedules/{name}/run` | |
@@ -204,8 +205,8 @@ plain HTTP fallback.
 
 A `promoter-v1.` bearer credential signs a name, issue and expiry times
 and one exact path with HMAC-SHA256 under the cluster token. That path
-is a Route promotion, a checked `Service` or `Route` restore or a checked
-Workflow start. Apart from checking permissions it permits only that HTTPS
+is a Route promotion, a checked `Service` or `Route` restore, a checked
+Service scale or a checked Workflow start. Apart from checking permissions it permits only that HTTPS
 POST. Use the literal path, including the case of the kind, with decimal
 numbers without leading zeros, no query or body.
 A follower forwards the credential over HTTPS. The leader verifies it again

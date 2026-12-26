@@ -1,0 +1,98 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
+)
+
+const scalePrefix = "/v1/scale/"
+
+// ScalePath is also the exact scope of a delegated scale. There is no body
+// in which a caller could substitute a different workload or placement.
+func ScalePath(resource string) string {
+	f := strings.SplitN(resource, "/", 6)
+	if len(f) != 5 || spec.ValidName(f[0], 63) != nil || spec.ValidName(f[1], 50) != nil {
+		return ""
+	}
+	for i, field := range f[2:] {
+		n, err := strconv.ParseUint(field, 10, 64)
+		if err != nil || strconv.FormatUint(n, 10) != field || i < 2 && n == 0 || i == 2 && n > 1<<31-1 {
+			return ""
+		}
+	}
+	return scalePrefix + resource
+}
+
+func ScaleToken(token, name, resource string, ttl time.Duration) (string, error) {
+	path := ScalePath(resource)
+	if path == "" {
+		return "", errors.New("expected NAMESPACE/SERVICE/UID/VERSION/REPLICAS")
+	}
+	return mintPromoter(token, name, path, ttl)
+}
+
+func (s *Server) allowsScale(path string, grant promotionGrant) bool {
+	scope, ok := strings.CutPrefix(path, scalePrefix)
+	if !ok || ScalePath(scope) != path || !s.delegationTLS() {
+		return false
+	}
+	fields := strings.Split(scope, "/")
+	ns := s.cfg.Namespaces[fields[0]]
+	return slices.Contains(ns.Services, fields[1]) && (grant.name == "" || slices.Contains(ns.Scalers, grant.name))
+}
+
+func (s *Server) handleScale(w http.ResponseWriter, r *http.Request) {
+	grant, delegated := r.Context().Value(promotionKey{}).(promotionGrant)
+	if r.TLS == nil || !delegated && !s.adminBearer(r) || !s.allowsScale(r.URL.Path, grant) {
+		writeErr(w, 403, errors.New("scale not allowed"))
+		return
+	}
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		writeErr(w, 400, errors.New("scale takes no query or body"))
+		return
+	}
+	name := r.PathValue("name")
+	replicas, _ := strconv.Atoi(r.PathValue("replicas"))
+	cur := s.store.Get(spec.KindService, name)
+	if !stageTarget(cur) || r.PathValue("uid") != strconv.FormatUint(cur.UID, 10) || r.PathValue("version") != strconv.FormatUint(cur.Version, 10) {
+		writeErr(w, 409, errors.New("review a current unmanaged Service"))
+		return
+	}
+	var sp spec.ServiceSpec
+	if json.Unmarshal(cur.Spec, &sp) != nil || sp.Every || sp.Rollout != nil && sp.Rollout.Guard != nil || replicas == sp.ReplicaCount() {
+		writeErr(w, 400, errors.New("need a changed count on a fixed Service without rollout guard"))
+		return
+	}
+	// Patch just the count. Validate with current defaults, but don't persist
+	// any unrelated default changes from an upgrade.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(cur.Spec, &fields) != nil || fields == nil {
+		writeErr(w, 400, errors.New("invalid Service"))
+		return
+	}
+	fields["replicas"] = json.RawMessage(r.PathValue("replicas"))
+	o := &spec.Object{Meta: cur.Meta}
+	o.Spec, _ = json.Marshal(fields)
+	if spec.Check(o.Clone()) != nil {
+		writeErr(w, 400, errors.New("invalid Service after scaling"))
+		return
+	}
+	b := &store.Batch{Ops: []store.Op{store.Put(o).IfVersion(cur.Version)}, Atomic: true}
+	if delegated {
+		grant.bind(b)
+	}
+	res, err := s.apply(r.Context(), b)
+	if err != nil {
+		writeErr(w, errCode(err), err)
+		return
+	}
+	writeJSON(w, res.Objects[0].Version, map[string]int{"replicas": replicas})
+}

@@ -136,6 +136,8 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 		} else {
 			path = promotionTarget("route/" + parts[3] + "/" + parts[5] + "/" + parts[6])
 		}
+	case 8:
+		path = ScalePath(strings.Join(parts[3:], "/"))
 	case 9:
 		path = rollbackTarget(strings.ToLower(parts[3]) + "/" + parts[4] + "/" + strings.Join(parts[6:], "/"))
 	}

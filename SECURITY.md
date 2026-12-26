@@ -32,7 +32,8 @@ one before anything is made public. Only the latest release is fixed.
   There's no per-token revocation.
 - A [named promoter](docs/api.md#named-promoters) can approve one Route
   step, [roll back](docs/cli.md#delegate-one-rollback) one Service or Route
-  to a specific generation, or [start one Workflow](docs/workflows.md#delegate-one-start)
+  to a specific generation, [scale one Service](docs/cli.md#delegate-one-scale)
+  to a reviewed count, or [start one Workflow](docs/workflows.md#delegate-one-start)
   with its defaults. Each grant names one action and version. Review the
   spec first: a rollback can change traffic, and a Workflow can run code
   or use Secrets. The grant doesn't pin what a job fetches at runtime.

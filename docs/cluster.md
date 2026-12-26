@@ -19,6 +19,7 @@ ingress: {listen: ":8080"}
 | `servers` | every server's `advertise`, the same list everywhere |
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
+| `namespaces` | TLS servers only: [Service ownership, replica quotas and delegated scaling](#service-namespaces) |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
 | `workerKeysFile` | [expiring credentials](#expiring-worker-credentials) reread without a restart. Required with `workerNetwork`, optional with `workersFile` |
@@ -398,6 +399,40 @@ Before starting an instance, the agent checks downloads pinned by `sha256`,
 including each file unpacked from an archive. It fetches missing or damaged
 files from the original URL and retries until the checksum matches. Older
 archives without a list of unpacked files need one fresh download.
+
+## Service namespaces
+
+To share a replica budget across a fixed set of Services, configure every
+server identically, including joining servers and recovery machines:
+
+```yaml
+namespaces:
+  blue:
+    services: [web, api]
+    maxReplicas: 8
+    scalers: [oncall]
+```
+
+Requires TLS without `plain`. The policy lives in the server config, not
+Raft. Restart each server after changing it. A leader with the old config
+still enforces the old policy, so pause writes and wait for all servers to
+agree before relying on the new limits or issuing credentials.
+
+Each Service name can belong to just one namespace, even after deletion and
+recreation. Names stay cluster-wide. Unlisted names have no quota. This
+isn't tenant isolation: it doesn't restrict reads, Jobs, node placement or
+whoever holds the cluster token from deploying under a different name.
+`scalers` lists names eligible for a [single scale grant](cli.md#delegate-one-scale).
+Omit it for quota alone.
+
+`maxReplicas` limits the sum of desired replicas, not running instances,
+rollout surge or resource use. An absent Service counts as zero, an omitted
+count as one. Use fixed counts, not `every`. Check existing Services before
+enabling the policy: it doesn't evict instances or rewrite state. Above the
+limit you can reduce counts but can't grow a member unless the whole atomic
+change fits. Deletes free quota once committed. The leader checks writes,
+including Git sync, autoscaling and rollbacks. Leave room for the prior
+generation: a guard that can't restore it within quota ends `incomplete`.
 
 ## Servers
 

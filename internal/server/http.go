@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	s.raft.Register(mux)
 	write := func(h http.HandlerFunc) http.HandlerFunc { return s.onLeader(h) }
 	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
+	mux.HandleFunc("POST "+scalePrefix+"{namespace}/{name}/{uid}/{version}/{replicas}", write(s.handleScale))
 	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
 	mux.HandleFunc("POST "+PreviewPath, s.handlePreview)
 	mux.HandleFunc("POST "+StagePath, s.handleStage)
@@ -446,7 +447,11 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			bad = true
 			return nil, err
 		}
-		if dry || len(ops) == 0 && check == nil {
+		if dry {
+			_, err := s.quotaCheck(&store.Batch{Ops: ops, Atomic: true}, nil)
+			return nil, err
+		}
+		if len(ops) == 0 && check == nil {
 			return nil, nil
 		}
 		// Even an unchanged checked apply confirms the inventory at a

@@ -126,6 +126,19 @@ func (s *Server) observeGuards(ctx context.Context, v *ctrl.View, ops []store.Op
 		if err == nil {
 			err = r.Err()
 		}
+		if errors.Is(err, errQuota) && op.Object != nil {
+			// Don't stall unrelated placements or report a rollback that never ran.
+			svc := v.Services[op.Object.Name]
+			st := svc.Status
+			st.Guard.Result = "incomplete"
+			raw, _ := json.Marshal(st)
+			fallback := store.Status(svc.Kind, svc.Name, raw).IfVersion(svc.Version)
+			fallback.UID, fallback.IfRollout = svc.UID, op.IfRollout
+			r, err = s.apply(ctx, &store.Batch{Ops: []store.Op{fallback}})
+			if err == nil {
+				err = r.Err()
+			}
+		}
 		if errors.Is(err, store.ErrConflict) {
 			name := op.Name
 			if op.Object != nil {
