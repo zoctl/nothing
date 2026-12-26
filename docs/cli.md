@@ -171,9 +171,11 @@ spec generation or current weight. The leader checks readiness again and
 commits just that step. Later automatic steps still run. If the command
 fails or loses its reply, check the Route again before deciding whether
 to retry. Never substitute a newer version without reviewing it.
+
 ## Git drift
 
-`nothing drift` and `nothing sync` require Git 2.45 or newer for `--no-lazy-fetch`.
+`nothing drift`, `nothing sync` and the optional [console comparison](web.md#compare-with-git)
+require Git 2.45 or newer for `--no-lazy-fetch`.
 
 ```sh
 nothing drift -repo . -dir manifests -set prod

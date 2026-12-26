@@ -26,7 +26,7 @@ import (
 //go:embed index.html app.js style.css
 var assets embed.FS
 
-func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string) error {
+func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string, git *GitSource) error {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || origin != "https://"+u.Host || !filepath.IsAbs(socket) || c.Token == "" || len(c.Addrs) == 0 {
 		return errors.New("web requires -origin https://HOST, -socket /absolute/path and cluster credentials")
@@ -45,7 +45,7 @@ func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string) e
 	if err = os.Chmod(socket, 0660); err != nil {
 		return err
 	}
-	s := &http.Server{Handler: handler(c, origin, metrics), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute}
+	s := &http.Server{Handler: handler(c, origin, metrics, git), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { s.Close() })
 	defer stop()
 	if err = s.Serve(l); errors.Is(err, http.ErrServerClosed) {
@@ -55,7 +55,7 @@ func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string) e
 }
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-func handler(c *api.Client, origin, metrics string) http.Handler {
+func handler(c *api.Client, origin, metrics string, git *GitSource) http.Handler {
 	m := http.NewServeMux()
 	for _, file := range []string{"index.html", "app.js", "style.css"} {
 		path := "/" + file
@@ -102,8 +102,14 @@ func handler(c *api.Client, origin, metrics string) http.Handler {
 		}
 		out["errors"] = failures
 		out["history"] = metrics != ""
+		if git != nil {
+			out["gitset"] = git.Set
+		}
 		respond(w, out, nil)
 	})
+	if git != nil {
+		m.HandleFunc("GET /git-drift", gitDrift(c, git))
+	}
 	m.HandleFunc("GET /report/{cmd}", report(c))
 	m.HandleFunc("GET /report/{cmd}/{kind}/{name}", report(c))
 	m.HandleFunc("GET /events", events(c))

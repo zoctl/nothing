@@ -128,6 +128,39 @@ percentage of CPU and memory still unreserved across schedulable nodes,
 as in `nothing resilience --minimum-spare 20%`. Missing capacity totals
 or Raft catch-up status leave this unknown. This isn't measured load.
 
+## Compare with Git
+
+To see which fields differ from a trusted local checkout, give `nothing web`
+all three Git flags. Omit them to leave the button and endpoint disabled.
+
+```sh
+nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
+  -git-repo /srv/deploy -git-dir manifests -git-set prod
+```
+
+Use an absolute checkout path and a repository-relative manifest directory.
+Give the UI user read access only. Protect the checkout, including `.git`
+and its config, from untrusted writers. The [Git drift](cli.md#git-drift)
+requirements and manifest limits apply. Update the checkout separately.
+
+Open Git drift on Overview or an object in the set. Each open or Refresh
+reads one local `HEAD` and lists Services, Routes, Configs, Schedules and
+Workflows on one server that reports startup catch-up. No periodic Git
+reads, fetches, working tree changes, dry applies or writes. The browser
+can't choose another source. Only one comparison runs at a time.
+
+- Changed lists field paths, not values. Labels, maps and lists each count
+  as a whole. Unknown fields show as a change to their enclosing object.
+- Source only means labels and spec match, but the recorded commit differs
+  or is missing, or rollback paused sync. Check holds before resuming.
+- Missing from cluster means only Git has that name. An orphan is in the
+  live set but not Git. Ownership conflict means the name belongs to
+  another set, an unmanaged object, a preview or a controller.
+
+The reads can lag or span changes. This isn't an approval or a check that
+an apply would succeed. Run [`nothing sync --preview`](cli.md#git-sync)
+against the same checkout and review the commit before approving it.
+
 ## Make changes
 
 Create or edit one Service, Job, Workflow, Schedule, Route, Config or Pool
@@ -139,9 +172,10 @@ isn't replayed on another server. Inspect the result before retrying.
 
 Services, Routes, Configs, Schedules and Workflows with a `gitset` label
 show the set, the commit recorded by [Git sync](cli.md#git-sync) if any,
-and a warning on a rolled-back object that pauses the set. The page doesn't
-read Git or verify the commit. A running sync can overwrite a live edit or
-recreate a deleted object. Change the manifests for lasting edits.
+and a warning on a rolled-back object that pauses the set. Those fields
+come from the cluster even without a checkout. A running sync can overwrite
+a live edit or recreate a deleted object. Change the manifests for lasting edits.
+
 Use a node's scheduling editor to cordon, drain or accept new placements.
 Labels and capacity come from the agent. Preview garbage collection before
 running it. Start a schedule or workflow, approve a job, rerun or retry

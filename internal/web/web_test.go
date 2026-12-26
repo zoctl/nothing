@@ -23,7 +23,7 @@ func answer(code int, body string) *http.Response {
 	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
 }
 func testHandler(f fake) http.Handler {
-	return handler(&api.Client{Token: "dummy", Addrs: []string{"https://one.example.com", "https://two.example.com"}, HTTP: &http.Client{Transport: f}}, origin, "")
+	return handler(&api.Client{Token: "dummy", Addrs: []string{"https://one.example.com", "https://two.example.com"}, HTTP: &http.Client{Transport: f}}, origin, "", nil)
 }
 func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -157,7 +157,7 @@ func TestWebBoundary(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"127.0.0.1:8080", "@abstract", "relative"} {
-		if Serve(context.Background(), &api.Client{Token: "dummy", Addrs: []string{"test"}}, p, origin, "") == nil {
+		if Serve(context.Background(), &api.Client{Token: "dummy", Addrs: []string{"test"}}, p, origin, "", nil) == nil {
 			t.Fatal(p)
 		}
 	}

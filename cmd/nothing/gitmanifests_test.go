@@ -100,6 +100,34 @@ spec: {cron: "0 2 * * *", workflow: backup}
 	}
 }
 
+func TestWebGit(t *testing.T) {
+	repo, git, write := manifestCheckout(t)
+	if source, err := webGit("", "", ""); source != nil || err != nil {
+		t.Fatal("Git must be off by default")
+	}
+	for _, args := range [][3]string{{".", "env", "prod"}, {repo, "", "prod"}, {repo, "env", ""}, {repo, "../env", "prod"}, {repo, "env", "a/b"}} {
+		if source, err := webGit(args[0], args[1], args[2]); source != nil || err == nil {
+			t.Error("accepted invalid Git source")
+		}
+	}
+	source, err := webGit(repo, "env", "prod")
+	if err != nil || source.Set != "prod" {
+		t.Fatal(err)
+	}
+	// The console can start before the first commit. Each refresh reads
+	// the committed tree, not the work in progress or a cached revision.
+	for _, name := range []string{"one", "two"} {
+		write("env/config.yaml", "kind: Config\nname: "+name+"\nlabels: {gitset: prod}\n")
+		git("add", ".")
+		git("commit", "-qm", name)
+		write("env/config.yaml", "invalid")
+		head, objs, err := source.Read(t.Context())
+		if err != nil || head != git("rev-parse", "HEAD") || len(objs) != 1 || objs[0].Name != name {
+			t.Fatalf("wrong checkout read for %s: %v", name, err)
+		}
+	}
+}
+
 func TestGitWorkflowVariants(t *testing.T) {
 	repo, git, write := manifestCheckout(t)
 	write("env/tests.yaml", `kind: Workflow

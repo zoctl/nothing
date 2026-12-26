@@ -367,7 +367,7 @@ function overview() {
     ready = nodes().filter((n) => n.status?.ready).length,
     svc = list("Service"),
     lead = nodes().find(leader)?.name || raft.leader;
-  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${btn("events", "Cluster events")}${btn("why-pending", "Pending work")}${btn("capacity", "Capacity")}${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
+  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${btn("events", "Cluster events")}${btn("why-pending", "Pending work")}${btn("capacity", "Capacity")}${state.gitset ? btn("git-drift", "Git drift") : ""}${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
 ${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
 }
 const btn = (action, label, cls = "") =>
@@ -496,6 +496,7 @@ function detail(o) {
       btn("history", "Revisions") +
       btn("delete", "Delete", "bad");
   if (o.labels?.gitset && ["Service", "Route", "Config", "Schedule", "Workflow"].includes(k)) {
+    if (state.gitset === o.labels.gitset) actions += btn("git-drift", "Git drift");
     const source = o.gitCommit ? `Commit <code>${esc(o.gitCommit)}</code>` : "No recorded commit";
     const hold = o.gitHold ? `<p class="warn">Rollback paused sync for this Git set. Review before resuming.</p>` : "";
     extra = `<section><h2>Git set ${esc(o.labels.gitset)}</h2>${source}${hold}</section>` + extra;
@@ -877,6 +878,23 @@ function dependenciesView(r) {
     group("Canary for", r.canaryFor)
   );
 }
+function driftView(r) {
+  return (
+    `<div class="item"><strong>Git set ${esc(r.gitset)}</strong><span>HEAD ${esc(r.commit)}</span></div>` +
+    `<p>${esc(date(r.time))} · ${esc(r.matching)} matching · ${r.differences.length} differences</p>` +
+    "<small>Read-only comparison. Reads can span changes. Check with nothing sync --preview before applying.</small>" +
+    r.differences
+      .map(
+        (d) =>
+          `<div class="row item"><strong>${reportLink(d.object)}</strong><span>${esc(d.result)}</span>` +
+          (d.held ? '<span class="warn">Rollback paused sync</span>' : "") +
+          (d.fields?.length ? `<small class="sub">${esc(d.fields.join(", "))}</small>` : "") +
+          (d.recorded ? `<small class="sub">Recorded ${esc(d.recorded)}</small>` : "") +
+          "</div>",
+      )
+      .join("")
+  );
+}
 function rotationView(r) {
   return (
     `<p>Secret version ${esc(r.version)} · Updated ${esc(date(r.updated))}</p>` +
@@ -934,6 +952,7 @@ async function showReport(title, path, render) {
 }
 async function action(a) {
   if (a === "simulate") return simulator();
+  if (a === "git-drift") return showReport("Git drift", "git-drift", driftView);
   if (a === "capacity") return showReport("Capacity", "report/capacity", capacityView);
   if (a === "why-pending") return showReport("Pending work", "report/why-pending", pendingView);
   const o = obj();

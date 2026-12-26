@@ -24,16 +24,23 @@ const (
 
 var gitManifestDirPart = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$`)
 
-// gitManifests trusts the local checkout, not the contents of its manifests.
-// Resolve HEAD once. Neither paths nor YAML errors belong in drift output.
-func gitManifests(ctx context.Context, repo, dir string) (commit string, objs []*spec.Object, err error) {
-	if repo == "" || len(dir) > 256 {
-		return "", nil, errors.New("invalid Git checkout or manifest directory")
+func validGitDir(dir string) bool {
+	if dir == "" || len(dir) > 256 {
+		return false
 	}
 	for part := range strings.SplitSeq(dir, "/") {
 		if !gitManifestDirPart.MatchString(part) || part == "." || part == ".." || strings.EqualFold(part, ".git") {
-			return "", nil, errors.New("invalid Git manifest directory")
+			return false
 		}
+	}
+	return true
+}
+
+// gitManifests trusts the local checkout, not the contents of its manifests.
+// Resolve HEAD once. Neither paths nor YAML errors belong in drift output.
+func gitManifests(ctx context.Context, repo, dir string) (commit string, objs []*spec.Object, err error) {
+	if repo == "" || !validGitDir(dir) {
+		return "", nil, errors.New("invalid Git checkout or manifest directory")
 	}
 
 	commit, err = manifestHead(ctx, repo)

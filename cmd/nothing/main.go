@@ -62,7 +62,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          every node's CPU, memory and load, and its
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
-  nothing web -socket PATH -origin URL [-metrics URL]  private browser UI
+  nothing web -socket PATH -origin URL [-metrics URL]
+              [-git-repo PATH -git-dir DIR -git-set NAME]  private browser UI
   ` + artifactUsage + `
                                          verified files in a private local store
   ` + receiveUsage + `
@@ -237,10 +238,17 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		socket := fs.String("socket", "", "Unix socket in a private directory")
 		origin := fs.String("origin", "", "HTTPS origin of the authenticating proxy")
 		metrics := fs.String("metrics", "", "Prometheus base URL for node history")
+		repo := fs.String("git-repo", "", "absolute path of a trusted local checkout")
+		dir := fs.String("git-dir", "", "manifest directory at HEAD")
+		set := fs.String("git-set", "", "gitset label to compare")
 		if len(parse(fs, args)) != 0 {
 			return errors.New("web takes flags only")
 		}
-		return web.Serve(ctx, cli(), *socket, *origin, *metrics)
+		git, err := webGit(*repo, *dir, *set)
+		if err != nil {
+			return err
+		}
+		return web.Serve(ctx, cli(), *socket, *origin, *metrics, git)
 	case "ui":
 		return runUI(ctx, out, cli(), args)
 	case "top":
@@ -391,6 +399,18 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return nil
 	}
 	return fmt.Errorf("unknown command %q; try nothing help", cmd)
+}
+
+func webGit(repo, dir, set string) (*web.GitSource, error) {
+	if repo == "" && dir == "" && set == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(repo) || !validGitDir(dir) || spec.ValidName(set, 50) != nil {
+		return nil, errors.New("Git drift requires -git-repo /absolute/path -git-dir DIR -git-set NAME")
+	}
+	return &web.GitSource{Set: set, Read: func(ctx context.Context) (string, []*spec.Object, error) {
+		return gitManifests(ctx, repo, dir)
+	}}, nil
 }
 
 func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dry bool) error {
