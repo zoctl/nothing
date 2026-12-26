@@ -20,14 +20,15 @@ import (
 // Only object references, counts and locally composed diagnostics go into
 // either output. Even a status message can contain a command's output.
 type doctorReport struct {
-	OK          bool            `json:"ok"`
-	ReadyVoters int             `json:"readyVoters"`
-	Voters      int             `json:"voters"`
-	Quorum      int             `json:"quorum"`
-	ReadyNodes  int             `json:"readyNodes"`
-	Nodes       int             `json:"nodes"`
-	DomainCheck *domainCheck    `json:"domainCheck,omitempty"`
-	Findings    []doctorFinding `json:"findings"`
+	OK          bool                    `json:"ok"`
+	ReadyVoters int                     `json:"readyVoters"`
+	Voters      int                     `json:"voters"`
+	Quorum      int                     `json:"quorum"`
+	ReadyNodes  int                     `json:"readyNodes"`
+	Nodes       int                     `json:"nodes"`
+	DomainCheck *domainCheck            `json:"domainCheck,omitempty"`
+	Backup      *diagnostic.BackupPoint `json:"backup,omitempty"`
+	Findings    []doctorFinding         `json:"findings"`
 }
 
 type domainCheck struct {
@@ -48,6 +49,8 @@ func (r *doctorReport) add(check, object, detail string) {
 func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	format := fs.String("o", "", "output format: json (default: text)")
+	var monitor backupMonitor
+	monitor.flags(fs)
 	var domain string
 	fs.Func("failure-domain", "check loss of any one value of a node label", func(key string) error {
 		if domain != "" || !spec.ValidLabelKey(key) {
@@ -60,12 +63,23 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 		return err
 	}
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
-		return errors.New("usage: nothing doctor [--failure-domain LABEL] [-o json]")
+		return errors.New("usage: nothing doctor [--failure-domain LABEL] [-o json] [" + monitorUsage + "]")
+	}
+	backup, err := monitor.reader(fs)
+	if err != nil {
+		return err
 	}
 
 	r := doctorReport{Findings: []doctorFinding{}}
 	if err := r.inspect(ctx, c, domain); err != nil {
 		return err
+	}
+	if backup != nil {
+		status := backup()
+		r.Backup = status.Point
+		for _, finding := range status.Findings {
+			r.add("backup", "cluster", finding)
+		}
 	}
 	slices.SortFunc(r.Findings, func(a, b doctorFinding) int {
 		return cmp.Or(cmp.Compare(a.Object, b.Object), cmp.Compare(a.Check, b.Check), cmp.Compare(a.Detail, b.Detail))
@@ -80,6 +94,14 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 		fmt.Fprintf(&text, "ready voters %d/%d (quorum %d), ready nodes %d/%d, %d findings\n", r.ReadyVoters, r.Voters, r.Quorum, r.ReadyNodes, r.Nodes, len(r.Findings))
 		if d := r.DomainCheck; d != nil {
 			fmt.Fprintf(&text, "single-domain loss: %d domains, Raft and %d services checked\n", d.Domains, d.Services)
+		}
+		if p := r.Backup; p != nil {
+			fmt.Fprintf(&text, "reported backup: index %d, started %s (age %.1fs, limit %.1fs), kept %d, isolated drill %.3fs",
+				p.Index, p.Started.Format(time.RFC3339), p.AgeSeconds, p.MaxAgeSeconds, p.Kept, p.DrillSeconds)
+			if p.MaxDrillSeconds > 0 {
+				fmt.Fprintf(&text, " (limit %.3fs)", p.MaxDrillSeconds)
+			}
+			text.WriteByte('\n')
 		}
 		for _, f := range r.Findings {
 			fmt.Fprintf(&text, "%s %s: %s\n", f.Check, f.Object, f.Detail)

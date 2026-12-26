@@ -312,6 +312,11 @@ func TestSnapshotBackup(t *testing.T) {
 		t.Fatal("expected two safe reports")
 	}
 	for i, line := range lines {
+		// Check the actual writer's output after the isolated three-voter drill.
+		monitor := backupMonitor{path: write(t, "report.json", line+"\n"), maxAge: time.Hour}
+		if status := monitor.read(); status.Point == nil || status.Point.Index != uint64(i+11) || len(status.Findings) != 0 {
+			t.Fatalf("monitor rejected published backup: %v", status.Findings)
+		}
 		var r recoveryReport
 		if json.Unmarshal([]byte(line), &r) != nil || r.Backup == nil || r.SeedWritten || r.SourceIndex != uint64(i+11) || r.RecoveredIndex <= r.SourceIndex || r.Voters != 3 || r.IsolatedSeconds <= 0 {
 			t.Fatal("bad backup drill report")

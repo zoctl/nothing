@@ -63,7 +63,9 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL]
-              [-git-repo PATH -git-dir DIR -git-set NAME]  private browser UI
+              [-git-repo PATH -git-dir DIR -git-set NAME]
+              [` + monitorUsage + `]
+                                         private browser UI
   ` + artifactUsage + `
                                          verified files in a private local store
   ` + receiveUsage + `
@@ -107,6 +109,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                [-interval 1m] [-o json]  report or reconcile a Git set over HTTPS
   nothing upgrade status [-o json]       show node versions and upgrade waits
   nothing doctor [--failure-domain LABEL] [-o json]
+                 [` + monitorUsage + `]
                                          check cluster health, exit 1 on findings or read failure
   nothing capacity [-o json]             show node reservations and capacity
   nothing why-pending [-o json]          list placement and startup waits
@@ -238,6 +241,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		socket := fs.String("socket", "", "Unix socket in a private directory")
 		origin := fs.String("origin", "", "HTTPS origin of the authenticating proxy")
 		metrics := fs.String("metrics", "", "Prometheus base URL for node history")
+		var monitor backupMonitor
+		monitor.flags(fs)
 		repo := fs.String("git-repo", "", "absolute path of a trusted local checkout")
 		dir := fs.String("git-dir", "", "manifest directory at HEAD")
 		set := fs.String("git-set", "", "gitset label to compare")
@@ -248,7 +253,11 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		if err != nil {
 			return err
 		}
-		return web.Serve(ctx, cli(), *socket, *origin, *metrics, git)
+		backup, err := monitor.reader(fs)
+		if err != nil {
+			return err
+		}
+		return web.Serve(ctx, cli(), *socket, *origin, web.Sources{Metrics: *metrics, Git: git, Backup: backup})
 	case "ui":
 		return runUI(ctx, out, cli(), args)
 	case "top":

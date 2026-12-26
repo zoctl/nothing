@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -23,12 +24,46 @@ func answer(code int, body string) *http.Response {
 	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
 }
 func testHandler(f fake) http.Handler {
-	return handler(&api.Client{Token: "dummy", Addrs: []string{"https://one.example.com", "https://two.example.com"}, HTTP: &http.Client{Transport: f}}, origin, "", nil)
+	return handler(&api.Client{Token: "dummy", Addrs: []string{"https://one.example.com", "https://two.example.com"}, HTTP: &http.Client{Transport: f}}, origin, Sources{})
 }
 func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 	return w
+}
+
+func TestBackupState(t *testing.T) {
+	client := &api.Client{Addrs: []string{"https://one.example.com"}, HTTP: &http.Client{Transport: fake(func(r *http.Request) *http.Response {
+		return answer(200, `[]`)
+	})}}
+	if strings.Contains(get(handler(client, origin, Sources{}), "/state").Body.String(), `"backup"`) {
+		t.Fatal("unexpected backup check")
+	}
+	value := diagnostic.BackupStatus{Point: &diagnostic.BackupPoint{Index: 9007199254740993}, Findings: []string{}}
+	h := handler(client, origin, Sources{Backup: func() diagnostic.BackupStatus { return value }})
+	w := get(h, "/state")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"index":"9007199254740993"`) {
+		t.Fatal(w.Body)
+	}
+	value = diagnostic.BackupStatus{Findings: []string{"report unavailable"}}
+	w = get(h, "/state")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"backup":{"findings":["report unavailable"]}`) || !strings.Contains(w.Body.String(), `"Node":[]`) {
+		t.Fatal(w.Body)
+	}
+}
+
+func TestBackupView(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+assert.doesNotMatch(overview(), /Backup drill report/);
+state.backup = {findings:["<unavailable>"]};
+assert.match(overview(), /Backup drill report.*&#60;unavailable&#62;.*No archive check/);
+state.backup = {point:{index:"9007199254740993",started:"2026-01-01T00:00:00Z",kept:24,ageSeconds:120,maxAgeSeconds:60,drillSeconds:0.8,maxDrillSeconds:0.5},findings:["too old", "too slow"]};
+assert.match(overview(), /too old.*too slow.*Age 120s \(limit 60s\).*9007199254740993.*24 kept.*Isolated drill 0.8s \(limit 0.5s\)/);
+state.backup.point.maxDrillSeconds = undefined;
+state.backup.findings = [];
+assert.match(overview(), /Isolated drill 0.8s<\/span>/);
+`)
 }
 
 func TestUpgradeState(t *testing.T) {
@@ -157,7 +192,7 @@ func TestWebBoundary(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"127.0.0.1:8080", "@abstract", "relative"} {
-		if Serve(context.Background(), &api.Client{Token: "dummy", Addrs: []string{"test"}}, p, origin, "", nil) == nil {
+		if Serve(context.Background(), &api.Client{Token: "dummy", Addrs: []string{"test"}}, p, origin, Sources{}) == nil {
 			t.Fatal(p)
 		}
 	}

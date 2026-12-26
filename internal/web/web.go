@@ -20,13 +20,21 @@ import (
 	"time"
 
 	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
 //go:embed index.html app.js style.css
 var assets embed.FS
 
-func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string, git *GitSource) error {
+// Sources are optional and fixed by the operator, never by a browser request.
+type Sources struct {
+	Metrics string
+	Git     *GitSource
+	Backup  func() diagnostic.BackupStatus
+}
+
+func Serve(ctx context.Context, c *api.Client, socket, origin string, sources Sources) error {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || origin != "https://"+u.Host || !filepath.IsAbs(socket) || c.Token == "" || len(c.Addrs) == 0 {
 		return errors.New("web requires -origin https://HOST, -socket /absolute/path and cluster credentials")
@@ -45,7 +53,7 @@ func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string, g
 	if err = os.Chmod(socket, 0660); err != nil {
 		return err
 	}
-	s := &http.Server{Handler: handler(c, origin, metrics, git), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute}
+	s := &http.Server{Handler: handler(c, origin, sources), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { s.Close() })
 	defer stop()
 	if err = s.Serve(l); errors.Is(err, http.ErrServerClosed) {
@@ -55,7 +63,7 @@ func Serve(ctx context.Context, c *api.Client, socket, origin, metrics string, g
 }
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-func handler(c *api.Client, origin, metrics string, git *GitSource) http.Handler {
+func handler(c *api.Client, origin string, sources Sources) http.Handler {
 	m := http.NewServeMux()
 	for _, file := range []string{"index.html", "app.js", "style.css"} {
 		path := "/" + file
@@ -101,20 +109,23 @@ func handler(c *api.Client, origin, metrics string, git *GitSource) http.Handler
 			}
 		}
 		out["errors"] = failures
-		out["history"] = metrics != ""
-		if git != nil {
-			out["gitset"] = git.Set
+		out["history"] = sources.Metrics != ""
+		if sources.Git != nil {
+			out["gitset"] = sources.Git.Set
+		}
+		if sources.Backup != nil {
+			out["backup"] = sources.Backup()
 		}
 		respond(w, out, nil)
 	})
-	if git != nil {
-		m.HandleFunc("GET /git-drift", gitDrift(c, git))
+	if sources.Git != nil {
+		m.HandleFunc("GET /git-drift", gitDrift(c, sources.Git))
 	}
 	m.HandleFunc("GET /report/{cmd}", report(c))
 	m.HandleFunc("GET /report/{cmd}/{kind}/{name}", report(c))
 	m.HandleFunc("GET /events", events(c))
 	m.HandleFunc("GET /events/{kind}/{name}", events(c))
-	m.HandleFunc("GET /history", history(metrics))
+	m.HandleFunc("GET /history", history(sources.Metrics))
 	m.HandleFunc("POST /simulate", simulate(c))
 	m.HandleFunc("GET /detail/{kind}/{name}", func(w http.ResponseWriter, r *http.Request) {
 		k, n := r.PathValue("kind"), r.PathValue("name")

@@ -361,6 +361,24 @@ function tile(o) {
 }
 const fold = (label, v, open = false) =>
   `<details ${open ? "open" : ""}><summary>${esc(label)}</summary><pre>${esc(json(v))}</pre></details>`;
+function backupView(report) {
+  if (!report) return "";
+  const p = report.point,
+    seconds = (n) => `${Number(n.toPrecision(4))}s`,
+    issues = report.findings.map((s) => `<p class="warn">${esc(s)}</p>`).join("");
+  return (
+    `<section><h2>Backup drill report</h2>${issues}` +
+    (p
+      ? `<div class="row"><span>Requested ${esc(date(p.started))}</span>` +
+        `<span>Age ${seconds(p.ageSeconds)} (limit ${seconds(p.maxAgeSeconds)})</span>` +
+        `<span>Raft index ${esc(p.index)}</span><span>${esc(p.kept)} kept</span>` +
+        `<span>Isolated drill ${seconds(p.drillSeconds)}` +
+        (p.maxDrillSeconds ? ` (limit ${seconds(p.maxDrillSeconds)})` : "") +
+        "</span></div>"
+      : "") +
+    "<small>Last reported backup only. No archive check here. The drill excludes Secret decryption, volumes and workload startup.</small></section>"
+  );
+}
 function overview() {
   const raft = state.raft || {},
     bad = [...objects.values()].filter(issue),
@@ -368,7 +386,7 @@ function overview() {
     svc = list("Service"),
     lead = nodes().find(leader)?.name || raft.leader;
   return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${btn("events", "Cluster events")}${btn("why-pending", "Pending work")}${btn("capacity", "Capacity")}${state.gitset ? btn("git-drift", "Git drift") : ""}${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
-${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
+${backupView(state.backup)}${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
 }
 const btn = (action, label, cls = "") =>
   `<button class="${cls}" data-action="${action}">${label}</button>`;

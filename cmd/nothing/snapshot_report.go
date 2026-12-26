@@ -80,8 +80,10 @@ func (r *recoveryReport) recordActions(batch *store.Batch) {
 	r.SecretsTested = r.Actions.SecretsResealed > 0
 }
 
+var recoveryExclusions = []string{"later writes", "volumes", "agent files", "external data", "TLS", "workload startup"}
+
 func (r *recoveryReport) write(out io.Writer, format string, limit time.Duration) error {
-	r.Excluded = []string{"later writes", "volumes", "agent files", "external data", "TLS", "workload startup"}
+	r.Excluded = recoveryExclusions
 	r.LimitSeconds = limit.Seconds()
 	r.OverBudget = limit > 0 && r.IsolatedSeconds > r.LimitSeconds
 	var err error

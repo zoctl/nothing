@@ -412,9 +412,12 @@ the next.
   target counts ready matching nodes that aren't cordoned or draining.
 - `workload`: a job failed or a wanted instance isn't ready. A failed job
   counts while it's retained. Finished tries don't count separately.
+- `backup` (opt-in): the [last reported backup drill](#monitor-a-backup-drill)
+  is unavailable, invalid, too old or over its time budget. An unreadable
+  local report is a finding, not a reason to skip cluster checks.
 
 Exit 0 means no findings. Exit 1 with a report means findings. A failed
-read exits 1 with an error on stderr and no partial report on stdout.
+cluster read exits 1 with an error on stderr and no partial report on stdout.
 `nothing doctor -o json` writes one object with `ok`, `readyVoters`,
 `voters`, `quorum` (the majority needed), `readyNodes`, `nodes` and
 `findings`. Each finding has `check` (above), `object` (`Kind/name`,
@@ -682,6 +685,51 @@ highest-index archive is v1. Otherwise `status` reports the time source
 the age limit. This checks the backup host's time against the monitor's
 clock, not a server timestamp. It can't detect missing newer backups,
 a bad clock or a dishonest archive key holder.
+
+### Monitor a backup drill
+
+`doctor` and the [operator UI](web.md#backup-drill-report) can read the
+last successful `snapshot backup` report without the archive key, backup
+token or archive directory. Publish one unmodified line of JSON from the
+same CLI version. Use a separate, trusted directory per cluster. For
+example, run this from a timer on the backup host with `TMPDIR` and the
+cluster address and CA set as [above](#scheduled-backups):
+
+```sh
+set -eu
+umask 077
+report=/srv/monitor/last-backup.json
+tmp=$(mktemp "$report.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+nothing snapshot backup -online -drill -token-file backup.token \
+  -key-file recovery.key -dir archives -keep 24 -authenticate-time -o json >"$tmp"
+chmod 0640 "$tmp"
+mv -f "$tmp" "$report"
+```
+
+Give the reader group access to the report only. Use a regular file, not
+any symlink, at most 16 KiB, mode 0600 or 0640. Protect the directory and
+any transfer from writes by readers or workloads. Replace the file by
+rename only on success. With `-every`, publish each complete output line
+separately, not the whole stream. Neither `snapshot status` nor a
+standalone drill produces this record.
+
+```sh
+nothing doctor -backup-report /srv/monitor/last-backup.json \
+  -backup-max-age 90m -drill-max-duration 10s -o json
+```
+
+Supply an absolute path and positive age limit together. The optional
+positive drill budget checks isolated recovery time, not download or
+workload startup. A valid report adds `backup` to JSON: `index` (decimal
+string), `started`, `kept`, `ageSeconds`, `maxAgeSeconds`, `drillSeconds`
+and, if set, `maxDrillSeconds`. Age runs from the backup host's request
+start, not the file modification time. A future start fails the check.
+
+This is a trusted, unsigned report. `-authenticate-time` covers the time
+in the archive, not this file. The reader can't detect the wrong cluster,
+a missing archive or a newer failed run while the last success is fresh.
+Monitor the writer too. Keep verifying the archives with `snapshot status`.
 
 ### Isolated recovery
 

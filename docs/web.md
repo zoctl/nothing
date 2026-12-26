@@ -83,6 +83,24 @@ report. The six-second overview refresh doesn't replace your results. The
   the current object, not the revision that generated the event. The console
   needs the cluster token for this read. This isn't an audit log.
 
+## Backup drill report
+
+To show the last reported backup on Overview, give the UI read-only
+access to [one local report](cli.md#monitor-a-backup-drill), not the key,
+backup token or archives:
+
+```sh
+nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
+  -backup-report /srv/monitor/last-backup.json -backup-max-age 90m \
+  -drill-max-duration 10s
+```
+
+Each refresh checks the same limits as `doctor`. It shows request time,
+age, source Raft index, retained count and isolated drill duration. A
+missing or invalid report replaces those numbers with a warning. Omit
+`-drill-max-duration` to skip the duration check. The report isn't signed
+and the page doesn't verify archives or test workload recovery.
+
 ## Check Secret rotation
 
 Open a Secret and choose Check rotation. The report compares its current

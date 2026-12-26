@@ -75,7 +75,7 @@ spec: {data: {private: desired}}
 	if get(testHandler(transport), path).Code != 404 {
 		t.Fatal("enabled by default")
 	}
-	h = handler(&api.Client{Addrs: []string{"https://one.example.com"}, HTTP: &http.Client{Transport: transport}}, origin, "", source)
+	h = handler(&api.Client{Addrs: []string{"https://one.example.com"}, HTTP: &http.Client{Transport: transport}}, origin, Sources{Git: source})
 	check := func(url string, code int) string {
 		t.Helper()
 		w := get(h, url)
@@ -138,7 +138,7 @@ func TestGitDriftReadServer(t *testing.T) {
 	client := &api.Client{Addrs: []string{"https://one.example.com", "https://two.example.com"}, HTTP: &http.Client{Transport: fake(func(r *http.Request) *http.Response {
 		return answer(200, `[]`)
 	})}}
-	h := handler(client, origin, "", source)
+	h := handler(client, origin, Sources{Git: source})
 	if w := get(h, "/state"); w.Code != 200 || !strings.Contains(w.Body.String(), `"gitset":"prod"`) || reads != 0 {
 		t.Fatal("state must advertise the set without reading Git")
 	}

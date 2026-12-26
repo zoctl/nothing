@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/zoctl/nothing/internal/api"
@@ -285,6 +286,14 @@ func snapshotCipher(path string) (cipher.AEAD, error) {
 }
 
 func readSnapshotFile(path string, limit int, private bool) ([]byte, error) {
+	var forbidden os.FileMode
+	if private {
+		forbidden = 0o077
+	}
+	return readSnapshotInput(path, limit, forbidden)
+}
+
+func readSnapshotInput(path string, limit int, forbidden os.FileMode) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -292,13 +301,14 @@ func readSnapshotFile(path string, limit int, private bool) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("expected a regular file")
 	}
-	f, err := os.Open(path)
+	// A replacement between Lstat and Open must not block the reader on a FIFO.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !os.SameFile(info, st) || (private && st.Mode().Perm()&0o077 != 0) {
+	if err != nil || !os.SameFile(info, st) || st.Mode().Perm()&forbidden != 0 {
 		return nil, errors.New("unsafe snapshot input")
 	}
 	if st.Size() <= 0 {
