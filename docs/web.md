@@ -225,12 +225,16 @@ of readiness. Without quorum even replacements that fit can't start.
 
 When quorum remains and all replacements fit, the simulator shows the
 percentage of CPU and memory still unreserved across schedulable nodes.
-This isn't measured load. Set Minimum spare to a whole percent from 1
-to 100 to check both resources, or leave it blank to skip the check.
-For example, `20` requires at least 20% of each, as in
-`nothing resilience --minimum-spare 20%`. The UI can't verify the
-minimum without quorum, room for all replacements, Raft catch-up status
-and capacity totals for every schedulable node. Meeting the minimum
+It shows disk and IOPS separately when offered. These are reservations,
+not measured load or free filesystem space.
+
+Under Minimum spare, enter a whole percent from 1 to 100 for each check
+you want. For example, `20` for CPU and memory and `10` for disk matches
+`nothing resilience --minimum-spare 20% --minimum-spare-disk 10%`.
+Leave IOPS blank to skip that check. A missing offer isn't a pass: if no
+remaining schedulable node offers disk, the UI can't verify a disk minimum.
+All checks need quorum, room for replacements, Raft catch-up status and
+CPU and memory totals for every schedulable node. Meeting the minimum
 doesn't mean every service stays available.
 
 ## Compare with Git

@@ -691,8 +691,7 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
   clock for maintenance expiry. Free ports aren't a check of OS listeners.
   `PRESSURE` shows the [last reported conditions](objects.md#node-pressure),
   not raw utilization. `explain` and `resilience` use those same reports
-  and [storage offers](objects.md#resources). `--minimum-spare` still
-  measures CPU and memory only.
+  and [storage offers](objects.md#resources).
   After an election the leader also waits for a new heartbeat, which these
   commands can't see.
 - `dependencies service` lists Secret and Config names from template
@@ -737,18 +736,28 @@ workloads stay up.
 
 `nothing resilience --lose-domain rack=east --minimum-spare 20%` requires
 at least 20% of both CPU and memory to remain unreserved after placing
-replacements. Give a whole percent from 1% to 100%. The check sums free
-capacity across ready nodes that aren't cordoned or draining, divides by
-their combined reported capacity and rounds down. An overcommitted node
-contributes zero free capacity for that resource. These are reservations,
-not live usage or a guarantee that any one workload fits.
+replacements. To check storage offers too, set separate minimums:
 
-The spare check fails even without `--fail` if either percentage falls
-short, a scenario loses quorum or leaves replacements unplaced, no
+```sh
+nothing resilience --lose-domain rack=east --minimum-spare 20% \
+  --minimum-spare-disk 15% --minimum-spare-iops 10%
+```
+
+Use any combination. Give each flag once with a whole percent from 1%
+to 100%. The check sums free capacity across ready nodes that aren't
+cordoned or draining, divides by their combined reported capacity and
+rounds down. An overcommitted node contributes zero free capacity for
+that resource. Storage is opt-in per node: nodes offering no disk or no
+IOPS contribute nothing to that total. If no remaining node offers a
+requested resource, the check fails. These are reservations, not measured
+usage, free filesystem space or a guarantee that any one workload fits.
+
+Each spare check fails even without `--fail` if a requested percentage
+falls short, a scenario loses quorum or leaves replacements unplaced, no
 schedulable node remains, or a remaining schedulable node doesn't report
-both totals. It requires Raft catch-up status. Combine it with `--fail`
-to check ready copies and mounts too. Without any of the three checks,
-the findings are informational.
+both CPU and memory totals. All require Raft catch-up status. Combine
+with `--fail` to check ready copies and mounts too. Without a check the
+findings are informational.
 
 ## Snapshots
 

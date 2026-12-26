@@ -95,6 +95,46 @@ spec:
 	}
 }
 
+func TestResilienceStorage(t *testing.T) {
+	s := newSim(t, "a", "b", "c", "d")
+	s.apply(`kind: Service
+name: web
+spec:
+  run: {exec: web}
+  resources: {disk: 400, iops: 25}
+`)
+	s.tick(time.Second)
+	v, errs := Load(s.st)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	for _, n := range v.Nodes {
+		n.Status.CPU, n.Status.Memory = 1000, 500
+	}
+	// Only B offers both. C offers no IOPS, and D is draining.
+	v.Nodes["b"].Status.Disk, v.Nodes["b"].Status.IOPS = 1000, 100
+	v.Nodes["c"].Status.Disk = 500
+	v.Nodes["d"].Status.Disk, v.Nodes["d"].Status.IOPS = 5000, 5000
+	v.Nodes["d"].Spec.Drain = true
+	v.Instances["web-1"] = &spec.Instance{Meta: spec.Meta{Name: "web-1", Owner: "Service/web"}, Spec: spec.InstanceSpec{Node: "a", Desired: spec.DesiredRun}}
+	v.Instances["busy"] = &spec.Instance{Meta: spec.Meta{Name: "busy", Owner: "Job/busy"}, Spec: spec.InstanceSpec{Node: "b", Desired: spec.DesiredStop, Template: spec.Template{Resources: &spec.Resources{Disk: 1, IOPS: 75}}}}
+	loss, spare := SimulateRecovery(v, []string{"a"})
+	if len(loss) != 1 || !reflect.DeepEqual(loss[0].Placed, []string{"b"}) {
+		t.Fatalf("replacement: %+v", loss)
+	}
+	// 1099 / 1500 rounds down. Zero remaining IOPS isn't a missing offer.
+	if spare == nil || spare.Disk == nil || *spare.Disk != 73 || spare.IOPS == nil || *spare.IOPS != 0 {
+		t.Fatalf("wrong storage after replacement: %+v", spare)
+	}
+	if _, spare := SimulateRecovery(v, []string{"a", "b"}); spare != nil {
+		t.Fatal("passed with no node to take the IOPS reservation")
+	}
+	delete(v.Instances, "web-1")
+	if _, spare := SimulateRecovery(v, []string{"b"}); spare == nil || spare.Disk == nil || *spare.Disk != 100 || spare.IOPS != nil {
+		t.Fatalf("independent offers: %+v", spare)
+	}
+}
+
 func TestResilienceExcessClaims(t *testing.T) {
 	v := View{Nodes: map[string]*spec.Node{"a": {Status: spec.NodeStatus{Ready: true, CPU: 1000, Memory: 500}}}, Instances: map[string]*spec.Instance{}}
 	for i, cpu := range []int{math.MaxInt, math.MaxInt, 3} {

@@ -82,9 +82,10 @@ func TestSimulateLoss(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	data["/v1/status"] = `{"peers":["a:1","b:1","absent:1"],"caught_up":true}`
-	data["/v1/objects/Node"] = strings.ReplaceAll(data["/v1/objects/Node"], `"ready":true`, `"ready":true,"cpu":1000,"memory":500`)
-	data["/v1/objects/Service"] = strings.Replace(data["/v1/objects/Service"], `"replicas":2`, `"replicas":2,"resources":{"cpu":600,"memory":150}`, 1)
-	if got := run(`{"nodes":["c"]}`); got.Spare == nil || got.Spare.CPU != 80 || got.Spare.Memory != 90 {
+	data["/v1/objects/Node"] = strings.ReplaceAll(data["/v1/objects/Node"], `"ready":true`, `"ready":true,"cpu":1000,"memory":500,"disk":500,"iops":100`)
+	data["/v1/objects/Service"] = strings.Replace(data["/v1/objects/Service"], `"replicas":2`, `"replicas":2,"resources":{"cpu":600,"memory":150,"disk":300,"iops":75}`, 1)
+	if got := run(`{"nodes":["c"]}`); got.Spare == nil || got.Spare.CPU != 80 || got.Spare.Memory != 90 ||
+		got.Spare.Disk == nil || *got.Spare.Disk != 80 || got.Spare.IOPS == nil || *got.Spare.IOPS != 75 {
 		t.Fatalf("missing replacement: %+v", got.Spare)
 	}
 	if got := run(`{"nodes":["b"]}`); got.Spare != nil {
@@ -110,6 +111,11 @@ for (const spare of [{cpu:19,memory:40},{cpu:40,memory:19}])
   assert.match(lossSummary({...report,spare},20), /Minimum spare 20%: below minimum/);
 assert.match(lossSummary({...report,spare:{cpu:20,memory:20}},20), /Minimum spare 20%: met/);
 assert.doesNotMatch(lossSummary({...report,spare:{cpu:0,memory:0}}), /Minimum spare/);
+const storage = lossSummary({...report,spare:{cpu:0,memory:0,disk:20,iops:0}},0,20,1);
+assert.match(storage, /20% disk .* 0% IOPS/);
+assert.match(storage, /Minimum spare disk 20%: met/);
+assert.match(storage, /Minimum spare IOPS 1%: below minimum/);
+assert.match(lossSummary({...report,spare:{cpu:100,memory:100}},0,1), /Minimum spare disk 1%: cannot verify/);
 `)
 }
 
@@ -122,8 +128,10 @@ assert.deepEqual(lossDomains(state.Node),["arch=arm64","os=custom","os=linux","o
 let run, checked = [], done = false;
 const scenario = {querySelector:()=>checked[0],querySelectorAll:()=>checked};
 const domain = {value:""}, minimum = {value:"",reportValidity(){return this.value !== "101"}};
+const disk = {...minimum}, iops = {...minimum};
 const impact = {before(b){run=b},replaceChildren(){this.innerHTML=""}};
 const elements = {"#scenario":scenario,"#loss-domain":domain,"#minimum-spare":minimum,"#impact":impact,
+  "#minimum-disk":disk,"#minimum-iops":iops,
   "#buttons":{replaceChildren(){},append(){}},"#title":{},"#fields":{},"#result":{}};
 document.querySelector = s => elements[s];
 document.createElement = () => ({});
@@ -149,12 +157,20 @@ process.on("beforeExit", () => assert.ok(done));
   await run.onclick();
   assert.equal(calls.length,0);
   minimum.value = "20";
+  disk.value = "101";
+  await run.onclick();
+  assert.equal(calls.length,0);
+  disk.value = "50";
+  iops.value = "30";
   const pending = run.onclick();
-  assert.ok(domain.disabled && minimum.disabled && scenario.disabled);
+  assert.ok(domain.disabled && minimum.disabled && scenario.disabled && disk.disabled && iops.disabled);
   await pending;
   assert.deepEqual(calls,[["simulate",{domain:"rack=east"}]]);
   assert.match(impact.innerHTML,/Nodes in this domain: b, c.*not counted as lost: &#60;d&#62;.*below minimum/);
-  assert.ok(!domain.disabled && !minimum.disabled && !scenario.disabled);
+  assert.match(impact.innerHTML,/Minimum spare disk 50%: cannot verify.*Minimum spare IOPS 30%: cannot verify/);
+  assert.ok(!domain.disabled && !minimum.disabled && !scenario.disabled && !disk.disabled && !iops.disabled);
+  disk.oninput();
+  assert.equal(impact.innerHTML,"");
   minimum.value = "";
   minimum.oninput();
   assert.equal(impact.innerHTML,"");

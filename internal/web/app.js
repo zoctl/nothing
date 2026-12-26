@@ -1023,14 +1023,15 @@ function editor(o) {
       });
   });
 }
-function spareCheck(spare, minimum) {
+function spareCheck(available, minimum, resource = "") {
   if (!minimum) return "";
-  const title = `Minimum spare ${esc(minimum)}%`;
-  if (!spare) return `<p class="warn">${title}: cannot verify.</p>`;
-  const met = spare.cpu >= minimum && spare.memory >= minimum;
-  return `<p class="${met ? "ok" : "bad"}">${title}: ${met ? "met for both CPU and memory" : "below minimum"}.</p>`;
+  const title = `Minimum spare${resource ? " " + resource : ""} ${esc(minimum)}%`;
+  if (available == null) return `<p class="warn">${title}: cannot verify.</p>`;
+  const met = available >= minimum;
+  const result = !met ? "below minimum" : resource ? "met" : "met for both CPU and memory";
+  return `<p class="${met ? "ok" : "bad"}">${title}: ${result}.</p>`;
 }
-function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare, domainNodes, unlabeled }, minimum = 0) {
+function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare, domainNodes, unlabeled }, minimum = 0, disk = 0, iops = 0) {
   const majority = readyVoters >= quorum;
   return (
     (domainNodes ? `<p class="sub">Nodes in this domain: ${esc(domainNodes.join(", "))}</p>` : "") +
@@ -1041,11 +1042,16 @@ function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare, d
       : '<p class="bad">Without quorum, even replacements that fit cannot be scheduled.</p>') +
     `<p>Affected services: ${services.length} · Unplaced replicas: ${unplaced}</p>` +
     (spare
-      ? `<p>Unreserved after replacements: ${esc(spare.cpu)}% CPU · ${esc(spare.memory)}% memory across schedulable nodes.</p>`
+      ? `<p>Unreserved after replacements: ${esc(spare.cpu)}% CPU · ${esc(spare.memory)}% memory` +
+        (spare.disk == null ? "" : ` · ${esc(spare.disk)}% disk`) +
+        (spare.iops == null ? "" : ` · ${esc(spare.iops)}% IOPS`) +
+        " across schedulable nodes.</p>"
       : majority && !unplaced
         ? '<p class="warn">Spare capacity unknown. Check Raft status and CPU and memory totals on schedulable nodes.</p>'
         : "") +
-    spareCheck(spare, minimum) +
+    spareCheck(spare && Math.min(spare.cpu, spare.memory), minimum) +
+    spareCheck(spare?.disk, disk, "disk") +
+    spareCheck(spare?.iops, iops, "IOPS") +
     services
       .map((s) => {
         const below = s.ready < Math.max(1, s.minAvailable || 0);
@@ -1085,39 +1091,46 @@ function simulator() {
     `<p>Lose the selected nodes together or choose a failure domain by label. This estimate does not change the cluster.</p>
      <div class="row">
        <label>Failure domain <select id="loss-domain"><option value="">Individual nodes</option>${domains.join("")}</select></label>
-       <label>Minimum spare (%) <input id="minimum-spare" type="number" min="1" max="100" step="1" placeholder="Off"></label>
      </div>
+     <fieldset><legend>Minimum spare (%)</legend><div class="row">
+       <label>CPU and memory <input id="minimum-spare" type="number" min="1" max="100" step="1" placeholder="Off"></label>
+       <label>Disk <input id="minimum-disk" type="number" min="1" max="100" step="1" placeholder="Off"></label>
+       <label>IOPS <input id="minimum-iops" type="number" min="1" max="100" step="1" placeholder="Off"></label>
+     </div></fieldset>
      <fieldset id="scenario"><legend>Nodes</legend><div class="row">${choices.join("")}</div></fieldset>
      <section id="impact" role="status"></section>`,
   );
   const scenario = $("#scenario"),
     domain = $("#loss-domain"),
-    minimum = $("#minimum-spare"),
+    minimums = [$("#minimum-spare"), $("#minimum-disk"), $("#minimum-iops")],
     impact = $("#impact"),
     run = button("Simulate", async (id) => {
-      if (!minimum.reportValidity()) return;
+      if (!minimums.every((input) => input.reportValidity())) return;
       const request = domain.value
         ? { domain: domain.value }
         : { nodes: [...scenario.querySelectorAll(":checked")].map((x) => x.value) };
-      scenario.disabled = domain.disabled = minimum.disabled = true;
+      scenario.disabled = domain.disabled = true;
+      for (const input of minimums) input.disabled = true;
       impact.replaceChildren();
       $("#result").textContent = "Checking placement...";
       try {
         const report = await api("simulate", request);
         if (id !== revision) return;
-        impact.innerHTML = lossSummary(report, Number(minimum.value));
+        impact.innerHTML = lossSummary(report, ...minimums.map((input) => Number(input.value)));
         $("#result").textContent = "";
       } finally {
-        scenario.disabled = domain.disabled = minimum.disabled = false;
+        scenario.disabled = domain.disabled = false;
+        for (const input of minimums) input.disabled = false;
       }
     });
   impact.before(run);
-  domain.onchange = scenario.onchange = minimum.oninput = () => {
+  domain.onchange = scenario.onchange = () => {
     scenario.hidden = !!domain.value;
     run.disabled = !domain.value && !scenario.querySelector(":checked");
     impact.replaceChildren();
     $("#result").textContent = "";
   };
+  for (const input of minimums) input.oninput = domain.onchange;
   domain.onchange();
 }
 function reportLink(key) {

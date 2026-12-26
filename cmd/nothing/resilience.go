@@ -18,21 +18,34 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+type spareMinimum struct{ compute, disk, iops int }
+
+func (m spareMinimum) enabled() bool { return m != (spareMinimum{}) }
+
+func (m *spareMinimum) flags(fs *flag.FlagSet) {
+	add := func(name, resource string, dst *int) {
+		fs.Func(name, "require N% unreserved "+resource+" after replacements", func(value string) error {
+			digits, ok := strings.CutSuffix(value, "%")
+			n, err := strconv.ParseUint(digits, 10, 8)
+			if *dst != 0 || !ok || err != nil || n < 1 || n > 100 {
+				return fmt.Errorf("give --%s once with 1%% to 100%%", name)
+			}
+			*dst = int(n)
+			return nil
+		})
+	}
+	add("minimum-spare", "CPU and memory", &m.compute)
+	add("minimum-spare-disk", "disk", &m.disk)
+	add("minimum-spare-iops", "IOPS", &m.iops)
+}
+
 func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	fs := flag.NewFlagSet("resilience", flag.ContinueOnError)
 	fail := fs.Bool("fail", false, "fail on lost quorum, unplaced replicas, no ready copy or lost service volumes")
 	quorum := fs.Bool("require-quorum", false, "fail if the remaining ready voters would not form a majority")
 	pairs := fs.Bool("all-pairs", false, "simulate each pair of nodes")
-	var minimum int
-	fs.Func("minimum-spare", "require N% unreserved CPU and memory after replacements", func(value string) error {
-		digits, ok := strings.CutSuffix(value, "%")
-		n, err := strconv.ParseUint(digits, 10, 8)
-		if minimum != 0 || !ok || err != nil || n < 1 || n > 100 {
-			return errors.New("give --minimum-spare once with 1% to 100%")
-		}
-		minimum = int(n)
-		return nil
-	})
+	var minimum spareMinimum
+	minimum.flags(fs)
 	var domain string
 	fs.Func("lose-domain", "lose all nodes with LABEL=VALUE", func(value string) error {
 		if domain != "" || value == "" {
@@ -67,7 +80,7 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	})
 	key, value, _ := strings.Cut(domain, "=")
 	if fs.NArg() != 0 || selectors > 1 || (selectors == 1 && !*pairs && lost == nil && (key == "" || value == "")) {
-		return errors.New("usage: nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE] [--fail] [--require-quorum] [--minimum-spare N%]")
+		return errors.New("usage: nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE] [--fail] [--require-quorum] [--minimum-spare N%] [--minimum-spare-disk N%] [--minimum-spare-iops N%]")
 	}
 
 	var status struct {
@@ -77,8 +90,8 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	if _, err := c.Get(ctx, "/v1/status", &status); err != nil {
 		return err
 	}
-	if minimum > 0 && status.CaughtUp == nil {
-		return errors.New("--minimum-spare requires Raft catch-up status")
+	if minimum.enabled() && status.CaughtUp == nil {
+		return errors.New("spare capacity checks require Raft catch-up status")
 	}
 	if status.CaughtUp != nil && !*status.CaughtUp {
 		return errors.New("server has not caught up")
@@ -178,7 +191,7 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 		}
 	}
 	if short > 0 {
-		return fmt.Errorf("could not confirm --minimum-spare %d%% in %d of %d scenarios", minimum, short, len(scenarios))
+		return fmt.Errorf("could not confirm minimum spare capacity in %d of %d scenarios", short, len(scenarios))
 	}
 	if *quorum {
 		for _, names := range scenarios {
@@ -200,7 +213,7 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 }
 
 // The general preflight and the spare capacity gate can fail independently.
-func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []string, minimum int) (unsafe, short bool) {
+func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []string, minimum spareMinimum) (unsafe, short bool) {
 	up, quorum := 0, total/2+1
 	for _, name := range voters {
 		if !slices.Contains(lost, name) {
@@ -222,7 +235,7 @@ func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []
 	}
 	var losses []ctrl.ServiceLoss
 	var spare *ctrl.Spare
-	if minimum > 0 && up >= quorum {
+	if minimum.enabled() && up >= quorum {
 		losses, spare = ctrl.SimulateRecovery(v, lost)
 	} else {
 		losses = ctrl.SimulateLoss(v, lost)
@@ -248,23 +261,46 @@ func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []
 			unsafe = true
 		}
 	}
-	if minimum > 0 {
-		short = spare == nil || spare.CPU < minimum || spare.Memory < minimum
-		fmt.Fprintf(out, "  spare (minimum %d%%): ", minimum)
-		switch {
-		case up < quorum:
-			fmt.Fprintln(out, "no quorum")
-		case unplaced:
-			fmt.Fprintln(out, "replacements unplaced")
-		case spare == nil:
-			fmt.Fprintln(out, "unknown capacity or no schedulable nodes")
-		default:
-			result := "ok"
-			if short {
-				result = "below minimum"
-			}
-			fmt.Fprintf(out, "cpu=%d%% memory=%d%% %s\n", spare.CPU, spare.Memory, result)
-		}
+	if !minimum.enabled() {
+		return unsafe, false
 	}
-	return unsafe, short
+	if spare == nil {
+		reason := "unknown capacity or no schedulable nodes"
+		if up < quorum {
+			reason = "no quorum"
+		} else if unplaced {
+			reason = "replacements unplaced"
+		}
+		fmt.Fprintln(out, "  spare:", reason)
+		return unsafe, true
+	}
+	return unsafe, minimum.report(out, spare)
+}
+
+func (m spareMinimum) report(out io.Writer, spare *ctrl.Spare) (short bool) {
+	check := func(label string, threshold int, value *int, details string) {
+		if threshold == 0 {
+			return
+		}
+		fmt.Fprintf(out, "  %s (minimum %d%%): ", label, threshold)
+		if value == nil {
+			fmt.Fprintln(out, "no offer")
+			short = true
+			return
+		}
+		if details == "" {
+			details = fmt.Sprintf("%d%%", *value)
+		}
+		result := "ok"
+		if *value < threshold {
+			result = "below minimum"
+			short = true
+		}
+		fmt.Fprintln(out, details, result)
+	}
+	compute := min(spare.CPU, spare.Memory)
+	check("spare", m.compute, &compute, fmt.Sprintf("cpu=%d%% memory=%d%%", spare.CPU, spare.Memory))
+	check("spare disk", m.disk, spare.Disk, "")
+	check("spare IOPS", m.iops, spare.IOPS, "")
+	return short
 }

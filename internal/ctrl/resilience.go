@@ -32,6 +32,10 @@ func SimulateLoss(base *View, lost []string) []ServiceLoss {
 type Spare struct {
 	CPU    int `json:"cpu"`
 	Memory int `json:"memory"`
+	// Storage is offered explicitly. Distinguish fully reserved (0%)
+	// from no offer anywhere (nil).
+	Disk *int `json:"disk,omitempty"`
+	IOPS *int `json:"iops,omitempty"`
 }
 
 // SimulateRecovery measures spare capacity only if all replacements fit.
@@ -43,20 +47,24 @@ func SimulateRecovery(base *View, lost []string) ([]ServiceLoss, *Spare) {
 			return losses, nil
 		}
 	}
-	type room struct{ cpu, memory int64 }
+	type room struct{ cpu, memory, disk, iops int64 }
 	free := make(map[string]*room, len(after.Nodes))
-	var cpu, memory int64
+	var cpu, memory, disk, iops int64
 	for name, n := range after.Nodes {
 		if !schedulable(n) {
 			continue
 		}
 		c, m := int64(n.Status.CPU), int64(n.Status.Memory)
-		if c <= 0 || m <= 0 || c > math.MaxInt64/100-cpu || m > math.MaxInt64/100-memory {
+		d, i := int64(n.Status.Disk), int64(n.Status.IOPS)
+		if c <= 0 || m <= 0 || d < 0 || i < 0 || c > math.MaxInt64/100-cpu || m > math.MaxInt64/100-memory ||
+			d > math.MaxInt64/100-disk || i > math.MaxInt64/100-iops {
 			return losses, nil
 		}
 		cpu += c
 		memory += m
-		free[name] = &room{c, m}
+		disk += d
+		iops += i
+		free[name] = &room{c, m, d, i}
 	}
 	if cpu == 0 {
 		return losses, nil
@@ -68,18 +76,31 @@ func SimulateRecovery(base *View, lost []string) ([]ServiceLoss, *Spare) {
 		if n == nil || r == nil || !holds(in) {
 			continue
 		}
-		if r.CPU < 0 || r.Memory < 0 {
+		if r.CPU < 0 || r.Memory < 0 || r.Disk < 0 || r.IOPS < 0 {
 			return losses, nil
 		}
 		n.cpu = max(0, n.cpu-int64(r.CPU))
 		n.memory = max(0, n.memory-int64(r.Memory))
+		n.disk = max(0, n.disk-int64(r.Disk))
+		n.iops = max(0, n.iops-int64(r.IOPS))
 	}
-	var freeCPU, freeMemory int64
+	var freeCPU, freeMemory, freeDisk, freeIOPS int64
 	for _, n := range free {
 		freeCPU += n.cpu
 		freeMemory += n.memory
+		freeDisk += n.disk
+		freeIOPS += n.iops
 	}
-	return losses, &Spare{CPU: int(100 * freeCPU / cpu), Memory: int(100 * freeMemory / memory)}
+	spare := &Spare{CPU: int(100 * freeCPU / cpu), Memory: int(100 * freeMemory / memory)}
+	if disk > 0 {
+		p := int(100 * freeDisk / disk)
+		spare.Disk = &p
+	}
+	if iops > 0 {
+		p := int(100 * freeIOPS / iops)
+		spare.IOPS = &p
+	}
+	return losses, spare
 }
 
 func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {

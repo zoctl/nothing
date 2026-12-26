@@ -116,6 +116,12 @@ lose a,c: voters=1/3 quorum=2 lost (placements require quorum)
 			t.Errorf("accepted %v", flags)
 		}
 	}
+	if run("--minimum-spare-disk=12%", "--minimum-spare-disk=20%") == nil || run("--minimum-spare-iops=101%") == nil {
+		t.Fatal("accepted invalid storage thresholds")
+	}
+	if run("--minimum-spare-disk=10%") == nil || out.Len() != 0 {
+		t.Fatal("accepted missing catch-up status for disk")
+	}
 	if run("--minimum-spare=20%") == nil || out.Len() != 0 {
 		t.Fatal("accepted missing catch-up status")
 	}
@@ -134,6 +140,20 @@ lose a,c: voters=1/3 quorum=2 lost (placements require quorum)
 	}
 	if run("--lose=b,c", "--minimum-spare=1%") == nil || !strings.Contains(out.String(), "no quorum") {
 		t.Fatal(out.String())
+	}
+	if run("--lose=d", "--minimum-spare-disk=1%") == nil || !strings.Contains(out.String(), "no offer") {
+		t.Fatalf("passed without disk offers: %s", out.String())
+	}
+	responses["/v1/objects/Node"] = strings.ReplaceAll(responses["/v1/objects/Node"], `"memory":500`, `"memory":500,"disk":1000,"iops":100`)
+	responses["/v1/objects/Instance"] = strings.Replace(responses["/v1/objects/Instance"], `"cpu":900`, `"cpu":900,"disk":600,"iops":91`, 1)
+	if err := run("--lose=d", "--minimum-spare=66%", "--minimum-spare-disk=80%", "--minimum-spare-iops=69%"); err != nil ||
+		!strings.Contains(out.String(), "spare disk (minimum 80%): 80% ok") || !strings.Contains(out.String(), "spare IOPS (minimum 69%): 69% ok") {
+		t.Fatalf("storage boundaries: %v %s", err, out.String())
+	}
+	for _, flag := range []string{"--minimum-spare-iops=70%", "--minimum-spare-disk=81%"} {
+		if err := run(flag); err == nil || !strings.Contains(err.Error(), "3 of 4 scenarios") || strings.Count(out.String(), "below minimum") != 3 {
+			t.Fatalf("%s: %v %s", flag, err, out.String())
+		}
 	}
 	responses["/v1/status"] = `{"peers":["a:1"],"caught_up":false}`
 	if err := run(); err == nil || out.Len() != 0 {
