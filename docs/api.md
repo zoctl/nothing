@@ -28,9 +28,10 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/nodes/{name}/spec` | cordon and drain |
 | `POST /v1/nodes/{name}/gc` (`?dry=1&older=24h`) | the node's gc now, through the server (`/v1/agent/gc`): `{"images":["containerd docker.io/library/nginx:latest"],"instances":[...],"workspaces":[...],"bytes":N,"errors":[...]}` |
 | `GET /v1/top` | each node's CPU, memory, load and per-instance use, asked of every ready agent at once (`/v1/agent/top`); a node that doesn't answer in 3s has `error`. For a managed single run, `cgroupCPU` gives `id`, `time` and `usageUsec`; optional `cgroupMemory` is `memory.current` in bytes, not the process RSS in `memory`. See [sizing](cli.md#size-a-service). |
-| `GET /v1/status` | Raft, including a `memberIDs` map from peer addresses to decimal strings when [Raft events](#cluster-events) are enabled on this server. The local peer list can include an uncommitted change. |
+| `GET /v1/status` | Raft, including a `memberIDs` map from peer addresses to decimal strings when [Raft events](#cluster-events) or [auditing](#mutation-audit) are enabled on this server. The local peer list can include an uncommitted change. |
 | `GET /v1/upgrade/status` | [Upgrade status](cli.md#upgrade-status) with the cluster token or an [upgrade observer](#named-observers). The leader commits a Raft no-op and returns an array of `{node, fresh}`. `fresh` means a recent heartbeat for this Node revision and term. Expiring workers must have used their current key. No object changes. |
 | `GET /v1/events` | [Recent cluster events](#cluster-events), optionally filtered by `object` and `since` |
+| `GET /v1/audit` | [Committed mutations](#mutation-audit) after an optional `since` index, cluster token only |
 | `GET /v1/metrics` | Prometheus text: `nothing_raft_*` (leader, peers, failure tolerance on the leader), `nothing_node_ready`, `nothing_instances` by owner and phase, `nothing_instance_restarts` per instance, `nothing_service_replicas`, `nothing_unplaced`, `nothing_job_phase` and `nothing_job_finished_timestamp_seconds` (by `name`, `schedule` and `phase`, and `workflow` and `run` for a run's), `nothing_run_phase` and `nothing_run_duration_seconds` (by `workflow`, `run` and `phase`), `nothing_workflow_last_success_timestamp_seconds`, `nothing_schedule_last_run_timestamp_seconds`, `nothing_pool_machines`, `nothing_pool_estimated_hourly_milliusd` and `nothing_pool_budget_hourly_milliusd` for [budgeted Pools](pools.md#growth-limits) by `pool`, and with `tls` `nothing_tls_certificate_not_after_seconds`; scrape with the scrape token (`nothing token -scrape`) as a bearer token |
 | `GET /v1/targets` | Prometheus HTTP service discovery: each server's `/v1/metrics` (job `nothing`, with `__scheme__` `https` when the cluster has `tls`, so the scraper needs the CA), and each ready instance of a service labelled `metrics: PORT` (plus `metricsPath: some/path` when it isn't `/metrics`), with `job` the service, `instance` the node and `role_ROLE` for its roles; `?nodes=PORT` adds every ready node as job `node` at `IP:PORT`, for node_exporter, with its labels as `label_KEY`, only those `nodeSelector=a=b,!c` matches when given |
 | `POST /v1/snapshot` | Leader only, over TLS with the cluster or backup bearer token. No request body. Returns a sensitive Raft checkpoint (see below). |
@@ -201,6 +202,45 @@ and checks expiry before appending to Raft. Expiry doesn't cancel an entry
 already appended. A successful write changes the object's version, so
 replay fails. A stale version requires fresh review and a new token.
 
+## Mutation audit
+
+After upgrading all servers, set `tuning.audit: true` on each to keep the
+last 4096 records separately from cluster events. Off by default. The
+proposing leader records the actor and UTC time in Raft. Replay uses those
+values, not local configuration or time. Snapshots retain the window.
+Disabling recording doesn't erase it. Older binaries can lose records on
+snapshot or replay, so don't mix versions when relying on the history.
+
+`GET /v1/audit` requires the cluster token and a leader with quorum. It
+returns `{index, unavailableThrough, records}` in apply order, with
+`Cache-Control: no-store`. `index` matches `X-Nothing-Index`. Without a
+cursor you get whatever remains, which can start partway through a batch.
+`?since=41` returns only records after 41. A cursor below
+`unavailableThrough` gets 410, including when records were evicted, a
+write wasn't audited or a restored record couldn't be read safely. A cursor
+ahead of the leader gets 503. A leader with auditing off returns 409.
+See [export](cli.md#export-the-audit-trail) for archiving outside the cluster.
+
+Each record includes `index`, `time`, `actor`, `action` and `object`:
+
+- Object writes include `Kind/name`, `uid` and `generation`. Actions are
+  `create`, `put`, `status`, `delete` and `rollback` (manual generation
+  changes). Only applied operations count, including successful operations
+  in a partially rejected batch. `admin` means the shared credential,
+  including trusted agents and the web UI, not an individual operator.
+  Scoped credentials use `promoter/NAME`, `worker/NODE` or `run/WORKFLOW`.
+  `X-Nothing-By` isn't an identity. Internal writes use `controller`.
+- `kv` records `txn`, `grant` and `revoke` against `KV/cluster`. `changes`
+  counts keys written or removed and leases granted or removed, not reads.
+  No keys, values or gateway usernames.
+- `raft` records elections and voter changes on `Raft/cluster` with `term`
+  and `memberID`, even when `raftEvents` is off. `recovery` records the
+  replacement cluster's reset writes and a final `recover` marker when
+  the source snapshot carried an audit trail.
+
+This covers replicated mutations, not failed attempts, local operations,
+external side effects or reads. It excludes request bodies, tokens, object
+contents and free-form messages. It isn't a tamper-proof archive.
 ## Cluster events
 
 `GET /v1/events` requires the full cluster token or a [named observer](#named-observers)

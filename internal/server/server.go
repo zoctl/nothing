@@ -57,6 +57,7 @@ type Config struct {
 	ServerGC       time.Duration
 	RaftEvents     bool // include elections and voter changes in the cluster history
 	DecisionEvents bool // retain placement and maintenance decisions
+	Audit          bool // retain committed mutations separately from cluster events
 	// PoolEvery is how often the leader makes the clouds match the pools
 	// (15s); Groups makes a pool's cloud client (the real clouds when nil).
 	PoolEvery time.Duration
@@ -98,6 +99,9 @@ type Server struct {
 }
 
 func New(cfg Config) (*Server, error) {
+	if cfg.Audit && !clusterKey(cfg.Token) {
+		return nil, errors.New("audit requires the cluster token")
+	}
 	if err := ValidateBackup(cfg.Token, cfg.BackupTokenSHA256, cfg.Scheme == "https"); err != nil {
 		return nil, err
 	}
@@ -135,8 +139,8 @@ func New(cfg Config) (*Server, error) {
 		Heartbeat: cfg.RaftHeartbeat, ElectionTimeout: cfg.RaftElection, Logf: cfg.Logf,
 		SnapshotEvery: cfg.SnapshotEvery,
 	}
-	if cfg.RaftEvents {
-		rc.Transition = raftEvent
+	if cfg.RaftEvents || cfg.Audit {
+		rc.Transition = s.raftEvent
 	}
 	n, err := raft.New(rc)
 	if err != nil {
@@ -319,12 +323,16 @@ func Auth(token string, h http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		} else if g.promoter.name != "" {
 			// Followers must pass the credential on for leader verification.
-			r = r.Clone(context.WithValue(r.Context(), promotionKey{}, g.promoter))
+			ctx := context.WithValue(r.Context(), promotionKey{}, g.promoter)
+			r = r.Clone(context.WithValue(ctx, auditActorKey{}, "promoter/"+g.promoter.name))
 			r.Header.Set("X-Nothing-By", "promoter "+g.promoter.name)
 			w.Header().Set("Cache-Control", "no-store")
 		} else if g.runToken {
-			r = r.Clone(r.Context())
+			wf, _ := runTokenPath(r)
+			r = r.Clone(context.WithValue(r.Context(), auditActorKey{}, "run/"+wf))
 			r.Header.Set("X-Nothing-By", "run token")
+		} else if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+			r = r.WithContext(context.WithValue(r.Context(), auditActorKey{}, "admin"))
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -340,6 +348,13 @@ func newID() string {
 func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, error) {
 	b.Time = time.Now().UTC()
 	b.DecisionEvents = s.cfg.DecisionEvents
+	b.Audit = ""
+	if s.cfg.Audit {
+		b.Audit, _ = ctx.Value(auditActorKey{}).(string)
+		if b.Audit == "" {
+			b.Audit = "controller"
+		}
+	}
 	s.armGuards(b)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

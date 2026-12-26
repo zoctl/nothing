@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -181,7 +182,7 @@ func (s *Server) WithWorkers(other http.Handler) http.Handler {
 				}
 			}
 			r.SetPathValue("name", name)
-			serve(w, r)
+			serve(w, r.WithContext(context.WithValue(r.Context(), auditActorKey{}, "worker/"+name)))
 		})(w, r)
 	})
 }

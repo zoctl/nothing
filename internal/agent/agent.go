@@ -166,6 +166,7 @@ type Tuning struct {
 	ServerGC       string `json:"serverGC,omitempty"`     // off; a silent server leaves Raft after this
 	RaftEvents     bool   `json:"raftEvents,omitempty"`
 	DecisionEvents bool   `json:"decisionEvents,omitempty"`
+	Audit          bool   `json:"audit,omitempty"`
 }
 
 func Load(path string) (*Config, error) {
@@ -578,6 +579,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			cfg.ServerGC = duration(t.ServerGC, 0)
 			cfg.RaftEvents = t.RaftEvents
 			cfg.DecisionEvents = t.DecisionEvents
+			cfg.Audit = t.Audit
 		}
 		if srv, err = server.New(cfg); err != nil {
 			return err

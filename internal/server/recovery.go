@@ -19,6 +19,10 @@ func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (
 	}
 	old, next := Server{seal: newSealer(oldToken)}, Server{seal: newSealer(newToken)}
 	b := &store.Batch{Time: time.Now().UTC(), Atomic: true}
+	// Continue an existing audit trail across the replacement membership.
+	if st.Audit() != nil {
+		b.Audit = "recovery"
+	}
 	// A newly elected leader could act on a pending machine removal
 	// before any agent checks in. Never replay cloud requests.
 	pools, _ := st.List(spec.KindPool, nil)

@@ -189,7 +189,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 
 | Action | Resource |
 | --- | --- |
-| `get` | `status`, `metrics`, `targets`, `events`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
+| `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
 | `preempt` | `instance/NAME` (check or request a stop) |
@@ -246,6 +246,27 @@ With [`decisionEvents`](cluster.md#servers) enabled, look for `decision`
 for the assignment, stop or restart cause, or maintenance step. `node`
 is the assigned node or maintenance target. Use `explain` for current
 placement constraints, not the conditions at the time of the event.
+
+## Export the audit trail
+
+```sh
+nothing auth can-i get audit
+nothing audit
+nothing audit --since 41
+```
+
+Upgrade all servers first, then enable `tuning.audit: true` on each.
+Use the cluster token. `can-i` checks permissions, not whether auditing is
+on. The [audit page](api.md#mutation-audit) is JSON, oldest first. Protect
+it like an inventory: names and activity can be sensitive.
+
+For continuous export, save the first page without `--since`. After storing
+all its records, pass its `index` as `--since` on the next read. Several
+records can share one index. Export often enough to keep up with status
+writes too. If the window has moved past your cursor, the command fails
+rather than skipping writes. Record the gap and start a new export without
+`--since`. Start a separate archive after disaster recovery: indexes in
+a replacement cluster can overlap the old cluster's.
 ## Raft history
 
 ```sh

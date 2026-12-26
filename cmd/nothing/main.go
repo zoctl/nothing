@@ -110,6 +110,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          run used lately, finished instances' files
                                          but their logs; -older for another age
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
+  nothing audit [--since INDEX]  export committed mutations as JSON
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
   nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade or canary checks
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
@@ -383,12 +384,14 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
 		return nil
-	case "events", "observer", "upgrade", "canary":
+	case "events", "audit", "observer", "upgrade", "canary":
 		c, err := bearerClient(cmd)
 		if err != nil {
 			return err
 		}
 		switch cmd {
+		case "audit":
+			return audit(ctx, out, c, args)
 		case "canary":
 			return canaryCheck(ctx, out, c, args)
 		case "upgrade":

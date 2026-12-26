@@ -28,7 +28,7 @@ tokenFile: `+tok+`
 runtimes: [exec, containerd]
 requireEmptyCgroup: true
 reportSecretVersions: true
-tuning: {raftEvents: true, decisionEvents: true}
+tuning: {raftEvents: true, decisionEvents: true, audit: true}
 disk: 4096
 iops: 150
 recoveryOnly: true
@@ -41,7 +41,7 @@ labels: {zone: a}
 	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
 		t.Fatalf("%+v", c)
 	}
-	if c.Tuning == nil || !c.Tuning.RaftEvents || !c.Tuning.DecisionEvents {
+	if c.Tuning == nil || !c.Tuning.RaftEvents || !c.Tuning.DecisionEvents || !c.Tuning.Audit {
 		t.Fatal("missing event settings")
 	}
 	if c.Disk != 4096 || c.IOPS != 150 {

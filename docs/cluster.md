@@ -42,7 +42,7 @@ ingress: {listen: ":8080"}
 | `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, independent of `ingress`; not on scoped workers |
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
-| `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off, remove silent servers down to three), [`raftEvents` and `decisionEvents`](#servers) (both off) |
+| `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off, remove silent servers down to three), [`raftEvents` and `decisionEvents`](#servers), [audit](api.md#mutation-audit) (all off) |
 | `gc` | `every` (1h), `images` (72h), `files` (24h), each a duration or `off`: what runs here left and no longer use goes ([below](#gc)) |
 
 Ship it with zgap, once per node (`deploy/zgap.yaml` lists the vars),

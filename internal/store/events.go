@@ -15,9 +15,10 @@ const RaftObject = "Raft/cluster"
 
 // Use the same numeric member ID as the etcd gateway, not a peer address.
 type RaftEvent struct {
-	Type     string `json:"type"`
-	Term     uint64 `json:"term"`
-	MemberID int64  `json:"memberID,string"`
+	Type      string `json:"type"`
+	Term      uint64 `json:"term"`
+	MemberID  int64  `json:"memberID,string"`
+	AuditOnly bool   `json:"auditOnly,omitempty"`
 }
 
 // ClusterEvent records a transition without either object's contents.

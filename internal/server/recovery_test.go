@@ -19,7 +19,7 @@ func TestRecoveryReset(t *testing.T) {
 		in := &spec.Instance{Meta: spec.Meta{Kind: spec.KindInstance, Name: phase}, Spec: spec.InstanceSpec{Node: "a", Desired: spec.DesiredRun}, Status: spec.InstanceStatus{Phase: phase, Ready: phase == spec.PhaseRunning, Outputs: spec.StringMap{"item": "saved"}}}
 		ops = append(ops, store.Put(in.Object()))
 	}
-	st.Apply(1, store.Encode(&store.Batch{Ops: ops}))
+	st.Apply(1, store.Encode(&store.Batch{Ops: ops, Audit: "controller"}))
 	next := strings.Repeat("cd", 32)
 	if _, err := RecoveryBatch(st, "old", next, false); err == nil || !strings.Contains(err.Error(), "-omit-pools") {
 		t.Fatal("silently recovered or removed a Pool")
@@ -34,6 +34,15 @@ func TestRecoveryReset(t *testing.T) {
 	r, ok := st.Apply(2, store.Encode(b)).(*store.Result)
 	if !ok || r.Err() != nil || st.Get(pool.Kind, pool.Name) != nil {
 		t.Fatal("could not apply recovery")
+	}
+	page := st.Audit()
+	if len(page.Records) != len(ops)+len(b.Ops)+1 || page.Records[len(page.Records)-1].Action != "recover" {
+		t.Fatal("lost recovery boundary")
+	}
+	for _, e := range page.Records[len(ops):] {
+		if e.Actor != "recovery" || e.Index != 2 {
+			t.Fatal("wrong recovery actor or index")
+		}
 	}
 	n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](st.Get(node.Kind, node.Name))
 	if err != nil || n.Status.Ready || n.Status.Address != "" || n.Status.IP != "" || !n.Spec.Unschedulable {

@@ -13,10 +13,14 @@ import (
 )
 
 // Stamp the transition once on the proposing server, never during replay.
-func raftEvent(term uint64, change, id string) []byte {
-	return store.Encode(&store.Batch{Time: time.Now().UTC(), Raft: &store.RaftEvent{
-		Term: term, Type: change, MemberID: memberID(id),
-	}})
+func (s *Server) raftEvent(term uint64, change, id string) []byte {
+	b := &store.Batch{Time: time.Now().UTC(), Raft: &store.RaftEvent{
+		Term: term, Type: change, MemberID: memberID(id), AuditOnly: !s.cfg.RaftEvents,
+	}}
+	if s.cfg.Audit {
+		b.Audit = "raft"
+	}
+	return store.Encode(b)
 }
 
 // Only Auth sets this after verifying an observer's events permission.

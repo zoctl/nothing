@@ -24,7 +24,7 @@ func AccessPath(action, resource string) (string, error) {
 func accessTarget(action, resource string) (string, string) {
 	switch action {
 	case "get":
-		if validObserverReads([]string{resource}) {
+		if resource == "audit" || validObserverReads([]string{resource}) {
 			return "GET", "/v1/" + resource
 		}
 	case "promote":

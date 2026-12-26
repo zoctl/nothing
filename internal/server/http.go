@@ -102,10 +102,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/instances/{name}/logs", s.read(s.handleLogs))
 	mux.HandleFunc("GET /v1/top", s.read(s.handleTop))
 	mux.HandleFunc("GET /v1/events", s.read(s.handleEvents))
+	mux.HandleFunc("GET /v1/audit", s.onLeader(s.quorumRead(s.handleAudit)))
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		st := s.raft.Status()
 		var ids map[string]string
-		if s.cfg.RaftEvents {
+		if s.cfg.RaftEvents || s.cfg.Audit {
 			ids = make(map[string]string, len(st.Peers))
 			for _, p := range st.Peers {
 				ids[p] = strconv.FormatInt(memberID(p), 10)

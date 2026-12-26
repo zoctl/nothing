@@ -80,6 +80,8 @@ type Batch struct {
 	Raft *RaftEvent `json:"raft,omitempty"`
 	// Persist the leader's choice so followers and log replay agree.
 	DecisionEvents bool `json:"decisionEvents,omitempty"`
+	// Set by the proposer, never taken from the request's identity headers.
+	Audit string `json:"audit,omitempty"`
 	// KV, when set, is a write to the KV space instead of objects.
 	KV *KVOp `json:"kv,omitempty"`
 	// BeforeAppend runs only on the leader against the applied prefix.
@@ -142,6 +144,7 @@ type Store struct {
 	changed chan struct{}
 	kv      kvState
 	events  eventRing
+	audit   *auditRing
 }
 
 func New() *Store {
@@ -170,15 +173,31 @@ func (s *Store) Apply(index uint64, data []byte) any {
 		s.changed = make(chan struct{})
 		s.mu.Unlock()
 	}()
+	if b.Audit != "" && s.audit == nil {
+		s.audit = &auditRing{through: s.index}
+	} else if b.Audit == "" && s.audit != nil {
+		// A leader without auditing leaves a gap, even across snapshots.
+		s.audit.through = max(s.audit.through, index)
+	}
 	if index > s.index {
 		s.index = index
 	}
 	if b.KV != nil {
+		if b.Audit != "" {
+			return s.auditedKV(index, &b)
+		}
 		return s.applyKV(index, b.KV)
 	}
 	res := &Result{Objects: make([]*spec.Object, len(b.Ops)), Errors: make([]string, len(b.Ops))}
 	if e := b.Raft; e != nil && len(b.Ops) == 0 {
-		s.events.add(ClusterEvent{Index: index, Time: b.Time, Object: RaftObject, Type: e.Type, Term: e.Term, MemberID: e.MemberID})
+		if !e.AuditOnly {
+			s.events.add(ClusterEvent{Index: index, Time: b.Time, Object: RaftObject, Type: e.Type, Term: e.Term, MemberID: e.MemberID})
+		}
+		if b.Audit != "" {
+			a := b.record(index, e.Type, RaftObject)
+			a.Term, a.MemberID = e.Term, e.MemberID
+			s.audit.add(a)
+		}
 	}
 	if b.Atomic {
 		for i := range b.Ops {
@@ -199,6 +218,13 @@ func (s *Store) Apply(index uint64, data []byte) any {
 		before := s.objects[kind][name]
 		res.Objects[i] = s.write(index, b.Time, op)
 		s.events.record(index, &b, before, res.Objects[i])
+		if b.Audit != "" {
+			s.audit.object(index, &b, op, before, res.Objects[i])
+		}
+	}
+	// Keep the recovery boundary even when the batch fills the entire ring.
+	if b.Audit == "recovery" {
+		s.audit.add(b.record(index, "recover", RaftObject))
 	}
 	if !failed {
 		res.Errors = nil
@@ -446,6 +472,7 @@ type snapshot struct {
 	KV      []*KV             `json:"kv,omitempty"`
 	Leases  []Lease           `json:"leases,omitempty"`
 	Events  []ClusterEvent    `json:"events,omitempty"`
+	Audit   *AuditPage        `json:"audit,omitempty"`
 }
 
 func (s *Store) Snapshot() ([]byte, error) {
@@ -461,6 +488,7 @@ func (s *Store) gather() *snapshot {
 	defer s.mu.RUnlock()
 	snap := &snapshot{Index: s.index, KindIdx: maps.Clone(s.kindIdx)}
 	snap.Events = s.events.list()
+	snap.Audit = s.auditPage()
 	// The kinds this binary knows, in their order, then any others in the
 	// log: a newer server's kind, while a cluster is upgraded one server
 	// at a time, has to come back out of this server's snapshot too.
@@ -498,6 +526,7 @@ func (s *Store) Restore(data []byte) error {
 	}()
 	s.objects, s.sorted = map[string]map[string]*spec.Object{}, map[string][]*spec.Object{}
 	s.index = snap.Index
+	s.restoreAudit(snap.Audit)
 	s.events = eventRing{}
 	for _, e := range snap.Events {
 		s.events.add(e)

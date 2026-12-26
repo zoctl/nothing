@@ -40,6 +40,7 @@ func testWorkers(t *testing.T, rotate bool) {
 	for _, id := range peers {
 		cfg := Config{ID: id, Peers: peers, Dir: t.TempDir(), Token: tok, HTTP: &http.Client{Transport: m}, Scheme: "https", Workers: ws, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond}
 		if rotate {
+			cfg.Audit = true
 			cfg.WorkerKeysFile = cfg.Dir + "/keys"
 			replaceWorkerKeys(t, cfg.WorkerKeysFile, "")
 		}
@@ -112,6 +113,18 @@ func testWorkers(t *testing.T, rotate bool) {
 	hb.Status.Disk, hb.Status.IOPS = 9999, 9999
 	hb.Status.Pressure = map[string]string{"cpuPressure": "clear"}
 	request(a, "POST", "/v1/nodes/alice/heartbeat", hb, 200)
+	if rotate {
+		request(a, "GET", "/v1/audit", nil, 403)
+		found := false
+		for _, e := range s.Store().Audit().Records {
+			if e.Object == "Node/alice" && e.Action == "create" && e.Actor == "worker/alice" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing authenticated worker audit")
+		}
+	}
 	request(a, "GET", "/v1/upgrade/status", nil, 403)
 	checkUpgradeBeat(t, f, "alice", true)
 	if rotate {

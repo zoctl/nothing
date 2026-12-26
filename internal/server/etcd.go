@@ -716,7 +716,11 @@ func (s *Server) kvWrite(ctx context.Context, op *store.KVOp) (*kvResult, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	v, err := s.raft.Apply(ctx, store.Encode(&store.Batch{KV: op, Time: time.Now().UTC()}))
+	b := &store.Batch{KV: op, Time: time.Now().UTC()}
+	if s.cfg.Audit {
+		b.Audit = "kv"
+	}
+	v, err := s.raft.Apply(ctx, store.Encode(b))
 	if err != nil {
 		return nil, err
 	}

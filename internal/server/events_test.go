@@ -60,7 +60,7 @@ func TestEventsAccess(t *testing.T) {
 }
 
 func TestEventsRaftWithoutQuorum(t *testing.T) {
-	ss, m := testServers(t, 3, "https", true)
+	ss, m := testServers(t, 3, "https", Config{RaftEvents: true})
 	s, peer := leader(t, ss)
 	// Cut off the leader. The proposed removal changes its local voter
 	// list immediately, but must not change the committed event history.
@@ -80,7 +80,7 @@ func TestEventsRaftWithoutQuorum(t *testing.T) {
 }
 
 func TestEventsRaft(t *testing.T) {
-	ss, _ := testServers(t, 3, "https", true)
+	ss, _ := testServers(t, 3, "https", Config{RaftEvents: true})
 	s, peer := leader(t, ss)
 	term := s.raft.ReadyTerm()
 	id := peer.cfg.ID
