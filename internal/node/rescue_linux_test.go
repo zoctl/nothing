@@ -21,6 +21,22 @@ type rescuePacket struct {
 	Watch    Watch
 }
 
+func TestRescueContainerd(t *testing.T) {
+	t.Setenv("NOTHING_TEST_RESCUE_CTR", "1")
+	TestRescueHandoff(t)
+}
+
+func rescueAgent(t *testing.T, dir string, w *Watch) *Agent {
+	a := handoffAgent(t, dir, w)
+	a.cfg.Handoff.Rescue = true
+	if os.Getenv("NOTHING_TEST_RESCUE_CTR") == "1" {
+		c := fakeAttached(t, dir)
+		a.cfg.Runtimes = []Runtime{c}
+		a.rts = map[string]Runtime{spec.RuntimeContainerd: c}
+	}
+	return a
+}
+
 func TestRescueHandoff(t *testing.T) {
 	dir := os.Getenv("NOTHING_TEST_RESCUE_DIR")
 	if dir != "" && os.Getenv("NOTHING_TEST_RESCUE_SUPERVISOR") == "1" {
@@ -59,7 +75,7 @@ func TestRescueHandoff(t *testing.T) {
 	cmd.Stdin = os.Stdin
 	packet := crashSupervisor(t, cmd)
 	x, w := packet.Transfer, packet.Watch
-	a := handoffAgent(t, dir, &w)
+	a := rescueAgent(t, dir, &w)
 	t.Cleanup(a.wg.Wait)
 	in := w.Objects[1]
 	in.Version++
@@ -67,6 +83,28 @@ func TestRescueHandoff(t *testing.T) {
 		t.Fatal("adopted changed assignment")
 	}
 	in.Version--
+	attached := os.Getenv("NOTHING_TEST_RESCUE_CTR") == "1"
+	if attached {
+		if x.Container.ID == "" || x.Container.PID != 999999 {
+			t.Fatal("missing attached task identity")
+		}
+		for _, pid := range []int{x.Container.PID, x.PID} {
+			path := filepath.Join(a.cfg.Handoff.proc, strconv.Itoa(pid), "stat")
+			stat, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handoffFile(t, path, string(stat)+"0")
+			if err := a.adopt(ctx, ctx, &x); err == nil || !strings.Contains(err.Error(), "container identity") || len(a.runners) != 0 {
+				t.Fatalf("changed start time of %d: %v", pid, err)
+			}
+			handoffFile(t, path, string(stat))
+		}
+		calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+		if err != nil || strings.Contains(string(calls), "kill ") || strings.Contains(string(calls), "containers rm") || strings.Count(string(calls), "run --rm ") != 1 {
+			t.Fatalf("mutated stale task: %s (%v)", calls, err)
+		}
+	}
 	if err := a.adopt(ctx, ctx, &x); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +137,12 @@ func TestRescueHandoff(t *testing.T) {
 	got := readLog(t, a, in.Name, "main")
 	if !strings.HasPrefix(got, fmt.Sprintf("before:%d\nafter:%d\nbefore:", x.PID, x.PID)) || r.status.Phase != spec.PhaseStopped || r.status.Restarts != 1 {
 		t.Fatalf("log %q phase %s restarts %d", got, r.status.Phase, r.status.Restarts)
+	}
+	if attached {
+		calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+		if err != nil || !strings.Contains(string(calls), "tasks kill -s SIGUSR1 "+x.Container.ID+"\n") || !strings.Contains(string(calls), "containers rm "+x.Container.ID+"\n") || strings.Count(string(calls), "run --rm ") != 2 {
+			t.Fatalf("unexpected ctr calls: %s (%v)", calls, err)
+		}
 	}
 }
 
@@ -166,8 +210,13 @@ func rescueSupervisor(t *testing.T, dir string) {
 	// Only this helper should inherit the socket, not the workload.
 	syscall.CloseOnExec(3)
 	n, in := handoffAssignment()
+	attached := os.Getenv("NOTHING_TEST_RESCUE_CTR") == "1"
+	if attached {
+		n.Status.Runtimes = []string{spec.RuntimeContainerd}
+		in.Spec.Template.Run = attachedRun()
+	}
 	w := Watch{Index: 10, Objects: []*spec.Object{n.Object(), in.Object()}}
-	a := handoffAgent(t, dir, &w)
+	a := rescueAgent(t, dir, &w)
 	t.Cleanup(a.wg.Wait)
 	base := filepath.Join(a.cg.mount, a.cg.base)
 	handoffFile(t, filepath.Join(base, "cgroup.procs"), "")
@@ -184,7 +233,7 @@ func rescueSupervisor(t *testing.T, dir string) {
 	a.mu.Lock()
 	clear(a.dirty)
 	a.mu.Unlock()
-	pid := strconv.Itoa(a.running()[0].pid)
+	pid := handoffTaskPID(t, a, attached)
 	id := "nothing-" + in.Name + "-main"
 	group := filepath.Join(base, in.Name)
 	handoffFile(t, filepath.Join(a.cfg.Handoff.proc, pid, "cgroup"), "0::/n1/"+in.Name+"/"+id+"\n")
@@ -211,7 +260,6 @@ func rescueSupervisor(t *testing.T, dir string) {
 			return ctx.Err()
 		})
 	}
-	a.cfg.Handoff.Rescue = true
 	if err := a.checkpoint(t.Context(), &w, w.Index+1); err == nil {
 		t.Fatal("accepted stale leader")
 	}

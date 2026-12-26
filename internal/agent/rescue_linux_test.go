@@ -109,6 +109,12 @@ func TestRescueGuard(t *testing.T) {
 	}
 }
 
+func TestRescueClientExecutable(t *testing.T) {
+	if !sameRescueClient("/proc/self/exe", os.Getpid()) || sameRescueClient("/bin/sh", os.Getpid()) || sameRescueClient("/proc/self/exe", -1) {
+		t.Fatal("expected only the running executable to match")
+	}
+}
+
 func checkRescueShutdown(t *testing.T, ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

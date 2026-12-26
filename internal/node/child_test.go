@@ -181,6 +181,17 @@ func TestHandoffView(t *testing.T) {
 	}
 }
 
+func handoffTaskPID(t *testing.T, a *Agent, attached bool) string {
+	pid := strconv.Itoa(a.running()[0].pid)
+	if !attached {
+		return pid
+	}
+	for i, p := range []string{pid, "999999"} {
+		handoffFile(t, filepath.Join(a.cfg.Handoff.proc, p, "stat"), p+" (name ) with spaces) S "+strings.Repeat("0 ", 18)+strconv.Itoa(i+1))
+	}
+	return "999999"
+}
+
 func TestChildHandoff(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -373,13 +384,7 @@ func TestChildHandoff(t *testing.T) {
 	clear(a.dirty)
 	a.mu.Unlock()
 	if !real {
-		pid := strconv.Itoa(a.running()[0].pid)
-		if attached {
-			for i, p := range []string{pid, "999999"} {
-				handoffFile(t, filepath.Join(a.cfg.Handoff.proc, p, "stat"), p+" (name ) with spaces) S "+strings.Repeat("0 ", 18)+strconv.Itoa(i+1))
-			}
-			pid = "999999"
-		}
+		pid := handoffTaskPID(t, a, attached)
 		id := "nothing-" + in.Name + "-main"
 		handoffFile(t, filepath.Join(a.cfg.Handoff.proc, pid, "cgroup"), "0::/n1/"+in.Name+"/"+id+"\n")
 		leaf := filepath.Join(base, in.Name, id)

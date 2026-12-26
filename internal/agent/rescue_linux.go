@@ -32,8 +32,8 @@ func RunRescue(ctx context.Context, config, version, service string, child bool)
 	}
 	load := func() (*Config, [32]byte, error) {
 		c, err := Load(config)
-		if err != nil || len(c.Runtimes) != 1 || c.Runtimes[0] != spec.RuntimeExec {
-			return nil, [32]byte{}, errors.New("rescue requires a valid exec-only config")
+		if err != nil {
+			return nil, [32]byte{}, errors.New("rescue requires a valid agent config")
 		}
 		id, err := handoffConfig(c, nil)
 		return c, id, err
@@ -119,12 +119,26 @@ func RunRescue(ctx context.Context, config, version, service string, child bool)
 	if err != nil || !current() || now != id || x.Config != id || x.Parent != cmd.Process.Pid || x.Stamp != stamp || x.Service != service || ctx.Err() != nil {
 		return errors.New("rescue refused: supervisor, control or config changed")
 	}
+	// The config binds the path, not the executable. Compare it with the
+	// still-attached native client before running even a version probe.
+	if fresh.Runtimes[0] == spec.RuntimeContainerd && !sameRescueClient(fresh.Containerd.Ctr, x.Child.PID) {
+		return errors.New("rescue refused: attached ctr executable changed")
+	}
 	if _, err := record.take(); err != nil {
 		return fmt.Errorf("rescue refused: %w", err)
 	}
 	h.Incoming = &x.Child
 	log.Printf("rescue: checking %s pid %d with leader; no further takeover", service, x.Child.PID)
 	return servePart(ctx, fresh, version, "supervisor", nil, h, nil, ln)
+}
+
+func sameRescueClient(path string, pid int) bool {
+	client, err := os.Stat("/proc/" + strconv.Itoa(pid) + "/exe")
+	if err != nil {
+		return false
+	}
+	installed, err := os.Stat(path)
+	return err == nil && os.SameFile(client, installed)
 }
 
 func subreaper(enabled uintptr) error {

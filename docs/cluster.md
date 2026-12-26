@@ -278,16 +278,17 @@ Don't start a second copy or assume the old process is fenced.
 
 ## Survive one supervisor crash
 
-`-rescue web` protects one foreground `exec` Service if a fatal signal
+`-rescue web` protects one `exec` or containerd Service if a fatal signal
 such as `SIGKILL` takes out the inner supervisor. The systemd main process
 stays alive as a Linux subreaper. It holds the private callback listener
-and the supervisor directory lock. The kernel makes it the workload's
-parent when the inner supervisor dies. It can then supervise the same PID,
-read the same log pipe and collect the exit status itself.
+and the supervisor directory lock. When the inner supervisor dies, the
+kernel makes the main process the parent of the foreground command or
+attached `ctr run --rm` client. It can then supervise the same PID, read
+the same log pipe and collect the exit status itself.
 
-Start on an empty, dedicated Linux node. Follow the [exec handoff](#hand-off-one-running-service)
-requirements, including non-root user and group, direct cgroup placement,
-full TLS credentials and `requireEmptyCgroup: true`. Use `runtimes: [exec]`,
+Start on an empty, dedicated Linux node. Follow the [handoff requirements](#hand-off-one-running-service)
+for either `runtimes: [exec]` or `runtimes: [containerd]`, including
+full TLS credentials and `requireEmptyCgroup: true`. Use
 `dns: {listen: "off"}`, no ingress, no TCP routes and no socket activation.
 Use a kernel with `pidfd_open`, `waitid(P_PIDFD)` and procfs. Keep the
 package's `KillMode=mixed`. Start control first from the same installed
@@ -304,8 +305,15 @@ cordoned, not drained. Check `journalctl -u nothing-supervisor` for
 `rescue: checkpoint for web pid` and compare the PID with the running
 process. The supervisor tries to checkpoint at most once per five seconds
 on full leader watches. It needs one ready instance, no other live or lost
-assignments, no pending reports and only that PID in the node's cgroup.
+assignments, no pending reports and only the task PID in the node's cgroup.
 An offline plan blocks startup. Never set `-rescue-child` yourself.
+
+For containerd the logged PID is the client, not the task. The shim keeps
+parenting the task. Use a native `ctr` binary, not a wrapper. The parent
+compares `/proc/PID/exe` with the configured `ctr` before takeover. It
+checks both start times and the sole running task in the private namespace.
+A changed client or task, or even another surviving child such as a `ctr`
+inspection command, can block takeover. Don't replace `ctr` while armed.
 
 The checkpoint lives only in the parent. It includes a kernel handle to
 the process and a duplicate pipe reader, not a saved PID file. Before
