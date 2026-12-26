@@ -11,13 +11,16 @@ func TestRecoverySeed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "new")
 	data := []byte("state")
 	for _, bad := range [][]string{nil, {"a", "b"}, {"a", "b", "b"}, {"a", "b", ""}, {"a", "b", "c", "d"}} {
-		if WriteRecoverySeed(path, 42, data, bad) == nil {
+		if CheckRecoverySeed(42, data, bad) == nil || WriteRecoverySeed(path, 42, data, bad) == nil {
 			t.Fatal("accepted invalid membership")
 		}
 	}
 	peers := []string{"a", "b", "c"}
 	if WriteRecoverySeed(path, 0, data, peers) == nil || WriteRecoverySeed(path, ^uint64(0), data, peers) == nil || WriteRecoverySeed(path, 42, nil, peers) == nil {
 		t.Fatal("accepted invalid input")
+	}
+	if err := CheckRecoverySeed(42, data, peers); err != nil {
+		t.Fatal(err)
 	}
 	if err := WriteRecoverySeed(path, 42, data, peers); err != nil {
 		t.Fatal(err)

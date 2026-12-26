@@ -990,31 +990,52 @@ nothing snapshot drill -isolated -in backup.enc -key-file recovery.key \
   -max-duration 10s -o json
 ```
 
-`drill` restores three temporary voters from the authenticated store. They
-communicate in memory, elect a leader, commit an empty batch and compare
-all three stores byte for byte. Neither `drill` nor `recover` starts an
-agent, listens on a socket, dials peers or runs controllers. Both write
-sensitive plaintext under the system temporary directory, then remove it.
+By default `drill` restores three temporary voters from the authenticated
+store. They communicate in memory, elect a leader, commit an empty batch
+and compare all three stores byte for byte. Neither `drill` nor `recover`
+starts an agent, listens on a socket, dials peers or runs controllers.
+Both write sensitive plaintext under the system temporary directory,
+then remove it.
 Use a private, encrypted disk with room for a copy per voter. Check for
 `nothing-recovery-*` directories after a crash. The report gives the
 source index, counts and time spent on isolated recovery, not backup age
-or total time to restore service. A drill doesn't test Secret decryption,
-TLS, disk contents outside Raft or whether services can start.
+or total time to restore service. The default drill doesn't test Secret
+decryption. No drill tests TLS, volumes or whether services can start.
 
 `-max-duration` is a budget for `drill` only, not a timeout. Zero or
 omitted means no limit. An over-budget drill still finishes and prints
 its report, then exits nonzero. A failed verification exits nonzero
 without a report. For backup age use `status -max-age` instead.
 
+To rehearse a replacement, use a trusted offline machine and private
+files. Use the original cluster token, not a backup credential. Generate a
+fresh token for the rehearsal and discard it afterwards. Don't give the
+scheduled backup job either cluster token.
+
+```sh
+(umask 077; set -C; nothing token > trial.token)
+nothing snapshot drill -replacement -isolated -in backup.enc -key-file recovery.key \
+  -old-token-file original.token -new-token-file trial.token \
+  -peer 10.0.0.21:4650 -peer 10.0.0.22:4650 -peer 10.0.0.23:4650 -o json
+```
+
+`-replacement` checks the token files and three or five voter addresses
+as `recover` does. It commits the recovery changes on the temporary voters,
+including Secret resealing and status resets. If the archive contains Pools,
+add `-omit-pools` to remove them from the copy. The drill checks the final
+checkpoint's encoding and size in memory. It doesn't accept `-dir`, publish
+a seed, contact the addresses or change the archive. A pass without Secrets
+can't confirm the original token. The ordinary scheduled drill is unchanged.
+
 `drill` and `recover` accept `-o json` for the same report as `backup`:
 
 - `sourceIndex` is the checkpoint's Raft index. `recoveredIndex` includes
   the isolated write, not newer data from the source. `voters`, `objects`,
   `keys` and `leases` count the recovered state.
-- `seedWritten` distinguishes a replacement seed from a drill.
-  `secretsTested` is true only if recovery resealed and checked at least
-  one Secret. `actions` counts the changes to the copy described below,
-  including Route resets. `excluded` lists what the drill doesn't cover.
+- `seedWritten` is true only for `recover`. Only `drill -replacement` adds
+  `replacementDrill: true`. `secretsTested` is true only if at least one
+  Secret was resealed and checked. `actions` counts the changes to the
+  copy, including Route resets. `excluded` lists what the drill doesn't cover.
 - `isolatedSeconds` starts after archive reading, authentication and initial
   validation. `phaseSeconds` breaks out preparation, voter restore,
   election, replication and comparison, final verification and seed writing.

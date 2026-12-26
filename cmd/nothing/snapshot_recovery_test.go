@@ -30,6 +30,8 @@ func TestSnapshotDrill(t *testing.T) {
 	args := []string{"drill", "-key-file", key, "-in", archive}
 	runSnapshot(t, false, args...)
 	args = append(args, "-isolated")
+	runSnapshot(t, false, append(args, "-replacement")...)
+	runSnapshot(t, false, append(args, "-omit-pools")...)
 	runSnapshot(t, false, append(args, "-dir", scratch)...)
 	runSnapshot(t, false, append(args, "-online")...)
 	runSnapshot(t, false, append(args, "-o", "xml")...)
@@ -103,6 +105,95 @@ func sealedCheckpoint(t *testing.T, token string) []byte {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func TestSnapshotReplacementDrill(t *testing.T) {
+	key, src, archive, _ := snapshotFixture(t)
+	old, next := "private-original-token", strings.Repeat("ad", 32)
+	snapshotWrite(t, src, sealedCheckpoint(t, old))
+	if err := snapshotCmd(t.Context(), io.Discard, []string{"save", "-in", src, "-out", archive, "-key-file", key}); err != nil {
+		t.Fatal(err)
+	}
+	original := snapshotRead(t, archive)
+	dir := t.TempDir()
+	oldFile, newFile := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	snapshotWrite(t, oldFile, []byte(old))
+	snapshotWrite(t, newFile, []byte(next))
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	base := []string{"drill", "-key-file", key, "-in", archive}
+	options := []string{"-old-token-file", oldFile, "-new-token-file", newFile,
+		"-peer", "10.1.0.1:4650", "-peer", "10.1.0.2:4650", "-peer", "10.1.0.3:4650"}
+	args := slices.Concat(base, []string{"-isolated", "-replacement"}, options)
+	runSnapshot(t, false, slices.Concat(base, []string{"-replacement"}, options)...)
+	runSnapshot(t, false, slices.Concat(base, []string{"-isolated"}, options)...)
+	runSnapshot(t, false, append(args, "-dir", filepath.Join(scratch, "seed"))...)
+	runSnapshot(t, false, args[:len(args)-2]...)
+	runSnapshot(t, false, append(args, "-online")...)
+	runSnapshot(t, false, append(args, "-new-token-file", oldFile)...)
+	snapshotWrite(t, oldFile, []byte("private-wrong-token"))
+	runSnapshot(t, false, args...)
+	snapshotWrite(t, oldFile, []byte(old))
+	noClient := func() (*api.Client, error) { t.Fatal("replacement drill tried to connect"); return nil, nil }
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := snapshotWithClient(ctx, &out, args, noClient); !errors.Is(err, context.Canceled) || out.Len() != 0 {
+		t.Fatal("ignored cancellation")
+	}
+	if err := snapshotWithClient(t.Context(), &out, args, noClient); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "replacement drill passed; no seed saved; Secrets resealed: 1") || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
+		t.Fatal("bad replacement drill text")
+	}
+	out.Reset()
+	args = append(args, "-peer", "10.1.0.4:4650", "-peer", "10.1.0.5:4650", "-max-duration", "1ns", "-o", "json")
+	err := snapshotWithClient(t.Context(), &out, args, noClient)
+	var r recoveryReport
+	if err == nil || !strings.Contains(err.Error(), "exceeds -max-duration") || json.Unmarshal(out.Bytes(), &r) != nil ||
+		!r.OverBudget || !r.ReplacementDrill || !r.SecretsTested || r.SeedWritten || r.Phases.Seed != 0 || r.Backup != nil ||
+		r.Voters != 5 || r.RecoveredIndex <= r.SourceIndex || r.Actions.SecretsResealed != 1 ||
+		strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) || strings.Contains(out.String(), "10.1.0.") {
+		t.Fatal("bad replacement drill report")
+	}
+	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 || !bytes.Equal(original, snapshotRead(t, archive)) {
+		t.Fatal("left files or changed archive")
+	}
+}
+
+func TestSnapshotReplacementPools(t *testing.T) {
+	key, src, archive, _ := snapshotFixture(t)
+	st := store.New()
+	for i, kind := range []string{spec.KindNode, spec.KindPool} {
+		o := &spec.Object{Meta: spec.Meta{Kind: kind, Name: "sample"}, Spec: json.RawMessage(`{}`)}
+		st.Apply(uint64(i+1), store.Encode(&store.Batch{Ops: []store.Op{store.Put(o)}}))
+	}
+	data, err := st.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"index": 8, "term": 1, "data": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotWrite(t, src, raw)
+	runSnapshot(t, true, "save", "-in", src, "-out", archive, "-key-file", key)
+	oldFile, newFile := filepath.Join(t.TempDir(), "old"), filepath.Join(t.TempDir(), "new")
+	snapshotWrite(t, oldFile, []byte("private-original-token"))
+	snapshotWrite(t, newFile, []byte(strings.Repeat("ad", 32)))
+	args := []string{"drill", "-isolated", "-replacement", "-in", archive, "-key-file", key, "-old-token-file", oldFile, "-new-token-file", newFile,
+		"-peer", "10.1.0.1:4650", "-peer", "10.1.0.2:4650", "-peer", "10.1.0.3:4650"}
+	var out bytes.Buffer
+	if err := snapshotCmd(t.Context(), &out, args); err == nil || !strings.Contains(err.Error(), "-omit-pools") || out.Len() != 0 {
+		t.Fatal("ignored Pool or printed a partial report")
+	}
+	if err := snapshotCmd(t.Context(), &out, append(args, "-omit-pools")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Pools omitted: 1; Nodes reset: 1") || !strings.Contains(out.String(), "objects: 1") || !strings.Contains(out.String(), "no Secrets to verify") {
+		t.Fatal("wrong actions or original token assurance")
+	}
 }
 
 func TestSnapshotRecover(t *testing.T) {

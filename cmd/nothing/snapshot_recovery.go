@@ -23,6 +23,7 @@ type recoveryOptions struct {
 	oldFile, newFile string
 	peers            files
 	omitPools        bool
+	replacementDrill bool
 }
 
 func (r recoveryOptions) prepare(data []byte) (*store.Batch, error) {
@@ -58,16 +59,21 @@ func (r recoveryOptions) run(ctx context.Context, dest string, index uint64, dat
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if dest != "" {
+		if r.replacementDrill {
+			return nil, errors.New("a drill cannot write a seed")
+		}
+		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("recovery needs an unused destination")
+		}
+	}
 	var batch *store.Batch
-	if dest == "" {
+	if dest == "" && !r.replacementDrill {
 		r.peers = files{"drill-a", "drill-b", "drill-c"}
 		// Even a drill must replicate a real FSM write. An empty batch
 		// advances the store index without changing any object or key.
 		batch = &store.Batch{Atomic: true}
 	} else {
-		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("recovery needs an unused destination")
-		}
 		var err error
 		batch, err = r.prepare(data)
 		if err != nil {
@@ -85,21 +91,27 @@ func (r recoveryOptions) run(ctx context.Context, dest string, index uint64, dat
 	if json.Unmarshal(state, &summary) != nil || !validSnapshotStore(applied, state) {
 		return nil, errors.New("invalid recovered store")
 	}
+	if r.replacementDrill {
+		if err := raft.CheckRecoverySeed(applied, state, r.peers); err != nil {
+			return nil, err
+		}
+		report.ReplacementDrill = true
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	report.Phases.Verify = time.Since(verifyStart).Seconds()
 	report.RecoveredIndex = applied
 	report.Objects, report.Keys, report.Leases = len(summary.Objects), len(summary.KV), len(summary.Leases)
 	if dest != "" {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		seedStart := time.Now()
 		if err := raft.WriteRecoverySeed(dest, applied, state, r.peers); err != nil {
 			return nil, err
 		}
 		report.Phases.Seed = time.Since(seedStart).Seconds()
 		report.SeedWritten = true
-		report.recordActions(batch)
 	}
+	report.recordActions(batch)
 	report.IsolatedSeconds = time.Since(start).Seconds()
 	return report, nil
 }

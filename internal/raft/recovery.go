@@ -20,28 +20,43 @@ func DecodeCheckpoint(raw []byte) (index uint64, data []byte, err error) {
 	return snap.Index, snap.Data, nil
 }
 
+// CheckRecoverySeed checks the final checkpoint, including the encoded
+// size after recovery changes, without publishing it to disk.
+func CheckRecoverySeed(index uint64, data []byte, peers []string) error {
+	_, err := encodeRecoverySeed(index, data, peers)
+	return err
+}
+
+func encodeRecoverySeed(index uint64, data []byte, peers []string) ([]byte, error) {
+	if index == 0 || index >= math.MaxInt64 || len(data) == 0 || len(peers) < 3 || len(peers)%2 == 0 {
+		return nil, errors.New("invalid recovery seed")
+	}
+	seen := make(map[string]bool, len(peers))
+	for _, id := range peers {
+		if id == "" || seen[id] {
+			return nil, errors.New("invalid recovery voter")
+		}
+		seen[id] = true
+	}
+	b, err := json.Marshal(snapshot{Index: index, Term: 1, Data: data, Peers: peers})
+	if len(b) > MaxCheckpoint {
+		return nil, ErrCheckpointSize
+	}
+	return b, err
+}
+
 // WriteRecoverySeed starts a new Raft history, not a new member of the
 // old cluster. Only the committed index and FSM cross that boundary. All
 // replacement voters must start with copies of this same unopened seed.
 func WriteRecoverySeed(dir string, index uint64, data []byte, peers []string) error {
 	// storage.path joins file names, which cleans the directory. Don't
 	// create one directory and then write through a different path.
-	if dir != filepath.Clean(dir) || index == 0 || index >= math.MaxInt64 || len(data) == 0 || len(peers) < 3 || len(peers)%2 == 0 {
+	if dir != filepath.Clean(dir) {
 		return errors.New("invalid recovery seed")
 	}
-	seen := make(map[string]bool, len(peers))
-	for _, id := range peers {
-		if id == "" || seen[id] {
-			return errors.New("invalid recovery voter")
-		}
-		seen[id] = true
-	}
-	b, err := json.Marshal(snapshot{Index: index, Term: 1, Data: data, Peers: peers})
+	b, err := encodeRecoverySeed(index, data, peers)
 	if err != nil {
 		return err
-	}
-	if len(b) > MaxCheckpoint {
-		return ErrCheckpointSize
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err

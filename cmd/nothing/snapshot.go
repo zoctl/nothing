@@ -30,6 +30,7 @@ const snapshotUsage = `usage:
   nothing snapshot verify -key-file KEY -in FILE
   nothing snapshot restore -key-file KEY -in FILE -isolated -dir NEW_DIR
   nothing snapshot drill -key-file KEY -in FILE -isolated [-max-duration DURATION] [-o json]
+      [-replacement -old-token-file OLD -new-token-file NEW -peer IP:PORT (repeat for 3 or 5 voters) [-omit-pools]]
   nothing snapshot recover -key-file KEY -in FILE -isolated -dir NEW_DIR
       -old-token-file OLD -new-token-file NEW [-omit-pools]
       -peer IP:PORT (repeat for 3 or 5 voters) [-o json]
@@ -73,6 +74,11 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	var limit time.Duration
 	if op == "recover" || op == "drill" {
 		fs.StringVar(&format, "o", "", "")
+		fs.BoolVar(&isolated, "isolated", false, "")
+		fs.StringVar(&recovery.oldFile, "old-token-file", "", "")
+		fs.StringVar(&recovery.newFile, "new-token-file", "", "")
+		fs.BoolVar(&recovery.omitPools, "omit-pools", false, "")
+		fs.Var(&recovery.peers, "peer", "")
 	}
 	switch op {
 	case "save":
@@ -81,13 +87,9 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	case "verify":
 	case "drill":
 		fs.DurationVar(&limit, "max-duration", 0, "")
-		fs.BoolVar(&isolated, "isolated", false, "")
+		fs.BoolVar(&recovery.replacementDrill, "replacement", false, "")
 	case "recover":
-		fs.StringVar(&recovery.oldFile, "old-token-file", "", "")
-		fs.StringVar(&recovery.newFile, "new-token-file", "", "")
-		fs.BoolVar(&recovery.omitPools, "omit-pools", false, "")
-		fs.Var(&recovery.peers, "peer", "")
-		fallthrough
+		fs.StringVar(&dest, "dir", "", "")
 	case "restore":
 		fs.StringVar(&dest, "dir", "", "")
 		fs.BoolVar(&isolated, "isolated", false, "")
@@ -98,6 +100,10 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		limit < 0 || (format != "" && format != "json") ||
 		(op != "verify" && op != "drill" && dest == "") || (op != "save" && op != "verify" && !isolated) {
 		return errors.New(snapshotUsage)
+	}
+	if op == "drill" && !recovery.replacementDrill &&
+		(recovery.oldFile != "" || recovery.newFile != "" || recovery.omitPools || len(recovery.peers) != 0) {
+		return errors.New("replacement options need drill -replacement")
 	}
 
 	aead, err := snapshotCipher(*key)

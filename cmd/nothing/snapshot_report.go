@@ -14,17 +14,18 @@ import (
 // Reports can go to monitoring systems. Include counts, never object names,
 // voter addresses, credential paths or values from the checkpoint.
 type recoveryReport struct {
-	SourceIndex     uint64          `json:"sourceIndex"`
-	RecoveredIndex  uint64          `json:"recoveredIndex"`
-	Voters          int             `json:"voters"`
-	Objects         int             `json:"objects"`
-	Keys            int             `json:"keys"`
-	Leases          int             `json:"leases"`
-	SeedWritten     bool            `json:"seedWritten"`
-	SecretsTested   bool            `json:"secretsTested"`
-	Actions         recoveryActions `json:"actions"`
-	IsolatedSeconds float64         `json:"isolatedSeconds"`
-	Phases          struct {
+	SourceIndex      uint64          `json:"sourceIndex"`
+	RecoveredIndex   uint64          `json:"recoveredIndex"`
+	Voters           int             `json:"voters"`
+	Objects          int             `json:"objects"`
+	Keys             int             `json:"keys"`
+	Leases           int             `json:"leases"`
+	SeedWritten      bool            `json:"seedWritten"`
+	ReplacementDrill bool            `json:"replacementDrill,omitempty"`
+	SecretsTested    bool            `json:"secretsTested"`
+	Actions          recoveryActions `json:"actions"`
+	IsolatedSeconds  float64         `json:"isolatedSeconds"`
+	Phases           struct {
 		Prepare   float64 `json:"prepare"`
 		Restore   float64 `json:"restore"`
 		Election  float64 `json:"election"`
@@ -114,14 +115,25 @@ func (r *recoveryReport) text(out io.Writer) error {
 		}
 	}
 	result := "drill passed; no seed saved, Secret decryption not tested"
-	if r.OverBudget {
-		result = "drill verified but over budget; no seed saved, Secret decryption not tested"
-	} else if r.SeedWritten {
+	if r.ReplacementDrill || r.SeedWritten {
 		a := r.Actions
-		result = fmt.Sprintf("wrote replacement seed at index %d; Secrets resealed: %d; Pools omitted: %d; Nodes reset: %d; "+
-			"Instances stopped in seed: %d; maintenance Jobs cancelled: %d; Routes reset: %d\n"+
-			"Keep isolated. Starting agents can run workloads and retry Jobs.", r.RecoveredIndex,
+		result = "replacement drill passed; no seed saved"
+		if r.OverBudget {
+			result = "replacement drill verified but over budget; no seed saved"
+		} else if r.SeedWritten {
+			result = fmt.Sprintf("wrote replacement seed at index %d", r.RecoveredIndex)
+		}
+		result += fmt.Sprintf("; Secrets resealed: %d; Pools omitted: %d; Nodes reset: %d; "+
+			"Instances stopped in copy: %d; maintenance Jobs cancelled: %d; Routes reset: %d",
 			a.SecretsResealed, a.PoolsOmitted, a.NodesReset, a.InstancesStopped, a.MaintenanceCancelled, a.RoutesReset)
+		if !r.SecretsTested {
+			result += "; no Secrets to verify the original token"
+		}
+		if r.SeedWritten {
+			result += "\nKeep isolated. Starting agents can run workloads and retry Jobs."
+		}
+	} else if r.OverBudget {
+		result = "drill verified but over budget; no seed saved, Secret decryption not tested"
 	}
 	_, err := fmt.Fprintf(out, "%s\nsource Raft index %d; voters: %d; objects: %d; keys: %d; leases: %d; isolated recovery %s\n"+
 		"Excludes later writes, volumes, agent files and external data. No agents started.\n",

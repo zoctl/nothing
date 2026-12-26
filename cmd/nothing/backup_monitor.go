@@ -71,7 +71,7 @@ func (m backupMonitor) check(data []byte, now time.Time) diagnostic.BackupStatus
 	}
 	b, p := r.Backup, r.Phases
 	if r.SourceIndex == 0 || r.RecoveredIndex <= r.SourceIndex || r.Voters != 3 ||
-		r.SeedWritten || r.SecretsTested || r.Actions != (recoveryActions{}) || r.OverBudget || r.LimitSeconds != 0 ||
+		r.SeedWritten || r.ReplacementDrill || r.SecretsTested || r.Actions != (recoveryActions{}) || r.OverBudget || r.LimitSeconds != 0 ||
 		r.Objects < 0 || r.Keys < 0 || r.Leases < 0 || !slices.Equal(r.Excluded, recoveryExclusions) ||
 		p.Prepare < 0 || p.Restore <= 0 || p.Election <= 0 || p.Replicate <= 0 || p.Verify < 0 || p.Seed != 0 ||
 		p.Prepare+p.Restore+p.Election+p.Replicate+p.Verify > r.IsolatedSeconds+1e-6 || r.IsolatedSeconds <= 0 ||

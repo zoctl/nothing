@@ -43,6 +43,7 @@ func TestBackupMonitor(t *testing.T) {
 		{`"sourceIndex":7`, `"sourceIndex":8`}, {`"recoveredIndex":9`, `"recoveredIndex":7`},
 		{`"voters":3`, `"voters":2`}, {`"voters":3`, `"voters":2,"voters":3`},
 		{`"seedWritten":false,`, ``}, {`"seedWritten":false`, `"seedWritten":true`},
+		{`"seedWritten":false`, `"seedWritten":false,"replacementDrill":true`},
 		{`"timeAuthenticated":true`, `"timeAuthenticated":false`}, {`"kept":1`, `"kept":0`},
 		{`"restore":0.1`, `"restore":-1`}, {`"election":0.4`, `"election":3`},
 		{`"isolatedSeconds":2`, `"isolatedSeconds":0`}, {`T030405Z.enc`, `T030406Z.enc`},
