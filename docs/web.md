@@ -165,7 +165,8 @@ or Raft catch-up status leave this unknown. This isn't measured load.
 ## Compare with Git
 
 To see which fields differ from a trusted local checkout, give `nothing web`
-all three Git flags. Omit them to leave the button and endpoint disabled.
+`-git-repo`, `-git-dir` and `-git-set`. Omit them to leave the button and
+endpoint disabled.
 
 ```sh
 nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
@@ -194,6 +195,30 @@ can't choose another source. Only one comparison runs at a time.
 The reads can lag or span changes. This isn't an approval or a check that
 an apply would succeed. Run [`nothing sync --preview`](cli.md#git-sync)
 against the same checkout and review the commit before approving it.
+
+### Propose a change on GitHub
+
+Add `-git-github OWNER/REPO:BASE` to the command above, for example
+`-git-github example/deploy:main`. For objects in that set, Git drift &
+propose PR replaces the Edit and Delete buttons. This is a UI preference,
+not a permission check. Other actions, including rollback, still change
+live state and the console still has cluster root access.
+
+1. Open Git drift. View manifests links to `-git-dir` at the exact commit
+   compared. The checkout must belong to that GitHub repository and the
+   commit must be available there. The console doesn't check either.
+2. Edit in Git and push a topic branch to the same repository. Use simple
+   branch names like `deploy/web-2` (letters, digits, `_`, `-`, `.`, `/`).
+3. Enter the pushed branch in the report. Compare opens GitHub in a new
+   tab. Verify both branches and the diff there before creating the PR.
+   GitHub compares current branch tips, not the commit pinned in the report.
+4. After merge, update the local checkout and review `nothing sync --preview`.
+   Creating or merging the PR doesn't run sync.
+
+The links use your browser's GitHub session. No GitHub credential goes
+in the console. The URLs contain the repository and either the commit and
+manifest directory or the two branches. The console doesn't send cluster
+objects or the referring page URL to GitHub.
 
 ## Deployment timeline
 

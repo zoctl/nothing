@@ -102,16 +102,16 @@ spec: {cron: "0 2 * * *", workflow: backup}
 
 func TestWebGit(t *testing.T) {
 	repo, git, write := manifestCheckout(t)
-	if source, err := webGit("", "", ""); source != nil || err != nil {
+	if source, err := webGit("", "", "", ""); source != nil || err != nil {
 		t.Fatal("Git must be off by default")
 	}
 	for _, args := range [][3]string{{".", "env", "prod"}, {repo, "", "prod"}, {repo, "env", ""}, {repo, "../env", "prod"}, {repo, "env", "a/b"}} {
-		if source, err := webGit(args[0], args[1], args[2]); source != nil || err == nil {
+		if source, err := webGit(args[0], args[1], args[2], ""); source != nil || err == nil {
 			t.Error("accepted invalid Git source")
 		}
 	}
-	source, err := webGit(repo, "env", "prod")
-	if err != nil || source.Set != "prod" {
+	source, err := webGit(repo, "env", "prod", "")
+	if err != nil || source.Set != "prod" || source.GitHub != nil {
 		t.Fatal(err)
 	}
 	// The console can start before the first commit. Each refresh reads
@@ -125,6 +125,23 @@ func TestWebGit(t *testing.T) {
 		if err != nil || head != git("rev-parse", "HEAD") || len(objs) != 1 || objs[0].Name != name {
 			t.Fatalf("wrong checkout read for %s: %v", name, err)
 		}
+	}
+}
+
+func TestWebGitHub(t *testing.T) {
+	const project = "acme/infra.deploy:release/1.0"
+	if s, err := webGit("", "", "", project); s != nil || err == nil {
+		t.Fatal("enabled GitHub without a checkout")
+	}
+	repo := t.TempDir()
+	for _, bad := range []string{"org/repo", "org/repo:", "org/repo:HEAD", "org/repo:refs/heads/main", "../repo:main", "org/..:main", "org/.:main", "org/r:../main", "org/r:main?x", "org/r:base...topic", "org/r:a.lock", "org/r:main#foo", "org/r:main:next", "https://github.com/org/repo:main"} {
+		if s, err := webGit(repo, "env", "prod", bad); s != nil || err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	s, err := webGit(repo, "env/prod", "prod", project)
+	if err != nil || s.GitHub == nil || s.GitHub.Repo != "acme/infra.deploy" || s.GitHub.Base != "release/1.0" || s.GitHub.Dir != "env/prod" {
+		t.Fatalf("wrong GitHub source: %v", err)
 	}
 }
 

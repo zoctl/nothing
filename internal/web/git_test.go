@@ -112,6 +112,13 @@ spec: {data: {private: desired}}
 	if !web.Held || web.Recorded != prev || !slices.Equal(web.Fields, []string{"labels", "spec.run.env", "spec.replicas"}) || !slices.Equal(got.Differences[2].Fields, []string{"spec.data"}) {
 		t.Fatal("wrong fields or hold")
 	}
+	if got.GitHub != nil {
+		t.Fatal("GitHub links enabled by default")
+	}
+	source.GitHub = &GitHubLinks{Repo: "org/project", Base: "main", Dir: "env/prod"}
+	if json.Unmarshal([]byte(check(path, 200)), &got) != nil || got.GitHub == nil || *got.GitHub != *source.GitHub {
+		t.Fatal("missing GitHub links")
+	}
 	live["/v1/objects/Workflow"] = ""
 	check(path, 403)
 	live["/v1/objects/Workflow"] = "null"
@@ -195,5 +202,54 @@ assert.match(body,/&#60;prod&#62;.*HEAD &#60;sha&#62;.*2 matching.*href="#Servic
 assert.doesNotMatch(body,/button/);
 showReport = (title, path, render) => [title, path, render];
 action("git-drift").then(args => assert.deepEqual(args, ["Git drift", "git-drift", driftView]));
+`)
+}
+
+func TestGitProposal(t *testing.T) {
+	client := &api.Client{Addrs: []string{"https://one.example.com"}, HTTP: &http.Client{Transport: fake(func(r *http.Request) *http.Response {
+		return answer(200, `[]`)
+	})}}
+	source := &GitSource{Set: "prod"}
+	h := handler(client, origin, Sources{Git: source})
+	if strings.Contains(get(h, "/state").Body.String(), `"gitPR"`) {
+		t.Fatal("unexpected PR mode")
+	}
+	source.GitHub = &GitHubLinks{Repo: "org/project", Base: "main", Dir: "env/prod"}
+	if body := get(h, "/state").Body.String(); !strings.Contains(body, `"gitPR":true`) || strings.Contains(body, "org/project") {
+		t.Fatal("expected just the PR flag")
+	}
+	testViews(t, `
+const assert = require("node:assert/strict");
+const web = {kind:"Service",name:"web",labels:{gitset:"prod"},spec:{}};
+state.gitset = "prod";
+assert.match(detail(web), /data-action="edit".*data-action="delete"/);
+state.gitPR = true;
+assert.match(detail(web), /Deployment timeline.*propose PR/);
+assert.doesNotMatch(detail(web), /data-action="(edit|delete)"/);
+assert.match(detail({...web,labels:{gitset:"other"}}), /data-action="edit".*data-action="delete"/);
+const report = {gitset:"prod",commit:"a".repeat(40),differences:[],matching:1};
+assert.doesNotMatch(driftView(report), /github\.com|id="topic"/);
+report.github = {repo:"org/project",base:"main",dir:"env/prod"};
+const input = {}, output = {}, fields = {}, buttons = {replaceChildren(){},append(){}};
+document.querySelector = s => ({"#fields":fields,"#topic":input,"#compare":output,"#buttons":buttons})[s] || {};
+document.createElement = () => ({});
+dialog.open = true;
+let requests = 0;
+api = async (...args) => { requests++; assert.deepEqual(args,["git-drift"]); return report; };
+let done = false;
+process.on("beforeExit", () => assert.ok(done));
+action("git-drift").then(() => {
+  assert.match(fields.innerHTML, /rel="noopener noreferrer" href="https:\/\/github\.com\/org\/project\/tree\/a{40}\/env\/prod"/);
+  input.value = "work/scale-1.2";
+  input.oninput();
+  assert.match(output.innerHTML, /rel="noopener noreferrer" href="https:\/\/github\.com\/org\/project\/compare\/main\.\.\.work\/scale-1\.2\?expand=1"/);
+  for (const bad of ["", "main", "HEAD", "refs/heads/x", "..", "fork:x", "x#y", "//evil", "x?y", "a.lock", "<x>", "x...y", "a".repeat(257)]) {
+    input.value = bad;
+    input.oninput();
+    assert.doesNotMatch(output.innerHTML, /<|href/);
+  }
+  assert.equal(requests,1);
+  done = true;
+}).catch(err => {console.error(err); process.exitCode = 1});
 `)
 }

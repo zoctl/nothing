@@ -68,7 +68,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL]
-              [-git-repo PATH -git-dir DIR -git-set NAME]
+              [-git-repo PATH -git-dir DIR -git-set NAME [-git-github OWNER/REPO:BASE]]
               [` + monitorUsage + `]
                                          private browser UI
   ` + artifactUsage + `
@@ -279,10 +279,11 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		repo := fs.String("git-repo", "", "absolute path of a trusted local checkout")
 		dir := fs.String("git-dir", "", "manifest directory at HEAD")
 		set := fs.String("git-set", "", "gitset label to compare")
+		github := fs.String("git-github", "", "offer GitHub PRs instead of live edits (OWNER/REPO:BASE)")
 		if len(parse(fs, args)) != 0 {
 			return errors.New("web takes flags only")
 		}
-		git, err := webGit(*repo, *dir, *set)
+		git, err := webGit(*repo, *dir, *set, *github)
 		if err != nil {
 			return err
 		}
@@ -442,14 +443,23 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	return fmt.Errorf("unknown command %q; try nothing help", cmd)
 }
 
-func webGit(repo, dir, set string) (*web.GitSource, error) {
-	if repo == "" && dir == "" && set == "" {
+func webGit(repo, dir, set, github string) (*web.GitSource, error) {
+	if repo == "" && dir == "" && set == "" && github == "" {
 		return nil, nil
 	}
 	if !filepath.IsAbs(repo) || !validGitDir(dir) || spec.ValidName(set, 50) != nil {
 		return nil, errors.New("Git drift requires -git-repo /absolute/path -git-dir DIR -git-set NAME")
 	}
-	return &web.GitSource{Set: set, Read: func(ctx context.Context) (string, []*spec.Object, error) {
+	var links *web.GitHubLinks
+	if github != "" {
+		project, base, _ := strings.Cut(github, ":")
+		if !hookRepo.MatchString(project) || strings.HasSuffix(project, "/.") || strings.HasSuffix(project, "/..") ||
+			!validGitDir(base) || !validPushRef("refs/heads/"+base) || strings.HasPrefix(base, "refs/") || base == "HEAD" {
+			return nil, errors.New("-git-github requires OWNER/REPO:BASE with a simple branch name")
+		}
+		links = &web.GitHubLinks{Repo: project, Base: base, Dir: dir}
+	}
+	return &web.GitSource{Set: set, GitHub: links, Read: func(ctx context.Context) (string, []*spec.Object, error) {
 		return gitManifests(ctx, repo, dir)
 	}}, nil
 }

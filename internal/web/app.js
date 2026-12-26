@@ -510,13 +510,15 @@ function detail(o) {
       btn("approve", "Approve job") +
       btn("retry", "Retry failed") +
       btn("rerun", "Rerun");
-  if (editable.includes(k) && !o.owner)
-    actions +=
-      btn("edit", "Edit") +
-      btn("history", deployment(o) ? "Deployment timeline" : "Revisions") +
-      btn("delete", "Delete", "bad");
+  const compare = gitManaged(o) && state.gitset === o.labels.gitset;
+  const propose = compare && state.gitPR;
+  if (editable.includes(k) && !o.owner) {
+    if (!propose) actions += btn("edit", "Edit");
+    actions += btn("history", deployment(o) ? "Deployment timeline" : "Revisions");
+    if (!propose) actions += btn("delete", "Delete", "bad");
+  }
   if (gitManaged(o)) {
-    if (state.gitset === o.labels.gitset) actions += btn("git-drift", "Git drift");
+    if (compare) actions += btn("git-drift", propose ? "Git drift &amp; propose PR" : "Git drift");
     const source = o.gitCommit ? `Commit <code>${esc(o.gitCommit)}</code>` : "No recorded commit";
     const hold = o.gitHold ? `<p class="warn">Rollback paused sync for this Git set. Review before resuming.</p>` : "";
     extra = `<section><h2>Git set ${esc(o.labels.gitset)}</h2>${source}${hold}</section>` + extra;
@@ -967,11 +969,32 @@ function dependenciesView(r) {
     group("Canary for", r.canaryFor)
   );
 }
+function githubLink(repo, path, label) {
+  return `<a class="pill" target="_blank" rel="noopener noreferrer" href="https://github.com/${esc(repo)}/${esc(path)}">${esc(label)}</a>`;
+}
+function proposalView({ github, commit }) {
+  if (!github) return "";
+  const { repo, dir, base } = github;
+  return `<section><h2>Propose a change in ${esc(repo)}</h2>` +
+    githubLink(repo, `tree/${commit}/${dir}`, "View manifests at HEAD on GitHub") +
+    `<p>Push your change to a branch in this repository. Compare against ${esc(base)} and confirm the PR on GitHub. Branch tips may differ from this checkout.</p>` +
+    '<label>Pushed branch <input id="topic" autocomplete="off" spellcheck="false" maxlength="256"></label>' +
+    '<div id="compare" role="status"></div></section>';
+}
+function proposalLink({ repo, base }, topic) {
+  if (!topic) return "";
+  if (topic === base || topic === "HEAD" || topic.startsWith("refs/") || topic.length > 256 ||
+      topic.includes("..") || topic.endsWith(".") || topic.split("/").some(part =>
+        !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part) || part.endsWith(".lock")))
+    return "Enter a different branch using letters, digits, underscore, slash, dot or dash.";
+  return githubLink(repo, `compare/${base}...${topic}?expand=1`, `Compare ${topic} on GitHub`);
+}
 function driftView(r) {
   return (
     `<div class="item"><strong>Git set ${esc(r.gitset)}</strong><span>HEAD ${esc(r.commit)}</span></div>` +
     `<p>${esc(date(r.time))} · ${esc(r.matching)} matching · ${r.differences.length} differences</p>` +
     "<small>Read-only comparison. Reads can span changes. Check with nothing sync --preview before applying.</small>" +
+    proposalView(r) +
     r.differences
       .map(
         (d) =>
@@ -1033,6 +1056,10 @@ async function showReport(title, path, render) {
     const data = await api(path);
     if (id !== revision) return;
     $("#fields").innerHTML = render(data);
+    if (render === driftView && data.github) {
+      const input = $("#topic"), result = $("#compare");
+      input.oninput = () => { result.innerHTML = proposalLink(data.github, input.value); };
+    }
   } catch (e) {
     if (id !== revision) return;
     $("#fields").textContent = e.message;

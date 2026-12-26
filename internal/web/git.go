@@ -21,11 +21,20 @@ import (
 // GitSource reads one fixed local directory at a single commit per call.
 // The browser doesn't choose a repository, revision, path or set.
 type GitSource struct {
-	Set  string
-	Read func(context.Context) (string, []*spec.Object, error)
+	Set    string
+	GitHub *GitHubLinks
+	Read   func(context.Context) (string, []*spec.Object, error)
+}
+
+// GitHubLinks contains only public URL components, never the local checkout path.
+type GitHubLinks struct {
+	Repo string `json:"repo"`
+	Base string `json:"base"`
+	Dir  string `json:"dir"`
 }
 
 type gitComparison struct {
+	GitHub      *GitHubLinks    `json:"github,omitempty"`
 	Set         string          `json:"gitset"`
 	Commit      string          `json:"commit"`
 	Time        time.Time       `json:"time"`
@@ -87,7 +96,7 @@ func (s *GitSource) compare(ctx context.Context, c *api.Client) (*gitComparison,
 	if reader == nil {
 		return nil, errors.New("cannot confirm server catch-up")
 	}
-	r := &gitComparison{Set: s.Set, Commit: commit, Time: time.Now().UTC(), Differences: []gitDifference{}}
+	r := &gitComparison{Set: s.Set, GitHub: s.GitHub, Commit: commit, Time: time.Now().UTC(), Differences: []gitDifference{}}
 	// Read all names to distinguish a missing object from a collision with
 	// another set. No dry apply: Git content never leaves the console.
 	for _, kind := range spec.GitKinds {

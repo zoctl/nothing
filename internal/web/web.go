@@ -124,6 +124,9 @@ func handler(c *api.Client, origin string, sources Sources) http.Handler {
 		out["history"] = sources.Metrics != ""
 		if sources.Git != nil {
 			out["gitset"] = sources.Git.Set
+			if sources.Git.GitHub != nil {
+				out["gitPR"] = true
+			}
 		}
 		if sources.Backup != nil {
 			out["backup"] = sources.Backup()
