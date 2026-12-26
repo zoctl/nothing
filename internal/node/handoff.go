@@ -34,6 +34,7 @@ type Transfer struct {
 	Instance, Launch [32]byte
 	Log              logIdentity
 	PID              int
+	Container        containerIdentity
 	FD               int                         `json:"-"` // incoming only
 	PassOutput       func(func(int) error) error `json:"-"` // outgoing only
 }
@@ -45,7 +46,7 @@ func (h *Handoff) accepts(in *spec.Instance) bool {
 	s := &in.Spec
 	t := &s.Template
 	return s.Restart == spec.RestartAlways && s.Deadline == 0 && s.PreviewUID == 0 &&
-		t.Run.RuntimeOf() == spec.RuntimeExec && t.Run.Image == "" && t.Run.Exec != "" && t.Run.User != "" &&
+		transferRun(t.Run) &&
 		!t.Offline && t.Partition == nil && t.Workspace == "" && t.WorkspaceUID == 0 && len(t.Sidecars) == 0 &&
 		len(t.Roles) == 0 && len(t.Files) == 0 && len(t.Volumes) == 0 && len(t.Run.Fetch) == 0 && len(t.Refs()) == 0
 }
@@ -67,7 +68,7 @@ func (a *Agent) handoffView(ctx context.Context, floor uint64) (*supervisorView,
 	if !a.cfg.Handoff.accepts(in) || spec.ValidName(in.Name, 253) != nil || in.Spec.Generation == 0 || in.Spec.Desired != spec.DesiredRun ||
 		s.Phase != spec.PhaseRunning || !s.Ready || s.Started.IsZero() || !s.Finished.IsZero() || len(s.Roles) != 0 ||
 		len(s.Tasks) != 1 || main.State != "running" || main.Started.IsZero() || len(main.SecretVersions) != 0 {
-		return nil, errors.New("expected one ready instance of the configured exec Service")
+		return nil, errors.New("expected one ready instance of the configured Service")
 	}
 	return &v, nil
 }
@@ -152,7 +153,11 @@ func (a *Agent) handoff(ctx context.Context, floor uint64) error {
 		return errors.New("main task changed or not transferable")
 	}
 	pid := h.cmd.Process.Pid
-	g, err := a.handoffGroup(in, pid)
+	identity, taskPID, err := a.inspectChild(ctx, in, pid, h.attached)
+	if err != nil {
+		return err
+	}
+	g, err := a.handoffGroup(in, taskPID)
 	if err != nil {
 		return err
 	}
@@ -171,7 +176,7 @@ func (a *Agent) handoff(ctx context.Context, floor uint64) error {
 	return a.cfg.Handoff.Replace(ctx, Transfer{
 		Index: v.floor, NodeUID: v.node.UID,
 		Instance: sha256.Sum256(b), Launch: sha256.Sum256([]byte(tk.sig)),
-		Log: tk.log.identity, PID: pid,
+		Log: tk.log.identity, PID: pid, Container: identity,
 		PassOutput: func(exec func(int) error) error { return h.output.handoff(ctx, exec) },
 	})
 }
@@ -189,14 +194,22 @@ func (a *Agent) adopt(ctx, runs context.Context, x *Transfer) error {
 		return errors.New("node or assignment changed across exec")
 	}
 	r := newRunner(a, in)
-	r.cg, err = a.handoffGroup(in, x.PID)
+	ac, err := a.inheritedContainer(in, x.Container)
+	if err != nil {
+		return err
+	}
+	identity, taskPID, err := a.inspectChild(ctx, in, x.PID, ac)
+	if err != nil || identity != x.Container {
+		return errors.New("container identity changed across exec")
+	}
+	r.cg, err = a.handoffGroup(in, taskPID)
 	if err != nil {
 		return err
 	}
 	run := &in.Spec.Template.Run
 	tk := &task{name: "main", run: run, rt: a.runtimeFor(run), started: in.Status.Tasks["main"].Started}
 	if tk.rt == nil {
-		return errors.New("exec unavailable")
+		return errors.New("runtime unavailable")
 	}
 	tk.log, err = handoffLog(r.dir, a.cfg.LogMax, &x.Log)
 	if err != nil {
@@ -215,6 +228,12 @@ func (a *Agent) adopt(ctx, runs context.Context, x *Transfer) error {
 	if err != nil {
 		tk.log.Close()
 		return fmt.Errorf("inherited child: %w", err)
+	}
+	if ac != nil {
+		l.attached = ac
+		key := imageKey(tk.rt, run.Image)
+		a.holdImage(key)
+		r.images[key] = true
 	}
 	tk.sig = l.signature()
 	tk.h = resumeChild(p, pipe, l)

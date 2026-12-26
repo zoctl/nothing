@@ -41,7 +41,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
 
   nothing agent [-config FILE] [-part control|supervisor]   run this node's agent
   nothing agent -part supervisor -slots DIR [-config FILE]  start a pinned Linux supervisor
-  nothing agent -part supervisor -handoff SERVICE [-config FILE]  allow a Linux exec handoff
+  nothing agent -part supervisor -handoff SERVICE [-config FILE]  allow Linux exec or containerd handoff
   nothing apply [-dry] -f FILE|DIR|-...  create or change what the YAML describes
   nothing check -f FILE|DIR|-...         check YAML without a cluster
   nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
@@ -210,7 +210,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		part := fs.String("part", "", "control or supervisor (default: both)")
 		slots := fs.String("slots", "", "private Linux supervisor slot directory")
 		trial := fs.String("trial", "", "internal: confirm a one-shot supervisor trial")
-		handoff := fs.String("handoff", "", "enable planned supervisor handoff for one exec Service")
+		handoff := fs.String("handoff", "", "enable planned supervisor handoff for one exec or containerd Service")
 		inherit := fs.String("inherit", "", "internal: inherited supervisor descriptors")
 		fs.Parse(args)
 		if fs.NArg() != 0 {

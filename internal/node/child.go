@@ -43,6 +43,11 @@ func trackChild(cmd *exec.Cmd, pipe *os.File, l *launch, wait func() error) *han
 	// A late timeout must not kill a replacement in the same leaf.
 	// The waiter removes any descendants before allowing another start.
 	h.kill = func() { cmd.Process.Kill() }
+	if ac := l.attached; ac != nil {
+		h.attached = ac
+		h.signal = ac.signal
+		h.kill = func() { ac.signal(syscall.SIGKILL) }
+	}
 	go func() {
 		err := output.wait(cmd.Process.Pid, wait)
 		if cmd.ProcessState != nil {
@@ -52,6 +57,9 @@ func trackChild(cmd *exec.Cmd, pipe *os.File, l *launch, wait func() error) *han
 		}
 		output.mu.Lock()
 		defer output.mu.Unlock()
+		if ac := h.attached; ac != nil {
+			ac.runtime.Cleanup(ac.id, l.Dir)
+		}
 		// Only this cgroup, never a process group number after reaping its leader.
 		l.Cgroup.remove(l.ID)
 		select {
@@ -136,7 +144,7 @@ func (o *childOutput) handoff(ctx context.Context, replace func(fd int) error) e
 }
 
 // Only accept a direct child in its own process group. Called
-// in the new image, before there is a competing waiter or any new child.
+// in the new image, before any competing waiter for this PID.
 func inheritedChild(pid, fd int) (*os.Process, *os.File, error) {
 	if pid <= 1 || fd < 3 {
 		return nil, nil, errors.New("invalid inherited child")

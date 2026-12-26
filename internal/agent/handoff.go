@@ -34,8 +34,10 @@ type handoffState struct {
 // Compare the effective supervisor config, including the resolved token and
 // cluster trust roots. Only a private pipe carries the digest across exec.
 func handoffConfig(c *Config) ([32]byte, error) {
-	if c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || !c.RequireEmptyCgroup || !slices.Equal(c.Runtimes, []string{spec.RuntimeExec}) || c.DNS == nil || c.DNS.Listen != "off" || c.Ingress != nil || len(c.TCPRoutes) != 0 {
-		return [32]byte{}, errors.New("handoff needs full node TLS without plain, requireEmptyCgroup, runtimes: [exec], dns.listen: off and no ingress or TCP routes")
+	ctr := c.Containerd
+	attached := slices.Equal(c.Runtimes, []string{spec.RuntimeContainerd}) && ctr != nil && filepath.IsAbs(ctr.Ctr) && spec.ValidName(ctr.Namespace, 63) == nil && ctr.Namespace != "default" && ctr.Namespace != "k8s.io"
+	if c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || !c.RequireEmptyCgroup || !(slices.Equal(c.Runtimes, []string{spec.RuntimeExec}) || attached) || c.DNS == nil || c.DNS.Listen != "off" || c.Ingress != nil || len(c.TCPRoutes) != 0 {
+		return [32]byte{}, errors.New("handoff needs full node TLS without plain, requireEmptyCgroup, only exec or only containerd with absolute ctr and private namespace, dns.listen: off and no ingress or TCP routes")
 	}
 	ca, err := os.ReadFile(c.TLS.CA)
 	if err != nil {
@@ -106,7 +108,7 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 		defer image.Close()
 		// Pin the open executable, not the path a later install could replace.
 		path := fmt.Sprintf("/proc/self/fd/%d", image.Fd())
-		target, err := handoffTarget(image, self, version, controlVersion)
+		target, err := handoffTarget(image, self, version, controlVersion, child.Container.ID != "")
 		if err != nil {
 			return err
 		}
@@ -126,7 +128,7 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 	return runPart(ctx, c, version, "supervisor", nil, h)
 }
 
-func handoffTarget(image *os.File, self os.FileInfo, version, control string) (string, error) {
+func handoffTarget(image *os.File, self os.FileInfo, version, control string, attached bool) (string, error) {
 	fi, err := image.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0111 == 0 || os.SameFile(self, fi) {
 		return "", errors.New("expected a different installed executable")
@@ -136,7 +138,11 @@ func handoffTarget(image *os.File, self os.FileInfo, version, control string) (s
 		return "", errors.New("expected a different control version")
 	}
 	want := handoffStamp(fi, string(b))
-	stamp, err := os.ReadFile(control + ".handoff")
+	capability := ".handoff"
+	if attached {
+		capability = ".handoff-ctr"
+	}
+	stamp, err := os.ReadFile(control + capability)
 	if err != nil || string(stamp) != want {
 		return "", errors.New("control has not confirmed handoff support for this executable")
 	}

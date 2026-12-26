@@ -47,7 +47,8 @@ type launch struct {
 	// CPU and Memory are the instance's caps, in millicores and MiB, 0
 	// for none, for a runtime that takes them itself (Apple's container).
 	CPU, Memory    int
-	transfer       bool              // retain the log pipe for planned supervisor re-exec
+	transfer       bool // retain the log pipe for planned supervisor re-exec
+	attached       *attachedContainer
 	secretVersions map[string]uint64 // immutable after expansion, not part of the restart signature
 }
 
@@ -75,12 +76,13 @@ type Runtime interface {
 }
 
 type handle struct {
-	output *childOutput
-	cmd    *exec.Cmd
-	exited chan struct{}
-	code   int
-	signal func(syscall.Signal) error
-	kill   func()
+	output   *childOutput
+	attached *attachedContainer
+	cmd      *exec.Cmd
+	exited   chan struct{}
+	code     int
+	signal   func(syscall.Signal) error
+	kill     func()
 }
 
 // outputWait is how long a run's output is read for after it has exited,
@@ -311,7 +313,13 @@ func (c containerd) Start(l *launch) (*handle, error) {
 	}
 	// A container run as a numeric user gets the instance directory, as an
 	// exec run as a named one does, so it can read its secrets.
-	if uid, gid, ok := numericUser(l.User); ok && uid != os.Getuid() {
+	id := l.ID
+	if l.transfer {
+		if err := c.prepareAttached(l); err != nil {
+			return nil, err
+		}
+		id = l.attached.id
+	} else if uid, gid, ok := numericUser(l.User); ok && uid != os.Getuid() {
 		chownTree(l.Dir, uid, gid)
 		chownWorkspace(l, uid, gid)
 	}
@@ -347,7 +355,7 @@ func (c containerd) Start(l *launch) (*handle, error) {
 		args = append(args, "--cgroup", l.Cgroup.path(l.ID))
 	}
 	image := NormalizeImage(l.Image)
-	args = append(args, image, l.ID)
+	args = append(args, image, id)
 	if !l.Exec && len(l.Args) > 0 {
 		// ctr runs whatever follows the image as the whole process.
 		entry, err := c.entrypoint(image)
@@ -360,6 +368,9 @@ func (c containerd) Start(l *launch) (*handle, error) {
 	cmd := exec.Command(c.ctr, args...)
 	cmd.Stdout, cmd.Stderr = l.Stdout, l.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if l.transfer {
+		return startChild(cmd, l)
+	}
 	signal := func(cmd *exec.Cmd, sig syscall.Signal) error {
 		_, err := run(context.Background(), c.ctr, "-n", c.namespace, "tasks", "kill", "-s", sigName(sig), l.ID)
 		return err

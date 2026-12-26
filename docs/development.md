@@ -54,7 +54,13 @@ checks the [supervisor handoff](cluster.md#hand-off-one-running-service).
 The node test signals the supervisor helper during a watch, replaces the
 helper with exec and checks the same child's logs, exit, restart and stop.
 It uses an in-memory leader and tests the agent's descriptor protocol
-separately. To use real placement and a user change instead of a simulated
+separately. `TestContainerdHandoff` uses a fake attached `ctr`, simulated
+process records and cgroups. It checks refusal on identity changes,
+resumed signals, cleanup and the image GC hold. It doesn't exercise a
+real daemon or shim. Test those separately on a disposable Linux node
+before relying on a particular version of `ctr`.
+
+For exec, to use real placement and a user change instead of a simulated
 cgroup, run as root **only in a disposable Linux environment** with a
 writable cgroup v2 mount, `clone3`, `/bin/sh`, `mkfifo` and `nobody`:
 

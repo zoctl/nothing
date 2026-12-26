@@ -637,6 +637,10 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 		zone = dns.New(c.DNS.Domain, 0, c.DNS.SingleRoles...)
 		var rts []node.Runtime
 		rts, later = c.runtimes(ctx, logf)
+		// A nil list would make node.New auto-detect other runtimes.
+		if handoff != nil && len(rts) != 1 {
+			return errors.New("handoff runtime unavailable")
+		}
 		ncfg := node.Config{
 			Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
 			CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
@@ -780,6 +784,9 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 				// An older control can report a version but not accept the handoff flags.
 				if err := os.WriteFile(controlVersion+".handoff", []byte(handoffStamp(fi, version)), 0600); err == nil {
 					defer os.Remove(controlVersion + ".handoff")
+					if err := os.WriteFile(controlVersion+".handoff-ctr", []byte(handoffStamp(fi, version)), 0600); err == nil {
+						defer os.Remove(controlVersion + ".handoff-ctr")
+					}
 				}
 			}
 		}

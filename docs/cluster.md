@@ -164,12 +164,14 @@ As with `1`, allow for DNS and ingress interruptions. This mode doesn't use
 supervisor slots, download binaries or roll back a bad installation. If a
 node fails to come back, fix that node before the window closes or start a
 new Job after recovery.
+
 ## Hand off one running Service
 
 On a dedicated Linux split node, `-handoff web` lets the supervisor
-replace itself while keeping one `web` process. It stays the parent, with
-the same PID and the same pipe for stdout and stderr. This is a planned
-upgrade, not crash recovery. Try it on a disposable node first.
+replace itself while keeping one `web` process. It stays the parent of
+that process or its attached `ctr` client, with the same PID and log pipe.
+This is a planned upgrade, not crash recovery. Try it on a disposable
+node first.
 
 Set up the node **before** placing the Service. Use a root supervisor,
 cluster TLS without `plain` and the full node credential. Set
@@ -192,7 +194,19 @@ to moving it later. The supervisor owns `.logs` (0700), signals the main
 process and cleans up the leaf after exit. Use a fresh instance, not a
 work directory with logs owned by the workload.
 
-Use an always-restarting Service without sidecars, images, fetches,
+For a single foreground container instead, use `runtimes: [containerd]`
+and `containerd: {ctr: /usr/bin/ctr, namespace: web-only}`. Use an absolute
+path and a private namespace (a DNS label other than `default`, not
+`k8s.io`). Keep the containerd daemon, address and `ctr` unchanged across
+the upgrade. Reserve the node and namespace for this Service. Set
+`runtime: containerd`, a digest-pinned `image` (`@sha256:`) and a numeric
+non-root `user` such as `1001:1001`. The supervisor starts `ctr run --rm`
+with a fresh ID. Both supervisors must see just that container and one
+running task. They check the image, instance label, cgroup, task PID and
+start times of both task and client. Signals go through `ctr` to that ID.
+Record both PIDs before upgrading and compare them afterward.
+
+Use an always-restarting Service without sidecars, fetches,
 files, volumes, roles, workspace, deadline, preview, offline start or
 partition policy. Don't use `${...}` references, even for ports. The
 process can read `PORT_<NAME>` from its environment. Other unfinished
@@ -228,9 +242,13 @@ there's no automatic rollback. A changed assignment, child exit or lost
 leader can make the new supervisor exit before it reports or sweeps. The
 child may survive outside the systemd unit or lose its output reader.
 `Restart=always` then starts a **cold** supervisor, which can kill the
-child in the startup sweep and relaunch it. Keep the node cordoned on
-failure. Check the journal and cgroup before intervening; don't start a
-second copy or assume the old process is fenced.
+child in the startup sweep and relaunch it. In containerd handoff mode,
+a cold startup refuses to sweep if it can't confirm the namespace has
+no containers. A fresh handoff launch also waits for an empty namespace.
+Neither adopts an orphan by name. Keep the node cordoned on failure.
+Check the journal, `ctr -n web-only tasks ls`, containers and cgroup
+before intervening. Don't start a second copy or assume the old process
+is fenced.
 
 ## Try a supervisor once
 

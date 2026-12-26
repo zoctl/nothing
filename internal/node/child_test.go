@@ -229,6 +229,11 @@ func TestChildHandoff(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	n, in := handoffAssignment()
+	attached := os.Getenv("NOTHING_TEST_CHILD_CTR") == "1"
+	if attached {
+		n.Status.Runtimes = []string{spec.RuntimeContainerd}
+		in.Spec.Template.Run = attachedRun()
+	}
 	if real {
 		// Production exec has no stdin. Block in a shell builtin without
 		// leaving another process in the leaf during either inspection.
@@ -237,6 +242,11 @@ func TestChildHandoff(t *testing.T) {
 	}
 	w := Watch{Index: 10, Objects: []*spec.Object{n.Object(), in.Object()}}
 	a := handoffAgent(t, dir, &w)
+	if attached {
+		c := fakeAttached(t, dir)
+		a.cfg.Runtimes = []Runtime{c}
+		a.rts = map[string]Runtime{spec.RuntimeContainerd: c}
+	}
 	defer func() { cancel(); a.wg.Wait() }()
 	if real {
 		group := os.Getenv("NOTHING_TEST_CHILD_GROUP")
@@ -280,6 +290,11 @@ func TestChildHandoff(t *testing.T) {
 			func(v *Transfer) { v.Instance[0]++ },
 			func(v *Transfer) { v.Log.Inode++ },
 			func(v *Transfer) { v.Launch[0]++ },
+			func(v *Transfer) { v.Container.Started++ },
+			func(v *Transfer) { v.Container.ClientStarted++ },
+			func(v *Transfer) { v.Container.PID++ },
+			func(v *Transfer) { v.Container.Namespace = "other" },
+			func(v *Transfer) { v.Container.ID += "x" },
 		} {
 			bad := x
 			change(&bad)
@@ -304,6 +319,14 @@ func TestChildHandoff(t *testing.T) {
 		if h == nil || h.cmd.Process.Pid != x.PID || !ready {
 			t.Fatal("replaced live task")
 		}
+		if attached {
+			a.imgMu.Lock()
+			held := a.imgUse[imageKey(tk.rt, tk.run.Image)]
+			a.imgMu.Unlock()
+			if held != 1 || h.attached == nil || h.attached.id != x.Container.ID {
+				t.Fatal("lost image or attached handle")
+			}
+		}
 		if err := h.signal(syscall.SIGUSR1); err != nil {
 			t.Fatal(err)
 		}
@@ -319,6 +342,12 @@ func TestChildHandoff(t *testing.T) {
 		got := readLog(t, a, in.Name, "main")
 		if !strings.HasPrefix(got, fmt.Sprintf("before:%d\nafter:%d\nbefore:", x.PID, x.PID)) || r.status.Phase != spec.PhaseStopped || r.status.Restarts != 1 {
 			t.Fatalf("log %q phase %s restarts %d", got, r.status.Phase, r.status.Restarts)
+		}
+		if attached {
+			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if !strings.Contains(string(calls), "tasks kill -s SIGUSR1 "+x.Container.ID+"\n") || !strings.Contains(string(calls), "containers rm "+x.Container.ID+"\n") || strings.Count(string(calls), "run --rm ") != 2 {
+				t.Fatalf("unexpected ctr calls: %s", calls)
+			}
 		}
 		return
 	}
@@ -345,6 +374,12 @@ func TestChildHandoff(t *testing.T) {
 	a.mu.Unlock()
 	if !real {
 		pid := strconv.Itoa(a.running()[0].pid)
+		if attached {
+			for i, p := range []string{pid, "999999"} {
+				handoffFile(t, filepath.Join(a.cfg.Handoff.proc, p, "stat"), p+" (name ) with spaces) S "+strings.Repeat("0 ", 18)+strconv.Itoa(i+1))
+			}
+			pid = "999999"
+		}
 		id := "nothing-" + in.Name + "-main"
 		handoffFile(t, filepath.Join(a.cfg.Handoff.proc, pid, "cgroup"), "0::/n1/"+in.Name+"/"+id+"\n")
 		leaf := filepath.Join(base, in.Name, id)
@@ -356,6 +391,20 @@ func TestChildHandoff(t *testing.T) {
 			t.Fatal("transferred extra process")
 		}
 		handoffFile(t, filepath.Join(leaf, "cgroup.procs"), pid+"\n")
+		if attached {
+			for _, name := range []string{"label", "image", "id"} {
+				path := filepath.Join(dir, name)
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handoffFile(t, path, "other")
+				if a.handoff(ctx, 10) == nil {
+					t.Fatalf("ignored changed %s", name)
+				}
+				handoffFile(t, path, string(original))
+			}
+		}
 	}
 	a.cfg.Handoff.Replace = func(ctx context.Context, x Transfer) error {
 		return x.PassOutput(func(int) error { return syscall.Exec(filepath.Join(dir, "missing"), args, nil) })

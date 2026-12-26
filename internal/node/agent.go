@@ -55,7 +55,7 @@ type Config struct {
 	// It confirms that the local control process runs the installed file.
 	UpgradeIdle func() bool
 	FleetOnly   bool     // require an explicit maintenance cursor for the installed version
-	Handoff     *Handoff // optional planned supervisor replacement with one exec child
+	Handoff     *Handoff // planned supervisor replacement with one attached child
 	// AcceptTrial commits the supervisor slot before any work starts.
 	AcceptTrial          func(context.Context) error
 	ReportSecretVersions bool
@@ -363,6 +363,15 @@ func (a *Agent) Run(ctx context.Context) error {
 			return fmt.Errorf("supervisor trial: %w", err)
 		}
 	} else {
+		if a.cfg.Handoff != nil {
+			for _, rt := range a.runtimes() {
+				if c, ok := rt.(containerd); ok {
+					if err := c.requireEmpty(ctx); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		// Nothing runs here yet: what's in the cgroups is an earlier agent's.
 		a.cg.sweep()
 		if a.cfg.RequireEmptyCgroup {

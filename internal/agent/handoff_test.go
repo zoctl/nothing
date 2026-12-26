@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"strconv"
@@ -53,6 +54,25 @@ func TestHandoffConfig(t *testing.T) {
 	}
 }
 
+func TestHandoffContainerdConfig(t *testing.T) {
+	c := Config{TLS: &TLS{CA: write(t, "ca", "test")}, Token: "fixture", RequireEmptyCgroup: true, Runtimes: []string{"containerd"}, DNS: &Listen{Listen: "off"}}
+	if err := json.Unmarshal([]byte(`{"containerd":{"ctr":"/usr/bin/ctr","namespace":"isolated"}}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handoffConfig(&c); err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range []string{"", "k8s.io", "default", "../bad", "isolated"} {
+		c.Containerd.Namespace = ns
+		if ns == "isolated" {
+			c.Containerd.Ctr = "ctr"
+		}
+		if _, err := handoffConfig(&c); err == nil {
+			t.Fatal("allowed shared namespace or unpinned ctr")
+		}
+	}
+}
+
 func TestHandoffTarget(t *testing.T) {
 	control := write(t, "version", "v2")
 	old, err := os.Stat(control)
@@ -76,7 +96,7 @@ func TestHandoffTarget(t *testing.T) {
 		if err := os.WriteFile(control+".handoff", []byte(stamp), 0600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := handoffTarget(image, old, "v1", control)
+		got, err := handoffTarget(image, old, "v1", control, false)
 		if stamp == handoffStamp(fi, "v2") {
 			if err != nil || got != stamp {
 				t.Fatal("target refused", err)
@@ -85,10 +105,19 @@ func TestHandoffTarget(t *testing.T) {
 			t.Fatal("wrong image accepted")
 		}
 	}
-	if _, err := handoffTarget(image, fi, "v1", control); err == nil {
+	if _, err := handoffTarget(image, old, "v1", control, true); err == nil {
+		t.Fatal("accepted exec-only target for containerd")
+	}
+	if err := os.WriteFile(control+".handoff-ctr", []byte(handoffStamp(fi, "v2")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handoffTarget(image, old, "v1", control, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handoffTarget(image, fi, "v1", control, false); err == nil {
 		t.Fatal("same image")
 	}
-	if _, err := handoffTarget(image, old, "v2", control); err == nil {
+	if _, err := handoffTarget(image, old, "v2", control, false); err == nil {
 		t.Fatal("same version")
 	}
 }
