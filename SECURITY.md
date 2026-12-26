@@ -43,9 +43,15 @@ one before anything is made public. Only the latest release is fixed.
   run code or use Secrets. The grant doesn't pin what a workload fetches at runtime.
   Anyone with the credential can try over TLS until the version changes,
   the token expires (at most 15 minutes) or the grant is revoked.
-- [Operator roles](docs/cluster.md#operator-roles) restrict named observers
-  and promoters only. Without `operatorRolesFile` there's no per-token
-  revocation. With it, distribute revocations to every server, including
+- A [namespace administrator](docs/cli.md#administer-one-namespace) can
+  read member Services and deploy arbitrary code under their names. That
+  code can use Secrets, reach other workloads and take over a host. Trust
+  these operators like cluster administrators. Use a single reviewed
+  deployment instead when the recipient shouldn't choose the code.
+- [Operator roles](docs/cluster.md#operator-roles) are mandatory for
+  namespace administrators and optional for named observers and promoters.
+  Without `operatorRolesFile` there's no per-token revocation. With it,
+  distribute revocations to every server, including
   new and recovering ones. Use a different cluster token per cluster and
   after disaster recovery so credentials can't cross clusters.
 - `stageSigner` requires an independent package signature on the staging

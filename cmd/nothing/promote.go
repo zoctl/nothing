@@ -87,6 +87,28 @@ func deployService(ctx context.Context, out io.Writer, c *api.Client, args []str
 	_, err = fmt.Fprintf(out, "deployed %s generation %d\n", result.Ref, result.Generation)
 	return err
 }
+
+func mintAdmin(out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("admin mint", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var ns stringFlags
+	fs.Var(&ns, "n", "Service namespace")
+	ttl := fs.Duration("ttl", 5*time.Minute, "credential lifetime")
+	if len(args) == 0 || args[0] != "mint" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 || len(ns) != 1 {
+		return errors.New("usage: nothing admin mint -n NAMESPACE [-ttl 5m] NAME")
+	}
+	c, err := bearerClient("admin mint")
+	if err != nil {
+		return err
+	}
+	credential, err := server.NamespaceAdminToken(c.Token, fs.Arg(0), ns[0], *ttl)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, credential)
+	return err
+}
+
 func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("promoter mint", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

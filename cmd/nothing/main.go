@@ -52,6 +52,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing rollback KIND NAME [-to GEN [-uid U -version V]]   restore an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing canary check [-o json] ROUTE/UID/GENERATION   confirm one staged Route promotion
+  nothing admin mint -n NAMESPACE [-ttl 5m] NAME  administer Services in one namespace
   nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
   nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
   nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] NAME   delegate one Workflow start
@@ -251,6 +252,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return agent.RunPart(ctx, cfg, version, *part)
 	case "preempt":
 		return preemptCmd(ctx, out, args, bearerClient)
+	case "admin":
+		return mintAdmin(out, args)
 	case "promoter":
 		return mintPromoter(ctx, out, args)
 	case "deploy":
@@ -471,16 +474,16 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	case "token":
 		if len(args) == 2 && args[0] == "-run" {
 			tok := cli().Token
-			if tok == "" {
-				return errors.New("token -run: needs NOTHING_TOKEN or a readable agent token")
+			if !server.CanMint(tok) {
+				return errors.New("token -run: needs the cluster token")
 			}
 			fmt.Fprintln(out, server.RunToken(tok, args[1]))
 			return nil
 		}
 		if len(args) > 0 && args[0] == "-scrape" {
 			tok := cli().Token
-			if tok == "" {
-				return errors.New("token -scrape: needs NOTHING_TOKEN or a readable agent token")
+			if !server.CanMint(tok) {
+				return errors.New("token -scrape: needs the cluster token")
 			}
 			fmt.Fprintln(out, server.ScrapeToken(tok))
 			return nil
@@ -754,6 +757,9 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 	c, prefix, err := namespaceClient(ctx, c, ns)
 	if err != nil {
 		return err
+	}
+	if *watch && strings.HasPrefix(c.Token, api.NamespaceAdminPrefix) {
+		return errors.New("namespace administrator credentials do not support watches")
 	}
 	if len(ns) > 0 && len(rest) == 0 {
 		return errors.New("get -n requires services")

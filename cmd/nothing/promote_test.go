@@ -112,6 +112,52 @@ func TestNamespaceDeployCLI(t *testing.T) {
 	}
 }
 
+func TestNamespaceAdminCLI(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	t.Setenv("NOTHING_TOKEN", "test-key")
+	var out bytes.Buffer
+	for _, args := range []string{"mint ops", "mint -n blue -n red ops", "mint -n ../ ops", "mint -n blue bad/name", "mint -n blue -ttl 16m ops", "mint -n blue -ttl 1.5s ops"} {
+		if dispatch(t.Context(), &out, "admin", strings.Fields(args)) == nil || out.Len() != 0 {
+			t.Fatal("accepted", args)
+		}
+	}
+	if err := dispatch(t.Context(), &out, "admin", strings.Fields("mint -n blue -ttl 5m ops")); err != nil {
+		t.Fatal(err)
+	}
+	cred := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(cred, api.NamespaceAdminPrefix+"ops.") {
+		t.Fatal("wrong credential format")
+	}
+	out.Reset()
+	t.Setenv("NOTHING_TOKEN", cred)
+	for _, args := range [][]string{{"-run", "build"}, {"-scrape"}} {
+		if dispatch(t.Context(), &out, "token", args) == nil || out.Len() != 0 {
+			t.Fatal("derived credentials from a namespace grant")
+		}
+	}
+	calls := 0
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer "+cred || r.Method != "GET" || r.URL.Path != "/v1/namespaces/blue/objects/Service" || r.URL.Query().Get("index") != "0" {
+			t.Fatal("unexpected request")
+		}
+		fmt.Fprint(w, "[]")
+	})
+	c := &api.Client{Token: cred, Addrs: []string{"https://cluster", "http://other"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	if c.Do(t.Context(), "POST", "/v1/apply", nil, nil) == nil || calls != 0 {
+		t.Fatal("allowed mixed endpoints")
+	}
+	c.Addrs = c.Addrs[:1]
+	args := strings.Fields("services -n blue -o json")
+	if get(t.Context(), &out, c, append(args, "-w")) == nil || calls != 0 {
+		t.Fatal("allowed watch")
+	}
+	if err := get(t.Context(), &out, c, args); err != nil || calls != 1 {
+		t.Fatal("get", err, calls)
+	}
+}
+
 func TestNamespaceScaleCLI(t *testing.T) {
 	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
 	t.Setenv("NOTHING_CACERT", "")

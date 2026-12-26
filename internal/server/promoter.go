@@ -170,14 +170,17 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 
 func (g promotionGrant) bind(b *store.Batch) {
 	b.Approver = g.name
-	check := b.BeforeAppend
-	b.BeforeAppend = func() error {
+	b.BeforeAppend = expiryGuard(g.expires, b.BeforeAppend)
+}
+
+func expiryGuard(expires int64, check func() error) func() error {
+	return func() error {
 		if check != nil {
 			if err := check(); err != nil {
 				return err
 			}
 		}
-		if time.Now().Unix() >= g.expires {
+		if time.Now().Unix() >= expires {
 			return store.ErrConflict
 		}
 		return nil

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
 )
@@ -55,7 +57,7 @@ func validPermission(p string) bool {
 			return spec.ValidName(route, 63) == nil
 		}
 		return validObserverReads([]string{target})
-	case "promote":
+	case "promote", "admin":
 		return spec.ValidName(target, 63) == nil
 	case "run":
 		return spec.ValidName(target, spec.MaxWorkflowName) == nil
@@ -154,16 +156,19 @@ func (s *Server) operatorPolicy() func(*http.Request) (grant, error) {
 		return base
 	}
 	return func(r *http.Request) (grant, error) {
-		g, err := base(r)
-		if err != nil || g.observer == "" && g.promoter.name == "" {
+		credential, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		var g grant
+		var err error
+		if bearer && strings.HasPrefix(credential, api.NamespaceAdminPrefix) {
+			g, err = s.namespaceAdminPolicy(r, credential)
+		} else {
+			g, err = base(r)
+		}
+		name := cmp.Or(g.observer, g.promoter.name, g.admin.name)
+		if err != nil || name == "" {
 			return g, err
 		}
-		name := g.observer
-		if name == "" {
-			name = g.promoter.name
-		}
-		credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		// Both named formats have the same signed issue time field.
+		// All named formats have the same signed issue time field.
 		fields := strings.SplitN(credential, ".", 4)
 		if len(fields) != 4 {
 			return grant{}, errors.New("invalid operator credential")

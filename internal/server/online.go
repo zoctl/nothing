@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/raft"
 )
 
@@ -24,6 +25,9 @@ func ValidBackupToken(token string) bool {
 func ValidateBackup(token, digest, path string, secureServer bool) error {
 	if strings.HasPrefix(token, observerPrefix) {
 		return errors.New("an observer credential cannot be an agent token")
+	}
+	if strings.HasPrefix(token, api.NamespaceAdminPrefix) {
+		return errors.New("a namespace administrator credential cannot be an agent token")
 	}
 	if strings.HasPrefix(token, PromoterPrefix) {
 		return errors.New("a promoter credential cannot be an agent token")

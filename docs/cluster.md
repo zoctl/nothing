@@ -438,15 +438,18 @@ To restrict or revoke [named observers](api.md#named-observers) and
 [named promoters](api.md#named-promoters), put the same private file on
 every server and set `operatorRolesFile: /etc/nothing/operators` in
 each server's config. Requires TLS without `plain` and a cluster token.
-Restart each server once. Servers without this setting still accept
-signed grants without checking roles. The file isn't in Raft or backups.
-Install it before joining or recovering a server.
+Restart each server once. Without this setting, servers still accept
+signed observer and promoter grants without checking roles, but reject
+[namespace administrators](cli.md#administer-one-namespace). The file
+isn't in Raft or backups. Install it before joining or recovering a server.
 
 ```text
 role watch read/status read/events read/upgrade/status
 role deploy read/canary/web promote/web rollback/service/web rollback/route/web deploy/blue/web
 role build run/build stage
 role resize scale/blue/web
+role maintain admin/blue
+bind ops maintain 2026-01-01T00:00:00Z
 bind on-call watch 2026-01-01T00:00:00Z
 bind release deploy 2026-01-01T00:00:00Z
 bind ci build 2026-01-01T00:00:00Z
@@ -455,9 +458,12 @@ bind oncall resize 2026-01-01T00:00:00Z
 
 A role is a limit, not a credential. For example, `release` still needs
 an observer token for a specific canary revision and a separate promoter
-token for each reviewed step. Roles don't grant `apply`, Secret access,
-admin rights or access to the web console. The cluster token, legacy run
-and scrape tokens, workers and backups keep their separate permissions.
+token for each reviewed step. `admin/blue` requires a separate signed
+grant for `blue`, a configured namespace and `tuning.audit: true`.
+It permits repeated Service reads and applies, including arbitrary code
+that can use Secrets. Give it only to trusted administrators. No role
+opens the web console. The cluster token, legacy run and scrape tokens,
+workers and backups keep their separate permissions.
 
 - `role NAME PERMISSION ...` lists distinct permissions. The example uses
   all forms except `read/metrics` and `read/targets`. Use literal object
@@ -515,7 +521,8 @@ isn't tenant isolation: it doesn't restrict reads, Jobs, node placement or
 whoever holds the cluster token from deploying under a different name.
 `scalers` lists names eligible for a [single scale grant](cli.md#delegate-one-scale).
 `deployers` lists names eligible for [one reviewed Service update](cli.md#delegate-one-service-update).
-Neither list grants the other action. Omit both for quota alone. Use
+Neither list grants the other action or limits the separate `admin/blue`
+role. For quota alone omit both lists and leave `admin/blue` unbound. Use
 [`-n`](cli.md#select-a-service-namespace) to check membership on apply or filter reads.
 
 `maxReplicas` is required and limits the sum of desired replicas. An absent

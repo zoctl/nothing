@@ -123,5 +123,5 @@ for a server that doesn't answer a TLS handshake (never for one whose
 certificate is wrong). Once all have it, take `plain` out, again one at
 a time. Until then someone in the path can still make two nodes talk in
 the clear. Servers with `plain: true` refuse [named promoter](api.md#named-promoters)
-credentials for promotions, rollbacks and Workflow starts so they can't
-forward them over a cleartext connection.
+and [namespace administrator](api.md#namespace-administrators) credentials
+so they can't forward them over a cleartext connection.

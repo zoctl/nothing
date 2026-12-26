@@ -388,6 +388,9 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		for _, o := range objs {
 			res := ApplyResult{Ref: o.Ref(), Action: "created"}
 			cur := s.store.Get(o.Kind, o.Name)
+			if _, named := r.Context().Value(namespaceAdminKey{}).(namespaceAdmin); named && (!stageTarget(o) || cur != nil && !stageTarget(cur)) {
+				return nil, fmt.Errorf("%w: namespace administrators cannot apply managed Service %s", store.ErrConflict, o.Ref())
+			}
 			if cur != nil && !cur.PreviewUntil.IsZero() {
 				return nil, fmt.Errorf("%w: %s is a temporary preview", store.ErrConflict, o.Ref())
 			}

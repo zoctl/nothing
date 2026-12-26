@@ -23,6 +23,10 @@ func AccessPath(action, resource string) (string, error) {
 
 func accessTarget(action, resource string) (string, string) {
 	switch action {
+	case "admin":
+		if ns, ok := strings.CutPrefix(resource, "namespace/"); ok && spec.ValidName(ns, 63) == nil {
+			return "POST", "/v1/namespaces/" + ns + "/apply"
+		}
 	case "get":
 		if resource == "audit" || validObserverReads([]string{resource}) {
 			return "GET", "/v1/" + resource
@@ -128,6 +132,8 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !s.delegationTLS() && (strings.HasPrefix(token, PromoterPrefix) ||
 		strings.HasPrefix(token, observerPrefix) && leaderObserverPath(path)):
+		allowed = false
+	case q.Get("action") == "admin" && (!s.delegationTLS() || len(s.cfg.Namespaces[strings.TrimPrefix(q.Get("resource"), "namespace/")].Services) == 0):
 		allowed = false
 	case strings.HasPrefix(path, StagePath+"/") && s.cfg.StageSigner == nil:
 		allowed = false

@@ -274,6 +274,7 @@ func ScrapeToken(token string) string {
 type grant struct {
 	observer   string
 	promoter   promotionGrant
+	admin      namespaceAdmin
 	permission string
 	roles      *operatorRoles
 	runToken   bool
@@ -286,7 +287,7 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 	scrape := []byte("Bearer " + ScrapeToken(token))
 	return func(r *http.Request) (grant, error) {
 		auth := r.Header.Get("Authorization")
-		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) {
+		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) || strings.HasPrefix(auth, "Bearer "+api.NamespaceAdminPrefix) {
 			return grant{}, errors.New("invalid credentials")
 		}
 		if credential, ok := strings.CutPrefix(auth, "Bearer "); ok && strings.HasPrefix(credential, PromoterPrefix) {
@@ -354,6 +355,12 @@ func authorize(check func(*http.Request) (grant, error), h http.Handler) http.Ha
 			r = r.Clone(context.WithValue(ctx, auditActorKey{}, "promoter/"+g.promoter.name))
 			r.Header.Set("X-Nothing-By", "promoter "+g.promoter.name)
 			w.Header().Set("Cache-Control", "no-store")
+		} else if g.admin.name != "" {
+			ctx := context.WithValue(r.Context(), namespaceAdminKey{}, g.admin)
+			ctx = context.WithValue(ctx, operatorKey{}, g.roles)
+			r = r.Clone(context.WithValue(ctx, auditActorKey{}, "admin/"+g.admin.name))
+			r.Header.Set("X-Nothing-By", "admin "+g.admin.name)
+			w.Header().Set("Cache-Control", "no-store")
 		} else if g.runToken {
 			wf, _ := runTokenPath(r)
 			r = r.Clone(context.WithValue(r.Context(), auditActorKey{}, "run/"+wf))
@@ -403,7 +410,12 @@ func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, delegated := ctx.Value(promotionKey{}).(promotionGrant); delegated && s.cfg.OperatorRolesFile != "" {
+	_, delegated := ctx.Value(promotionKey{}).(promotionGrant)
+	admin, named := ctx.Value(namespaceAdminKey{}).(namespaceAdmin)
+	if named {
+		check = expiryGuard(admin.expires, check)
+	}
+	if named || delegated && s.cfg.OperatorRolesFile != "" {
 		roles, _ := ctx.Value(operatorKey{}).(*operatorRoles)
 		check, err = s.operatorGuard(roles, check)
 		if err != nil {

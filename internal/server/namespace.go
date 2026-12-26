@@ -59,12 +59,13 @@ func (ns Namespaces) Validate(token string, secureServer bool) error {
 	return nil
 }
 
-// Require explicit membership even on reads. The namespace is a guard for
-// administrators, not permission to deploy arbitrary code with a scoped token.
+// Require explicit membership even on reads, including cluster-token reads.
 func (s *Server) inNamespace(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ns, ok := s.cfg.Namespaces[r.PathValue("namespace")]
-		if !ok || r.TLS == nil || !s.delegationTLS() || !s.adminBearer(r) {
+		admin, named := r.Context().Value(namespaceAdminKey{}).(namespaceAdmin)
+		allowed := s.adminBearer(r) || named && admin.namespace == r.PathValue("namespace")
+		if !ok || r.TLS == nil || !s.delegationTLS() || !allowed {
 			writeErr(w, 403, errors.New("namespace not available"))
 			return
 		}

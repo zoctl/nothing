@@ -65,9 +65,14 @@ func validObserverReads(reads []string) bool {
 	return len(reads) != 0
 }
 
+// CanMint rejects recognizable scoped credentials. Only the server can
+// verify that a locally configured key is the actual cluster token.
+func CanMint(token string) bool { return clusterKey(token) }
+
 func clusterKey(token string) bool {
 	return token != "" && strings.TrimSpace(token) == token && !IsWorkerToken(token) && !strings.HasPrefix(token, BackupPrefix) &&
-		!strings.HasPrefix(token, "callback-v1.") && !strings.HasPrefix(token, observerPrefix) && !strings.HasPrefix(token, PromoterPrefix)
+		!strings.HasPrefix(token, "callback-v1.") && !strings.HasPrefix(token, observerPrefix) && !strings.HasPrefix(token, PromoterPrefix) &&
+		!strings.HasPrefix(token, api.NamespaceAdminPrefix)
 }
 
 func signObserver(token, name string, issued, expires int64) string {

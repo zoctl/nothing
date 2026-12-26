@@ -9,8 +9,8 @@ the answer's `X-Nothing-Index` is the next N.
 | --- | --- |
 | `GET /v1/auth/can-i` | [Check permissions](#check-permissions) for the supplied bearer over TLS |
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
-| `POST /v1/namespaces/{namespace}/apply` | Like apply, but all objects must be Services in the [namespace](cluster.md#service-namespaces). Cluster token over HTTPS. |
-| `GET /v1/namespaces/{namespace}/objects/Service`, `/Service/{name}` | Cluster token over HTTPS. List members with the usual selector and blocking query options or get one (404 for a nonmember). Unknown namespace returns 403. |
+| `POST /v1/namespaces/{namespace}/apply` | Like apply, but all objects must be Services in the [namespace](cluster.md#service-namespaces). HTTPS with the cluster token or a [namespace administrator](#namespace-administrators). |
+| `GET /v1/namespaces/{namespace}/objects/Service`, `/Service/{name}` | With the cluster token over HTTPS, list members with the usual selector and blocking query options or get one (404 for a nonmember). Unknown namespace returns 403. [Namespace administrators](#namespace-administrators) can make nonblocking reads only. |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
 | `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
@@ -157,6 +157,21 @@ set, named observers and promoters also need a current [role binding](cluster.md
 A revoked or unbound token gets `false` here and HTTP 401 on the actual
 request. A policy change while planning a write can return 409.
 
+## Namespace administrators
+
+A [namespace grant](cli.md#administer-one-namespace) signs the name,
+issue and expiry times and `admin/NAMESPACE` under the cluster token.
+Send the `namespace-admin-v1.` bearer over HTTPS only. Every request
+requires the matching operator role, configured namespace, audit enabled
+and no plain fallback. Followers forward writes with the original bearer.
+The leader checks policy again and checks expiry before appending.
+
+Outside `auth can-i`, only the three namespace endpoints above accept it.
+Use literal paths. GET allows `selector`, `index=0` and `wait` (ignored),
+each at most once. POST allows no query or `?dry=1`. Wrong paths,
+nonmember reads and invalid credentials return 401. A nonmember in a
+batch fails the whole apply with 400. A managed target returns 409.
+
 ## Named observers
 
 `nothing observer mint [-ttl 15m] [-allow READ,...] NAME` writes one bearer token to stdout.
@@ -255,7 +270,8 @@ Each record includes `index`, `time`, `actor`, `action` and `object`:
   changes). Only applied operations count, including successful operations
   in a partially rejected batch. `admin` means the shared credential,
   including trusted agents and the web UI, not an individual operator.
-  Scoped credentials use `promoter/NAME`, `worker/NODE` or `run/WORKFLOW`.
+  Scoped credentials use `admin/NAME`, `promoter/NAME`, `worker/NODE`
+  or `run/WORKFLOW`.
   `X-Nothing-By` isn't an identity. Internal writes use `controller`.
 - `kv` records `txn`, `grant` and `revoke` against `KV/cluster`. `changes`
   counts keys written or removed and leases granted or removed, not reads.

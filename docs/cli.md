@@ -193,6 +193,39 @@ return objects outside the group. An unknown namespace is an error. Neither
 command creates a namespace or changes ownership. Without `-n`, reads and
 writes stay cluster-wide. Quotas apply either way.
 
+## Administer one namespace
+
+Use this only for trusted administrators. The grant allows repeated
+reads, creates and updates, not just a reviewed change. The administrator
+can run arbitrary code, including code that reads Secrets or takes over a
+node. For a release handoff, prefer [one reviewed Service update](#delegate-one-service-update).
+
+Upgrade every server and the CLI first. Configure HTTPS without plain
+fallback, [namespace `blue`](cluster.md#service-namespaces),
+`tuning.audit: true` and an [operator role](cluster.md#operator-roles)
+binding `ops` to `admin/blue` on every server. With the cluster token,
+capture the grant locally and pass it privately:
+
+```sh
+grant=$(nothing admin mint -n blue -ttl 5m ops)
+```
+
+The lifetime defaults to five minutes (whole seconds, 1s to 15m).
+With the grant in `NOTHING_TOKEN` and only HTTPS servers configured:
+
+```sh
+nothing auth can-i admin namespace/blue &&
+  nothing get services -n blue &&
+  nothing apply -n blue -dry -f web.yaml
+```
+
+After reviewing the result, run `nothing apply -n blue -f web.yaml`.
+`-n` is required. No watches, deletion or cluster-wide API access. Applies
+must fit the namespace quotas and can't target Git-managed Services,
+previews, sets or generated objects. Check the dry run before applying:
+it doesn't lock the version. Audit records identify the credential as
+`admin/ops`. Revoking it doesn't stop workloads already deployed.
+
 ## Delegate one scale
 
 On a [namespaced Service](cluster.md#service-namespaces), an administrator
@@ -252,6 +285,7 @@ Even whitespace changes need a new digest. The spec must change. Success
 reports the committed generation, not rollout readiness. Check the Service
 before reissuing after a conflict or lost reply. With audit enabled the
 actor is `promoter/release`.
+
 ## Check permissions
 
 ```sh
@@ -270,6 +304,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | Action | Resource |
 | --- | --- |
 | `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
+| `admin` | `namespace/NAME` (Service administration with `-n`) |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (general apply) or `NAMESPACE/SERVICE/UID/VERSION/SHA256` ([one reviewed update](#delegate-one-service-update)) |
 | `scale` | `NAMESPACE/SERVICE/UID/VERSION/REPLICAS` (one checked scale) |
@@ -287,7 +322,7 @@ The [check](api.md#check-permissions) doesn't read the object or run the
 operation. It checks permission, not existence, manifest validity, node
 address conflicts or leader readiness. During rotation servers can disagree.
 Set `NOTHING_ADDR` to one trusted server at a time to check each. For
-named observers and promoters, the server checks both the token and any
+named credentials, the server checks the token and the applicable
 [operator role](cluster.md#operator-roles). Minting is offline and doesn't
 check the role.
 
