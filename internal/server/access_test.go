@@ -17,6 +17,10 @@ func TestAccessCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	promoter, err := PromoterToken(tok, "ci", "web", 41, 25, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
 	keys := filepath.Join(t.TempDir(), "keys")
 	replaceWorkerKeys(t, keys, workerLines(worker, "other"))
 	// No store, agent or Raft node: all the answers must come from policy alone.
@@ -39,6 +43,7 @@ func TestAccessCheck(t *testing.T) {
 		}
 	}
 	for _, op := range []string{
+		"promote route/web/41/25", "promote route/web/41/100", "promote route/web/42/25", "promote route/other/41/25",
 		"preempt instance/web-1",
 		"get status", "get targets", "get metrics", "get events", "get svc/web",
 		"get Secret/db", "reveal secret/db", "deploy service/web", "apply jobs/first",
@@ -50,6 +55,7 @@ func TestAccessCheck(t *testing.T) {
 		check(op, CallbackToken(worker, "alice"), false)
 		check(op, ScrapeToken(tok), op == "get targets" || op == "get metrics")
 		check(op, observer, op == "get status" || op == "get targets" || op == "get metrics")
+		check(op, promoter, op == "promote route/web/41/25")
 		check(op, RunToken(tok, "build"), op == "run workflow/build")
 		check(op, backup, op == "export snapshot")
 		check(op, worker, op == "heartbeat node/alice" || op == "report node/alice" || op == "watch assignments")

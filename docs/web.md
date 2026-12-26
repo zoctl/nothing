@@ -85,8 +85,10 @@ report. The six-second overview refresh doesn't replace your results. The
 - Cluster events on Overview shows the last 1024 [events](api.md#cluster-events)
   across the cluster, newest first. Events on an object filters that window
   by name and kind, including earlier lifetimes. Compare UIDs: a link opens
-  the current object, not the revision that generated the event. The console
-  needs the cluster token for this read. This isn't an audit log.
+  the current object, not the revision that generated the event. A delegated
+  [promotion](cli.md#delegate-one-promotion) shows the credential name next
+  to `canaryApproved`. The console needs the cluster token for this read.
+  This isn't an audit log.
 
 ## Backup drill report
 

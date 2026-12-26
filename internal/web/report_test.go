@@ -149,6 +149,7 @@ assert.match(pendingView([{object:"Service/web",detail:"<wait>"}]),/href="#Servi
 assert.match(dependenciesView({inputs:["Volume/<disk>"],primaryFor:[],canaryFor:[]}),/Volume\/&#60;disk&#62;/);
 const historyRows = [{object:"Service/web",type:"deleted",uid:"1"},{object:"Service/web",type:"created",uid:"9007199254740993"}];
 assert.match(eventView(historyRows),/created.*UID 9007199254740993.*deleted.*UID 1/);
+assert.match(eventView([{object:"Route/demo",type:"canaryApproved",approver:"<ci>"}]), /canaryApproved by &#60;ci&#62;/);
 assert.match(eventView([]),/No matching/);
 // A slow answer (or failure) from a closed dialog must not replace another report.
 const fields = {}, buttons = {replaceChildren(){}, append(){}}, title = {}, result = {};

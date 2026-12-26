@@ -36,13 +36,17 @@ func ObserverToken(token, name string, ttl time.Duration) (string, error) {
 
 func clusterKey(token string) bool {
 	return token != "" && strings.TrimSpace(token) == token && !IsWorkerToken(token) && !strings.HasPrefix(token, BackupPrefix) &&
-		!strings.HasPrefix(token, "callback-v1.") && !strings.HasPrefix(token, observerPrefix)
+		!strings.HasPrefix(token, "callback-v1.") && !strings.HasPrefix(token, observerPrefix) && !strings.HasPrefix(token, PromoterPrefix)
 }
 
 func signObserver(token, name string, issued, expires int64) string {
-	claims := fmt.Sprintf("%s%s.%d.%d", observerPrefix, name, issued, expires)
+	return signNamed(token, observerPrefix, name, "", issued, expires)
+}
+
+func signNamed(token, prefix, name, scope string, issued, expires int64) string {
+	claims := fmt.Sprintf("%s%s.%d.%d", prefix, name, issued, expires)
 	m := hmac.New(sha256.New, []byte(token))
-	m.Write([]byte("nothing " + claims))
+	m.Write([]byte("nothing " + claims + scope))
 	return claims + "." + hex.EncodeToString(m.Sum(nil))
 }
 
@@ -55,25 +59,30 @@ func observerName(r *http.Request, token, credential string, now int64) string {
 	default:
 		return ""
 	}
+	name, _ := verifyNamed(token, credential, observerPrefix, "", now, maxObserverTTL)
+	return name
+}
+
+func verifyNamed(token, credential, prefix, scope string, now int64, ttl time.Duration) (string, int64) {
 	if !clusterKey(token) || len(credential) > 192 {
-		return ""
+		return "", 0
 	}
 	fields := strings.Split(credential, ".")
 	if len(fields) != 5 || spec.ValidName(fields[1], 63) != nil {
-		return ""
+		return "", 0
 	}
 	issued, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil || issued <= 0 || issued > now {
-		return ""
+		return "", 0
 	}
 	expires, err := strconv.ParseInt(fields[3], 10, 64)
-	if err != nil || expires <= now || expires-issued > int64(maxObserverTTL/time.Second) {
-		return ""
+	if err != nil || expires <= now || expires-issued > int64(ttl/time.Second) {
+		return "", 0
 	}
 	// Rebuild the entire credential to require one canonical encoding.
-	want := signObserver(token, fields[1], issued, expires)
+	want := signNamed(token, prefix, fields[1], scope, issued, expires)
 	if !hmac.Equal([]byte(credential), []byte(want)) {
-		return ""
+		return "", 0
 	}
-	return fields[1]
+	return fields[1], expires
 }

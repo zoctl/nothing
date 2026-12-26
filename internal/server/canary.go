@@ -326,6 +326,9 @@ func (s *Server) handlePromote(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, http.StatusConflict, errors.New("no matching ready promotion; check the Route again"))
 		return
 	}
+	if g, ok := req.Context().Value(promotionKey{}).(promotionGrant); ok {
+		g.bind(b)
+	}
 	res, err := s.apply(req.Context(), b)
 	if err == nil {
 		err = res.Err()

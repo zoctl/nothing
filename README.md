@@ -93,7 +93,7 @@ other way.
 | [docs/network.md](docs/network.md) | the cluster's DNS zone, HTTP and gRPC ingress and local TCP routes |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups, growth limits and estimated hourly budgets |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |
-| [docs/api.md](docs/api.md) | every endpoint, the metrics and Prometheus discovery |
+| [docs/api.md](docs/api.md) | endpoints, scoped credentials, delegated promotions, events, metrics and Prometheus discovery |
 | [docs/development.md](docs/development.md) | building, releasing and where the code is |
 
 `examples/` has a service behind the ingress with a secret, a container

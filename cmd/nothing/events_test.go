@@ -11,6 +11,29 @@ import (
 	"github.com/zoctl/nothing/internal/api"
 )
 
+func TestEventsPromoter(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"object":"Route/web","type":"canaryApproved","approver":"release"}]`)
+	})
+	c := &api.Client{Addrs: []string{"https://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	for _, args := range [][]string{nil, {"-o", "json"}} {
+		var out bytes.Buffer
+		if err := events(t.Context(), &out, c, args); err != nil {
+			t.Fatal(err)
+		}
+		if len(args) == 0 {
+			if !strings.Contains(out.String(), "canaryApproved by release") {
+				t.Fatal(out.String())
+			}
+			continue
+		}
+		var rows []struct{ Approver string }
+		if json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].Approver != "release" {
+			t.Fatal(out.String())
+		}
+	}
+}
+
 func TestEventsCLI(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/v1/events" || r.URL.Query().Get("since") != "30m" || r.URL.Query().Get("object") != "Job/build" {

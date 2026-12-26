@@ -28,6 +28,10 @@ func accessTarget(action, resource string) (string, string) {
 		case "status", "metrics", "targets", "events":
 			return "GET", "/v1/" + resource
 		}
+	case "promote":
+		if path := promotionTarget(resource); path != "" {
+			return "POST", path
+		}
 	case "watch":
 		if resource == "assignments" {
 			return "GET", "/v1/watch"
@@ -101,6 +105,8 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 	target := &http.Request{Method: method, URL: &url.URL{Path: path, RawQuery: query}, TLS: r.TLS, Header: r.Header}
 	var allowed bool
 	switch {
+	case strings.HasPrefix(token, PromoterPrefix) && !s.promoterTLS():
+		allowed = false
 	case path == "/v1/snapshot":
 		allowed = s.snapshotAuthorized(target)
 	case IsWorkerToken(token):

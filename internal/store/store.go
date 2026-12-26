@@ -72,6 +72,8 @@ type Batch struct {
 	Ops    []Op      `json:"ops"`
 	Atomic bool      `json:"atomic,omitempty"`
 	Time   time.Time `json:"time"`
+	// Only authenticated manual promotions populate this event field.
+	Approver string `json:"approver,omitempty"`
 	// KV, when set, is a write to the KV space instead of objects.
 	KV *KVOp `json:"kv,omitempty"`
 	// BeforeAppend runs only on the leader against the applied prefix.
@@ -187,7 +189,7 @@ func (s *Store) Apply(index uint64, data []byte) any {
 		kind, name := op.ref()
 		before := s.objects[kind][name]
 		res.Objects[i] = s.write(index, b.Time, op)
-		s.events.record(index, b.Time, before, res.Objects[i])
+		s.events.record(index, b.Time, before, res.Objects[i], b.Approver)
 	}
 	if !failed {
 		res.Errors = nil

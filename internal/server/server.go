@@ -41,8 +41,9 @@ type Config struct {
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
 	// Scheme is http or https.
-	HTTP   *http.Client
-	Scheme string
+	HTTP          *http.Client
+	Scheme        string
+	PlainFallback bool // transport can retry in cleartext during a TLS migration
 	// CertEnds is when the certificate this server answers with ends,
 	// for its metrics; nil without TLS.
 	CertEnds func() time.Time
@@ -241,6 +242,7 @@ func ScrapeToken(token string) string {
 
 type grant struct {
 	observer string
+	promoter promotionGrant
 	runToken bool
 }
 
@@ -253,6 +255,9 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 		auth := r.Header.Get("Authorization")
 		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) {
 			return grant{}, errors.New("invalid credentials")
+		}
+		if credential, ok := strings.CutPrefix(auth, "Bearer "); ok && strings.HasPrefix(credential, PromoterPrefix) {
+			return promoterPolicy(r, token, credential, time.Now().Unix())
 		}
 		if strings.HasPrefix(auth, "Bearer "+observerPrefix) {
 			name := observerName(r, token, strings.TrimPrefix(auth, "Bearer "), time.Now().Unix())
@@ -277,8 +282,8 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 }
 
 // Auth accepts the cluster token, a scrape token for metrics and targets,
-// a workflow's run token to start its runs, or a named observer for three
-// TLS reads. WithWorkers and WithBackup handle their own credentials first.
+// a workflow's run token, a named observer for three TLS reads or a named
+// promoter for one TLS write. Workers and backups authenticate separately.
 func Auth(token string, h http.Handler) http.Handler {
 	check := apiPolicy(token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,6 +296,11 @@ func Auth(token string, h http.Handler) http.Handler {
 			r = r.Clone(r.Context())
 			r.Header.Del("Authorization")
 			r.Header.Set("X-Nothing-By", "observer "+g.observer)
+			w.Header().Set("Cache-Control", "no-store")
+		} else if g.promoter.name != "" {
+			// Followers must pass the credential on for leader verification.
+			r = r.Clone(context.WithValue(r.Context(), promotionKey{}, g.promoter))
+			r.Header.Set("X-Nothing-By", "promoter "+g.promoter.name)
 			w.Header().Set("Cache-Control", "no-store")
 		} else if g.runToken {
 			r = r.Clone(r.Context())

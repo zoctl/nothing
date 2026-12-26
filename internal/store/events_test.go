@@ -99,6 +99,26 @@ func TestEventsStatus(t *testing.T) {
 	}
 }
 
+func TestEventsApprover(t *testing.T) {
+	s := New()
+	o := obj(spec.KindRoute, "split", `{}`)
+	o.Status = json.RawMessage(`{"awaiting":25}`)
+	apply(t, s, 1, &Batch{Ops: []Op{Put(o)}, Approver: "ignored"})
+	apply(t, s, 2, &Batch{Ops: []Op{Status(o.Kind, o.Name, json.RawMessage(`{"phase":"observing","weight":25}`))}, Approver: "release"})
+	data, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := New()
+	if err := restored.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := restored.ClusterEvents()
+	if len(got) != 3 || got[0].Approver != "" || got[1].Type != "canaryApproved" || got[1].Approver != "release" || got[2].Approver != "" {
+		t.Fatal(got)
+	}
+}
+
 func TestEventsRingReplay(t *testing.T) {
 	a, b := New(), New()
 	// Give the two rings different physical layouts by restoring just one.

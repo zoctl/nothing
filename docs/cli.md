@@ -127,6 +127,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
 | `preempt` | `instance/NAME` (check or request a stop) |
+| `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |
 | `run` | `workflow/NAME` |
 | `reveal` | `secret/NAME` |
 | `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |
@@ -210,6 +211,33 @@ spec generation or current weight. The leader rechecks readiness and any
 commits just that step. Later automatic steps still run. If the command
 fails or loses its reply, check the Route again before deciding whether
 to retry. Never substitute a newer version without reviewing it.
+
+### Delegate one promotion
+
+After reviewing the offer, an administrator can give a person or CI job
+permission to approve just that step without giving it the cluster token.
+Mint locally with the cluster token after [switching all servers to TLS](tls.md#switch-a-running-cluster).
+Capture stdout privately, with shell tracing off.
+
+```sh
+approval=$(nothing promoter mint -route web -version 41 -weight 100 -ttl 5m release)
+```
+
+Pass only the resulting credential through a secret store. On the receiving
+side set `NOTHING_TOKEN` to that credential, configure the cluster CA and
+only HTTPS server addresses, then run:
+
+```sh
+nothing auth can-i promote route/web/41/100 &&
+  nothing promote web -version 41 -weight 100
+```
+
+Minting doesn't check the offer or contact a server. The name (`release`
+here) is a lower-case DNS label up to 63 characters. The lifetime defaults
+to `5m` and must be whole seconds from `1s` to `15m`. Keep clocks in sync.
+The credential can't read the Route. The administrator must check the result
+and review any new offer. [Cluster events](api.md#cluster-events) identify
+the credential, not the person who used it.
 
 ## Git drift
 

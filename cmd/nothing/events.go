@@ -42,7 +42,11 @@ func events(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	}
 	rows := [][]string{{"INDEX", "TIME", "OBJECT", "GENERATION", "EVENT"}}
 	for _, e := range list {
-		rows = append(rows, []string{strconv.FormatUint(e.Index, 10), e.Time.UTC().Format(time.RFC3339), e.Object, strconv.FormatUint(e.Generation, 10), e.Type})
+		event := e.Type
+		if e.Approver != "" {
+			event += " by " + e.Approver
+		}
+		rows = append(rows, []string{strconv.FormatUint(e.Index, 10), e.Time.UTC().Format(time.RFC3339), e.Object, strconv.FormatUint(e.Generation, 10), event})
 	}
 	return writeRows(out, rows)
 }

@@ -28,8 +28,8 @@ spec:
 func TestCanaryLeaderChange(t *testing.T) { testCanarySteps(t, false) }
 func TestCanaryManual(t *testing.T)       { testCanarySteps(t, true) }
 func testCanarySteps(t *testing.T, manual bool) {
-	ss, _ := cluster(t, 3)
-	s, _ := leader(t, ss)
+	ss, _ := clusterWithScheme(t, 3, "https")
+	s, follower := leader(t, ss)
 	post := func(path string, body any) {
 		t.Helper()
 		if rec := call(t, s, "POST", path, tok, body); rec.Code != 200 {
@@ -137,8 +137,17 @@ func testCanarySteps(t *testing.T, manual bool) {
 		promote(first.Version, 0, 400)
 		promote(first.Version, 25, 409)
 		promote(first.Version+1, 5, 409)
-		promote(first.Version, 5, 200)
-		promote(first.Version, 5, 409)
+		credential, err := PromoterToken(tok, "release", "split", first.Version, 5, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("https://example.com/v1/routes/split/promote/%d/5", first.Version)
+		if rec := call(t, follower, "POST", path, credential, nil); rec.Code != 200 {
+			t.Fatalf("forwarded promotion: %d", rec.Code)
+		}
+		if rec := call(t, s, "POST", path, credential, nil); rec.Code != 409 {
+			t.Fatalf("replayed promotion: %d", rec.Code)
+		}
 		observing := wait("gated", 5, true)
 		promote(observing.Version, 25, 409)
 		second := gate(5, 25)
@@ -178,6 +187,13 @@ func testCanarySteps(t *testing.T, manual bool) {
 		for _, e := range events {
 			if e.Object == "Route/split" {
 				counts[e.Type]++
+				want := ""
+				if e.Type == "canaryApproved" && counts[e.Type] == 1 {
+					want = "release"
+				}
+				if e.Approver != want {
+					t.Fatalf("wrong approver on %s", e.Type)
+				}
 			}
 		}
 		if counts["canaryApprovalNeeded"] != 4 || counts["canaryApproved"] != 3 || counts["canaryPromoted"] != 1 {

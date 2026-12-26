@@ -24,6 +24,11 @@ one before anything is made public. Only the latest release is fixed.
   metrics and scrape targets over TLS for up to an hour. Those responses
   include workload names and network addresses. Anyone with the bearer
   token can use that name until expiry. There's no per-token revocation.
+- A [named promoter](docs/cli.md#delegate-one-promotion) can approve one
+  exact Route version and weight over TLS for up to 15 minutes. Anyone
+  with the credential can try until the offer changes or the token expires.
+  There's no per-token revocation. Use a different cluster token per cluster
+  and after disaster recovery so credentials can't cross clusters.
 - An optional [backup credential](docs/cli.md#scheduled-backups) can export
   the whole Raft checkpoint over TLS. Secret values stay sealed, but KV,
   specs, outputs and other data can contain credentials in plaintext. Give

@@ -32,6 +32,7 @@ type eventRow struct {
 	UID        uint64    `json:"uid,string"`
 	Generation uint64    `json:"generation,string"`
 	Type       string    `json:"type"`
+	Approver   string    `json:"approver,omitempty"`
 }
 
 func events(c *api.Client) http.HandlerFunc {

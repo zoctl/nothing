@@ -156,6 +156,10 @@ func errCode(err error) int {
 // otherwise.
 func (s *Server) onLeader(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, scoped := r.Context().Value(promotionKey{}).(promotionGrant); scoped && !s.promoterTLS() {
+			writeErr(w, http.StatusForbidden, errors.New("promotion credentials require HTTPS servers"))
+			return
+		}
 		if s.raft.IsLeader() {
 			h(w, r)
 			return

@@ -22,6 +22,9 @@ func ValidBackupToken(token string) bool {
 // ValidateBackup rejects a scoped credential in place of the cluster key,
 // even on nodes where the snapshot endpoint is off.
 func ValidateBackup(token, digest string, secureServer bool) error {
+	if strings.HasPrefix(token, PromoterPrefix) {
+		return errors.New("a promoter credential cannot be an agent token")
+	}
 	if strings.HasPrefix(token, BackupPrefix) {
 		return errors.New("a backup credential cannot be an agent token")
 	}

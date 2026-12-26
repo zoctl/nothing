@@ -16,7 +16,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | |
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
-| `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Returns the new `weight`, or 409 for a stale or unready step. |
+| `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
 | `POST /v1/schedules/{name}/run` | |
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
@@ -142,6 +142,17 @@ out of logs and URLs. Apart from checking permissions, it allows `GET /v1/status
 string. No objects, Secrets, logs, events, watches or writes. The name
 identifies the credential, not the person holding it.
 
+## Named promoters
+
+A `promoter-v1.` bearer credential signs a name, issue and expiry times
+and the exact promotion path with HMAC-SHA256 under the cluster token.
+Apart from checking permissions it permits only that HTTPS POST. Use the
+literal path with decimal numbers without leading zeros, no query or body.
+A follower forwards the credential over HTTPS. The leader verifies it again
+and checks expiry before appending to Raft. Expiry doesn't cancel an entry
+already appended. A successful write changes the Route version, so replay
+can't advance it again. A stale offer requires fresh review and a new token.
+
 ## Cluster events
 
 `GET /v1/events` requires the full cluster bearer token, even on a server
@@ -171,8 +182,9 @@ entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
 `notReady`, `restarted`, Instance `preemptionRequested`, Node `pressureChanged`, rollout guard changes (`rolloutStarted`,
 `rolloutReady`, `rolloutIncomplete`, `rolledBack`), staged Route changes
 (`canaryStep`, `canaryApprovalNeeded`, `canaryApproved`, `canaryPromoted`,
-`canaryRolledBack`) and controller progress (`status`). A guarded rollback
-records both `spec` and `rolledBack` at the
+`canaryRolledBack`) and controller progress (`status`). Only a delegated
+`canaryApproved` event includes `approver`, the signed credential name.
+A guarded rollback records both `spec` and `rolledBack` at the
 new generation. Events use the batch timestamp and contain no specs,
 labels, Secret values, outputs or status messages.
 

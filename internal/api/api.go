@@ -114,6 +114,9 @@ func (c *Client) once(ctx context.Context, base, method, path string, body []byt
 	if err != nil {
 		return 0, err
 	}
+	if strings.HasPrefix(c.Token, "promoter-v1.") && req.URL.Scheme != "https" {
+		return 0, errors.New("promoter credentials require HTTPS")
+	}
 	if strings.HasPrefix(c.Token, "observer-v1.") && req.URL.Scheme != "https" {
 		return 0, errors.New("observer credentials require HTTPS")
 	}

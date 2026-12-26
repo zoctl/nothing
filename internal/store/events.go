@@ -20,6 +20,7 @@ type ClusterEvent struct {
 	UID        uint64    `json:"uid"`
 	Generation uint64    `json:"generation"`
 	Type       string    `json:"type"`
+	Approver   string    `json:"approver,omitempty"`
 }
 
 const keepClusterEvents = 1024
@@ -46,6 +47,9 @@ func (r *eventRing) add(e ClusterEvent) {
 	if !ok || !slices.Contains(spec.Kinds, kind) || len(name) > 63 || spec.ValidName(name, 63) != nil {
 		return
 	}
+	if kind != spec.KindRoute || e.Type != "canaryApproved" || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
+		e.Approver = ""
+	}
 	e.Time = e.Time.UTC()
 	if len(r.items) < keepClusterEvents {
 		r.items = append(r.items, e)
@@ -68,13 +72,13 @@ func (s *Store) ClusterEvents() ([]ClusterEvent, uint64) {
 	return s.events.list(), s.index
 }
 
-func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Object) {
+func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Object, approver string) {
 	o := after
 	if o == nil {
 		o = before
 	}
 	emit := func(typ string) {
-		r.add(ClusterEvent{Index: index, Time: at, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ})
+		r.add(ClusterEvent{Index: index, Time: at, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ, Approver: approver})
 	}
 	switch {
 	case before == nil:

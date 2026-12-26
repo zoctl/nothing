@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,11 +34,19 @@ func (m *mem) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("dial %s: connection refused", req.URL.Host)
 	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req.Clone(req.Context()))
+	req = req.Clone(req.Context())
+	if req.URL.Scheme == "https" {
+		req.TLS = &tls.ConnectionState{}
+	}
+	h.ServeHTTP(rec, req)
 	return rec.Result(), nil
 }
 
 func cluster(t testing.TB, n int) (map[string]*Server, *mem) {
+	return clusterWithScheme(t, n, "http")
+}
+
+func clusterWithScheme(t testing.TB, n int, scheme string) (map[string]*Server, *mem) {
 	m := &mem{h: map[string]http.Handler{}}
 	var peers []string
 	for i := 1; i <= n; i++ {
@@ -47,7 +56,8 @@ func cluster(t testing.TB, n int) (map[string]*Server, *mem) {
 	out := map[string]*Server{}
 	for _, id := range peers {
 		s, err := New(Config{ID: id, Peers: peers, Dir: filepath.Join(dir, id), Token: tok, HTTP: &http.Client{Transport: m},
-			Tick: 50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
+			Scheme: scheme,
+			Tick:   50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}

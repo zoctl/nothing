@@ -522,6 +522,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
 			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers, WorkerKeysFile: c.WorkerKeysFile,
+			PlainFallback:     plain,
 			BackupTokenSHA256: c.BackupTokenSHA256,
 		}
 		if tc != nil {

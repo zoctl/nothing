@@ -49,6 +49,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing delete KIND -l a=b             delete every object of the kind with the labels
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
+  nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
   nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
   nothing recommend [-interval 30s] [-count 20] [-o json] SERVICE   sample CPU and memory for sizing
@@ -198,8 +199,14 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return agent.RunPart(ctx, cfg, version, *part)
 	case "preempt":
 		return preemptCmd(ctx, out, args, bearerClient)
+	case "promoter":
+		return mintPromoter(ctx, out, args)
 	case "promote":
-		return promote(ctx, out, cli(), args)
+		c, err := bearerClient("promote")
+		if err != nil {
+			return err
+		}
+		return promote(ctx, out, c, args)
 	case "apply":
 		fs := flag.NewFlagSet("apply", flag.ExitOnError)
 		var fl files
