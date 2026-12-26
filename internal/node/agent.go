@@ -131,6 +131,7 @@ type Agent struct {
 	seenSpare            map[seenKey]seenObj       // the one before, to fill for the next
 	seenNodes, seenInsts int                       // how many of each the last watch had
 	offlinePlan          []byte                    // last durable assignments, watch goroutine only
+	trialFloor           uint64                    // quorum-confirmed before the first watch
 	upgradeWait          atomic.Value              // spec.IdleUpgrade; don't block heartbeats on a local check
 	lastCheckpoint       atomic.Pointer[time.Time] // nil until attempted, zero if deferred
 }
@@ -534,7 +535,7 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	var index, high uint64 // asked from; the last sync's
 	var stale time.Time    // since when the answers are older than high
 	var last []*spec.Object
-	var floor uint64 // unlike high this never falls on stale fallback
+	floor := a.trialFloor // unlike high this never falls on stale fallback
 	var refresh time.Duration
 	strictRouting := a.cfg.OnEndpoints != nil || a.cfg.Zone != nil && a.cfg.Zone.NeedsLeader()
 	var request <-chan os.Signal

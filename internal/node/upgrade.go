@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -22,7 +23,7 @@ func (a *Agent) noOfflinePlan() bool {
 }
 
 // confirmTrial probes bootstrap without reconciling the result. After
-// acceptance the normal watcher starts from scratch, not from this sample.
+// acceptance the normal watcher keeps only the confirmed index as a floor.
 func (a *Agent) confirmTrial(ctx context.Context) error {
 	if err := a.cg.checkEmpty(); err != nil {
 		return err
@@ -39,6 +40,20 @@ func (a *Agent) confirmTrial(ctx context.Context) error {
 	if len(view.live) != 0 {
 		return errors.New("unfinished or lost assignment")
 	}
+	// A leader isolated from the majority can still serve a bootstrap watch.
+	// Confirm that exact Node revision and recheck placements before promotion.
+	var raw json.RawMessage
+	path := "/v1/upgrade/trial/" + url.PathEscape(a.cfg.Name)
+	if err := a.cfg.API.DoWithin(ctx, 5*time.Second, http.MethodGet, path, nil, &raw); err != nil {
+		return errors.New("supervisor trial quorum check unavailable")
+	}
+	var check api.TrialCheck
+	if json.Unmarshal(raw, &check) != nil || check.Node != view.node.Name ||
+		check.UID != view.node.UID || check.Version != view.node.Version || check.WatchIndex < view.floor ||
+		!check.Cordoned || check.Assignments == nil || *check.Assignments != 0 {
+		return errors.New("supervisor trial could not confirm the same empty cordoned node")
+	}
+	a.trialFloor = check.WatchIndex
 	if err := a.cg.checkEmpty(); err != nil {
 		return err
 	}

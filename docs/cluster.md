@@ -356,8 +356,10 @@ Use cluster TLS without `plain`, the full node credential and
 `requireEmptyCgroup: true`. Keep the same config, node identity, cgroup,
 data and runtime paths across both versions. Verify both builds and keep
 a separate trusted copy of `nothing` as the launcher. The launcher and
-candidate must support slots. Neither the control service nor zgap manages
-these files.
+candidate must support slots. Upgrade every server to support the
+[trial check](api.md) before trying a new supervisor. An older
+server can reject the check, leaving the old slot in place. Neither the
+control service nor zgap manages these files.
 
 1. As the service user, make a persistent `0700` directory on an executable
    local filesystem with trusted parents, separate from the agent data and
@@ -391,14 +393,19 @@ always runs `current`, even if `attempt` remains. A missing or invalid
 limits if the unit won't restart.
 
 After listener setup, the candidate checks for an empty cgroup and no
-saved offline work. It requests a full leader watch (5s per server, 15s
-total), checks the cordon, address, previous runtimes and assignments,
-then checks the cgroup again. It doesn't sweep, heartbeat, replay an offline
-plan or reconcile this probe. This is a startup check, not a quorum lock or
-a reservation. On success it rechecks the running image, renames `attempt`
-to `current`, syncs the folder and starts normal operation with a fresh
-watch. The rename is the acceptance point. By default a hung candidate
-can block startup indefinitely.
+saved offline work. It requests a full leader watch and checks the cordon,
+address, previous runtimes and assignments. Then it asks the leader to
+confirm with a fresh quorum that the same Node revision is still cordoned
+and has no unfinished or lost assignments. Both requests share a 15s
+budget, with 5s per server per request. Loss of quorum fails the trial.
+This check doesn't reserve the node. Keep it cordoned through verification.
+
+The candidate checks the cgroup again. It doesn't sweep, heartbeat,
+replay an offline plan or reconcile the probe before acceptance. On success
+it rechecks the running image, renames `attempt` to `current`, syncs the
+folder and starts normal operation. Its first full watch must be at least
+as recent as the quorum check. The rename is the acceptance point. By
+default a hung candidate can block startup indefinitely.
 
 ### Bound a trial's startup checks
 

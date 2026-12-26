@@ -37,6 +37,17 @@ func CheckedRunPath(name string, uid, version uint64) (string, error) {
 	return fmt.Sprintf("/v1/workflows/%s/run/%d/%d", name, uid, version), nil
 }
 
+// TrialCheck confirms a bootstrap watch against a fresh quorum. An omitted
+// assignment count must never look like an empty node.
+type TrialCheck struct {
+	Node        string `json:"node"`
+	UID         uint64 `json:"uid"`
+	Version     uint64 `json:"version"`
+	WatchIndex  uint64 `json:"watchIndex"`
+	Cordoned    bool   `json:"cordoned"`
+	Assignments *int   `json:"assignments"`
+}
+
 // UpgradeNode is a leader's point-in-time view, not a restart grant.
 type UpgradeNode struct {
 	Node  *spec.Node `json:"node"`

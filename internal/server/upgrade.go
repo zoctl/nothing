@@ -7,6 +7,7 @@ import (
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
 )
 
 const upgradePath = "/v1/upgrade/status"
@@ -38,6 +39,67 @@ func (s *Server) handleUpgradeStatus(w http.ResponseWriter, r *http.Request, ter
 		return
 	}
 	writeJSON(w, index, rows)
+}
+
+func (s *Server) handleTrialCheck(w http.ResponseWriter, r *http.Request, term uint64, _ bool) {
+	name := r.PathValue("name")
+	if spec.ValidName(name, 63) != nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		writeErr(w, 400, errors.New("expected a node name without query parameters"))
+		return
+	}
+	objects, index := s.store.ListKinds(spec.KindNode, spec.KindInstance)
+	// The next watch tracks only these kinds. A global Raft index can be
+	// unreachable on an idle cluster, even after a successful quorum read.
+	floor := s.store.KindIndex(spec.KindNode, spec.KindInstance, spec.KindSecret, spec.KindConfig, spec.KindRoute)
+	if floor > index {
+		writeErr(w, 503, errors.New("retry supervisor trial check"))
+		return
+	}
+	result, err := trialCheck(name, objects)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, 404, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	if term != s.raft.ReadyTerm() || r.Context().Err() != nil {
+		writeErr(w, 503, errors.New("retry supervisor trial check"))
+		return
+	}
+	result.WatchIndex = floor
+	writeJSON(w, index, result)
+}
+
+func trialCheck(name string, objects map[string][]*spec.Object) (api.TrialCheck, error) {
+	var result api.TrialCheck
+	for _, o := range objects[spec.KindNode] {
+		if o.Name != name {
+			continue
+		}
+		n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
+		if err != nil || o.UID == 0 || o.Version == 0 {
+			return result, errors.New("invalid trial node")
+		}
+		result = api.TrialCheck{Node: name, UID: n.UID, Version: n.Version, Cordoned: n.Spec.Unschedulable}
+		break
+	}
+	if result.Node == "" {
+		return result, store.ErrNotFound
+	}
+	count := 0
+	for _, o := range objects[spec.KindInstance] {
+		in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
+		if err != nil || in.Spec.Node == "" || o.Version == 0 || o.UID == 0 {
+			return result, errors.New("invalid trial assignment")
+		}
+		if in.Spec.Node == name && !finished(&in.Status) {
+			count++
+		}
+	}
+	result.Assignments = &count
+	return result, nil
 }
 
 // Project only the fields the upgrade CLI uses. New Node fields must not

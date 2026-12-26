@@ -195,8 +195,71 @@ func TestUpgradeObserverScope(t *testing.T) {
 	}
 }
 
+func TestSupervisorTrialAssignments(t *testing.T) {
+	n := spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "n1", UID: 1, Version: 3}}
+	objects := map[string][]*spec.Object{spec.KindNode: {n.Object()}}
+	for _, phase := range []string{spec.PhaseLost, spec.PhaseRunning, spec.PhasePending, spec.PhaseStopped, spec.PhaseSucceeded, spec.PhaseFailed} {
+		for _, node := range []string{"n1", "n2"} {
+			in := spec.Instance{Meta: spec.Meta{Kind: spec.KindInstance, Name: node + "-" + phase, UID: 2, Version: 3}, Spec: spec.InstanceSpec{Node: node}, Status: spec.InstanceStatus{Phase: phase}}
+			objects[spec.KindInstance] = append(objects[spec.KindInstance], in.Object())
+		}
+	}
+	check, err := trialCheck("n1", objects)
+	if err != nil || check.Cordoned || check.Assignments == nil || *check.Assignments != 3 {
+		t.Fatal("count only unfinished and lost assignments on this node", err)
+	}
+	objects[spec.KindInstance][0].Spec = nil
+	if _, err := trialCheck("n1", objects); err == nil {
+		t.Fatal("incomplete view")
+	}
+}
+
+const trialURL = "https://example.com/v1/upgrade/trial/n1"
+
+func TestSupervisorTrialCheck(t *testing.T) {
+	ss, _ := clusterWithScheme(t, 3, "https")
+	s, f := leader(t, ss)
+	observer, err := ObserverToken(tok, "ops", time.Minute, "upgrade/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, auth string
+		want       int
+	}{
+		{trialURL, observer, 401}, {"/v1/upgrade/trial/n1", tok, 403}, {trialURL + "?extra=1", tok, 400}, {trialURL, tok, 404},
+	} {
+		if w := call(t, f, "GET", tc.path, tc.auth, nil); w.Code != tc.want {
+			t.Fatalf("got HTTP %d want %d", w.Code, tc.want)
+		}
+	}
+	if w := call(t, s, "POST", "/v1/nodes/n1/heartbeat", tok, `{"status":{"address":"private-address","runtimes":["exec"]}}`); w.Code != 200 {
+		t.Fatal("heartbeat", w.Code)
+	}
+	if w := call(t, s, "POST", "/v1/nodes/n1/spec", tok, `{"unschedulable":true}`); w.Code != 200 {
+		t.Fatal("cordon", w.Code)
+	}
+	n := s.store.Get(spec.KindNode, "n1")
+	results(t, call(t, s, "POST", "/v1/apply", tok, "kind: Config\nname: setup\nspec:\n  data: {key: value}\n"))
+	floor := s.store.KindIndex(spec.KindConfig)
+	results(t, call(t, s, "POST", "/v1/apply", tok, svc))
+	if floor <= n.Version || s.store.Index() <= floor {
+		t.Fatal("need distinct Node, watch and store indices")
+	}
+	for _, srv := range []*Server{s, f} {
+		w := call(t, srv, "GET", trialURL, tok, nil)
+		var got api.TrialCheck
+		dec := json.NewDecoder(w.Body)
+		dec.DisallowUnknownFields()
+		want := api.TrialCheck{Node: n.Name, UID: n.UID, Version: n.Version, WatchIndex: floor, Cordoned: true, Assignments: new(int)}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || dec.Decode(&got) != nil || !reflect.DeepEqual(got, want) {
+			t.Fatal("wrong trial projection", w.Code, got)
+		}
+	}
+}
+
 func TestUpgradeWithoutQuorum(t *testing.T) {
-	ss, _ := cluster(t, 3)
+	ss, _ := clusterWithScheme(t, 3, "https")
 	s, _ := leader(t, ss)
 	if rec := call(t, s, "POST", "/v1/nodes/n1/heartbeat", tok, `{"status":{"version":"v2"}}`); rec.Code != 200 {
 		t.Fatal(rec.Code)
@@ -208,6 +271,9 @@ func TestUpgradeWithoutQuorum(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	if rec := call(t, s, "GET", trialURL, tok, nil); rec.Code != 503 {
+		t.Fatalf("trial without quorum: %d", rec.Code)
 	}
 	if rec := call(t, s, "GET", "/v1/upgrade/status", tok, nil); rec.Code != 503 {
 		t.Fatalf("upgrade without quorum: %d", rec.Code)

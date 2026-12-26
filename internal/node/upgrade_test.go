@@ -317,7 +317,12 @@ func TestUpgradeIdleChecks(t *testing.T) {
 }
 
 func TestSupervisorTrial(t *testing.T) {
-	for _, tc := range []string{"offline", "unreachable", "timeout", "zero", "unchanged", "delta", "missing", "duplicate", "other address", "not cordoned", "lost runtime", "populated", "lost", "running", "write failed", "ok"} {
+	for _, tc := range []string{
+		"offline", "unreachable", "timeout", "zero", "unchanged", "delta", "missing", "duplicate",
+		"other address", "not cordoned", "lost runtime", "populated", "lost", "running", "no quorum",
+		"old server", "other node", "replacement", "new revision", "behind", "uncordoned", "placed",
+		"missing count", "stale watch", "failover", "write failed", "ok",
+	} {
 		t.Run(tc, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -353,12 +358,51 @@ func TestSupervisorTrial(t *testing.T) {
 				}
 				probe.Objects = append(probe.Objects, n.Object(), in.Object())
 				accepted := false
-				var attempts, watches, syncs int
+				var attempts, watches, checks, syncs int
 				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method != "GET" {
 						if !accepted {
 							t.Error("wrote before acceptance", r.URL)
 						}
+						return
+					}
+					if r.URL.RequestURI() == "/v1/upgrade/trial/n1" {
+						checks++
+						if watches != 1 || accepted {
+							t.Error("quorum check out of sequence")
+						}
+						check := api.TrialCheck{Node: n.Name, UID: n.UID, Version: n.Version, Cordoned: true, WatchIndex: 11, Assignments: new(int)}
+						switch tc {
+						case "failover":
+							if checks == 1 {
+								http.Error(w, "leader unavailable", 503)
+								return
+							}
+							if r.URL.Host != "other" {
+								t.Error("expected the next server")
+							}
+						case "no quorum":
+							http.Error(w, "unavailable", 503)
+							return
+						case "old server":
+							http.NotFound(w, r)
+							return
+						case "other node":
+							check.Node = "n2"
+						case "replacement":
+							check.UID++
+						case "new revision":
+							check.Version++
+						case "behind":
+							check.WatchIndex = 9
+						case "uncordoned":
+							check.Cordoned = false
+						case "placed":
+							*check.Assignments = 1
+						case "missing count":
+							check.Assignments = nil
+						}
+						json.NewEncoder(w).Encode(check)
 						return
 					}
 					watches++
@@ -386,9 +430,16 @@ func TestSupervisorTrial(t *testing.T) {
 					if !accepted {
 						t.Error("normal watch before acceptance")
 					}
+					if tc == "stale watch" && watches == 2 {
+						json.NewEncoder(w).Encode(Watch{Index: 10})
+						return
+					}
 					json.NewEncoder(w).Encode(Watch{Index: 11, Objects: []*spec.Object{n.Object()}})
 				})
 				a := upgradeAgent(t, h)
+				if tc == "failover" {
+					a.cfg.API.Addrs = append(a.cfg.API.Addrs, "http://other")
+				}
 				a.cfg.Address = "n1:4650"
 				a.cfg.UpgradeIdle = nil
 				a.cfg.RequireEmptyCgroup = true
@@ -421,9 +472,16 @@ func TestSupervisorTrial(t *testing.T) {
 					cancel()
 				}
 				err = a.Run(ctx)
-				if tc == "ok" {
-					if err != nil || !accepted || attempts != 1 || watches != 2 || syncs != 1 {
-						t.Fatalf("%v accepted=%v attempts=%d watches=%d syncs=%d", err, accepted, attempts, watches, syncs)
+				if tc == "ok" || tc == "stale watch" || tc == "failover" {
+					want, wantChecks := 2, 1
+					if tc == "stale watch" {
+						want++
+					}
+					if tc == "failover" {
+						wantChecks++
+					}
+					if err != nil || !accepted || attempts != 1 || checks != wantChecks || watches != want || syncs != 1 {
+						t.Fatalf("%v accepted=%v attempts=%d checks=%d watches=%d syncs=%d", err, accepted, attempts, checks, watches, syncs)
 					}
 				} else if err == nil || accepted || syncs != 0 || watches > 1 || (attempts == 1) != (tc == "write failed") || ctx.Err() != nil {
 					t.Fatalf("%v accepted=%v attempts=%d watches=%d syncs=%d", err, accepted, attempts, watches, syncs)

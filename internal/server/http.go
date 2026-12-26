@@ -135,6 +135,14 @@ func (s *Server) Handler() http.Handler {
 		}{st, ids})
 	})
 	mux.HandleFunc("GET "+upgradePath, s.onLeader(s.quorumRead(s.handleUpgradeStatus)))
+	trial := s.onLeader(s.quorumRead(s.handleTrialCheck))
+	mux.HandleFunc("GET /v1/upgrade/trial/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || !s.delegationTLS() || !s.adminBearer(r) {
+			writeErr(w, 403, errors.New("supervisor trial requires the cluster token and HTTPS without plain fallback"))
+			return
+		}
+		trial(w, r)
+	})
 	mux.HandleFunc("GET /v1/canary/{name}/{uid}/{generation}", s.onLeader(s.quorumRead(s.handleCanaryCheck)))
 	mux.HandleFunc("GET /v1/rotation/{name}/{version}", s.onLeader(s.quorumRead(s.handleRotation)))
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)

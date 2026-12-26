@@ -76,6 +76,9 @@ before relying on a particular version of `ctr`.
 [supervisor slots](cluster.md#try-a-supervisor-once). A local Unix datagram
 socket stands in for systemd. The timeout test kills a stuck shell and
 runs the launcher again. It doesn't exercise the service manager's timer.
+`go test ./internal/node ./internal/server -run 'TestSupervisorTrial|TestUpgradeWithoutQuorum'`
+checks the bootstrap watch, quorum loss, a changed Node or assignment,
+server failover and rejection of an older first watch after acceptance.
 
 On Linux, `go test ./internal/agent ./internal/node -run Rescue` checks
 [one-shot rescue](cluster.md#survive-one-supervisor-crash). `TestRescueGuard`
