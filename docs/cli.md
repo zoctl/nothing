@@ -1164,7 +1164,8 @@ finding with this option.
 
 This doesn't predict recovery or test application-level quorum. Use
 `nothing resilience --lose-domain rack=a` to try placing replacements
-for a particular loss.
+for a particular loss. Both checks are also in the
+[web simulator](web.md#simulate-node-loss).
 
 ### Check role DNS
 

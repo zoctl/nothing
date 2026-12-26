@@ -97,6 +97,44 @@ func TestSimulateLoss(t *testing.T) {
 	}
 }
 
+func TestSimulationWorstDomain(t *testing.T) {
+	data := map[string]string{
+		"/v1/status": `{"peers":["a:1","b:1","c:1"],"caught_up":true}`,
+		"/v1/objects/Node": `[
+ {"kind":"Node","name":"a","labels":{"rack":"private"},"status":{"address":"a:1","ready":true}},
+ {"kind":"Node","name":"b","labels":{"rack":"two"},"status":{"address":"b:1","ready":true}},
+ {"kind":"Node","name":"c","labels":{"rack":"three"},"status":{"address":"c:1","ready":true}},
+ {"kind":"Node","name":"d","status":{"address":"d:1","ready":true}}]`,
+		"/v1/objects/Service": `[{"kind":"Service","name":"db","spec":{"replicas":2,"minAvailable":2,"run":{"exec":"private"}}}]`,
+		"/v1/objects/Instance": `[
+ {"kind":"Instance","name":"db-1","owner":"Service/db","spec":{"node":"a","desired":"run"},"status":{"phase":"running","ready":true,"readySince":"2020-01-01T00:00:00Z"}},
+ {"kind":"Instance","name":"db-2","owner":"Service/db","spec":{"node":"b","desired":"run"},"status":{"phase":"running","ready":true,"readySince":"2020-01-01T00:00:00Z"}}]`,
+		"/v1/objects/Job": `[]`,
+	}
+	h := testHandler(func(r *http.Request) *http.Response {
+		body, ok := data[r.URL.Path]
+		if !ok || r.Method != "GET" {
+			t.Fatalf("unexpected upstream %s %s", r.Method, r.URL)
+		}
+		return answer(200, body)
+	})
+	check := func(code int, want string) {
+		t.Helper()
+		w := postSimulation(h, `{"worstDomain":"rack"}`, origin, "application/json")
+		body := strings.TrimSpace(w.Body.String())
+		if w.Code != code || body != want {
+			t.Fatalf("%d %s", w.Code, body)
+		}
+	}
+	check(200, `{"domains":3,"unlabeled":1,"services":1,"risks":[{"object":"Service/db","remaining":1,"required":2}]}`)
+	data["/v1/objects/Job"] = `[{"kind":"Job","name":"private","status":{"phase":"running","maintenance":{"target":"a","stage":"update","instance":"update-a"}}}]`
+	check(200, `{"domains":3,"unlabeled":1,"services":1,"risks":[{"object":"Raft","remaining":1,"required":2},{"object":"Service/db","remaining":0,"required":2}]}`)
+	data["/v1/objects/Job"] = `null`
+	check(502, "Job list unavailable")
+	data["/v1/status"] = `{"peers":["a:1"]}`
+	check(502, "Raft voters unavailable")
+}
+
 func TestSimulationSpareView(t *testing.T) {
 	testViews(t, `
 const assert = require("node:assert/strict");
@@ -139,6 +177,7 @@ dialog.open = true;
 const calls = [];
 api = async (path,body) => {
   calls.push([path,body]);
+  if (body.worstDomain) return {domains:3,unlabeled:1,services:2,risks:[{object:"Service/<db>",remaining:1,required:2}]};
   return {voters:3,readyVoters:2,quorum:2,services:[],unplaced:0,spare:{cpu:30,memory:10},
           domainNodes:["b","c"],unlabeled:["<d>"]};
 };
@@ -179,6 +218,21 @@ process.on("beforeExit", () => assert.ok(done));
   assert.equal(scenario.hidden,false);
   await run.onclick();
   assert.deepEqual(calls[1],["simulate",{nodes:["a"]}]);
+  assert.match(elements["#fields"].innerHTML,/Any one rack/);
+  domain.value = "rack";
+  minimum.value = "101";
+  domain.onchange();
+  assert.ok(minimum.disabled && disk.disabled && iops.disabled && scenario.hidden);
+  await run.onclick();
+  assert.deepEqual(calls[2],["simulate",{worstDomain:"rack"}]);
+  assert.match(impact.innerHTML,/Quorum retained.*1 of 2 Services.*missing label: 1.*Service\/&#60;db&#62;.*1 ready, need 2/);
+  assert.doesNotMatch(impact.innerHTML, /Minimum spare|<db>/);
+  assert.ok(minimum.disabled && !domain.disabled);
+  domain.value = "rack=east";
+  domain.onchange();
+  assert.ok(!minimum.disabled && !impact.innerHTML);
+  assert.match(worstDomainSummary({domains:1,services:0,risks:[{object:"Raft",remaining:0,required:2}]}),/Quorum at risk: 0 ready, need 2/);
+  assert.match(worstDomainSummary({domains:3,services:1,risks:null}),/0 of 1 Services/);
   done = true;
 })();
 `)
@@ -204,6 +258,7 @@ func TestSimulationBoundary(t *testing.T) {
 	for _, body := range []string{
 		`{}`, `{"nodes":[]}`, `{"nodes":["a","a"]}`, `{"nodes":["../x"]}`, `{"nodes":["a"],"reveal":true}`,
 		`{"nodes":["a"],"domain":"rack=east"}`, `{"domain":""}`, `{"domain":"rack="}`, `{"domain":"=east"}`,
+		`{"worstDomain":""}`, `{"worstDomain":"rack=east"}`, `{"worstDomain":"rack","nodes":[]}`, `{"worstDomain":"rack","domain":"rack=east"}`,
 		`{"domain":"rack"}`, `{"domain":"!rack=east"}`, `{"domain":123}`, valid + valid, strings.Repeat(" ", 64<<10) + valid,
 	} {
 		if w := postSimulation(h, body, origin, "application/json"); w.Code != 400 {

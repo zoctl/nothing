@@ -42,13 +42,18 @@ type serviceLoss struct {
 func simulate(c *api.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Nodes  []string
-			Domain *string
+			Nodes       []string
+			Domain      *string
+			WorstDomain *string
 		}
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		d.DisallowUnknownFields()
-		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || (req.Domain == nil && len(req.Nodes) == 0) {
+		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || (req.Domain == nil && req.WorstDomain == nil && len(req.Nodes) == 0) {
 			http.Error(w, "select nodes or a failure domain", http.StatusBadRequest)
+			return
+		}
+		if req.WorstDomain != nil && (req.Domain != nil || req.Nodes != nil || !spec.ValidLabelKey(*req.WorstDomain)) {
+			http.Error(w, "select one label key instead of nodes or a domain value", http.StatusBadRequest)
 			return
 		}
 		var key, value string
@@ -104,11 +109,13 @@ func simulate(c *api.Client) http.HandlerFunc {
 			Peers    []string
 			CaughtUp *bool `json:"caught_up"`
 		}
-		if err := c.DoWithin(ctx, 5*time.Second, "GET", "/v1/status", nil, &status); err != nil || len(status.Peers) == 0 || status.CaughtUp != nil && !*status.CaughtUp {
+		err := c.DoWithin(ctx, 5*time.Second, "GET", "/v1/status", nil, &status)
+		if err != nil || len(status.Peers) == 0 || status.CaughtUp != nil && !*status.CaughtUp ||
+			req.WorstDomain != nil && status.CaughtUp == nil {
 			http.Error(w, "Raft voters unavailable", http.StatusBadGateway)
 			return
 		}
-		ready, err := remainingVoters(status.Peers, v.Nodes, lost)
+		voters, err := remainingVoters(status.Peers, v.Nodes, lost)
 		if err != nil {
 			respond(w, nil, err)
 			return
@@ -121,8 +128,20 @@ func simulate(c *api.Client) http.HandlerFunc {
 			respond(w, nil, err)
 			return
 		}
+		quorum := len(status.Peers)/2 + 1
+		if req.WorstDomain != nil {
+			// Include maintenance exposure, as in doctor. A worst case for
+			// one Service need not be the worst case for another or Raft.
+			if err := simulationList(ctx, c, spec.KindJob, &v.Jobs); err != nil {
+				respond(w, nil, err)
+				return
+			}
+			v.Now = time.Now()
+			respond(w, v.DomainLoss(*req.WorstDomain, voters, quorum), nil)
+			return
+		}
 		out := lossReport{
-			Voters: len(status.Peers), ReadyVoters: ready, Quorum: len(status.Peers)/2 + 1,
+			Voters: len(status.Peers), ReadyVoters: len(voters), Quorum: quorum,
 			Services: []serviceLoss{},
 		}
 		if req.Domain != nil {
@@ -130,7 +149,7 @@ func simulate(c *api.Client) http.HandlerFunc {
 		}
 		v.Now = time.Now()
 		losses, spare := ctrl.SimulateRecovery(&v, req.Nodes)
-		if ready >= out.Quorum && status.CaughtUp != nil {
+		if out.ReadyVoters >= out.Quorum && status.CaughtUp != nil {
 			out.Spare = spare
 		}
 		for _, l := range losses {
@@ -147,15 +166,15 @@ func simulate(c *api.Client) http.HandlerFunc {
 
 // Missing and offline peers still count toward the majority required.
 // Learners aren't peers. A supervisor heartbeat alone can't cast a vote.
-func remainingVoters(peers []string, nodes map[string]*spec.Node, lost map[string]bool) (int, error) {
+func remainingVoters(peers []string, nodes map[string]*spec.Node, lost map[string]bool) ([]string, error) {
 	matched := make(map[string]bool, len(peers))
 	for _, addr := range peers {
 		if _, ok := matched[addr]; ok || addr == "" {
-			return 0, errors.New("invalid Raft voters")
+			return nil, errors.New("invalid Raft voters")
 		}
 		matched[addr] = false
 	}
-	ready := 0
+	var ready []string
 	for name, node := range nodes {
 		s := node.Status
 		seen, voter := matched[s.Address]
@@ -163,11 +182,11 @@ func remainingVoters(peers []string, nodes map[string]*spec.Node, lost map[strin
 			continue
 		}
 		if seen {
-			return 0, errors.New("multiple ready nodes for one voter")
+			return nil, errors.New("multiple ready nodes for one voter")
 		}
 		matched[s.Address] = true
 		if !lost[name] {
-			ready++
+			ready = append(ready, name)
 		}
 	}
 	return ready, nil

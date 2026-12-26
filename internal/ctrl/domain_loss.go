@@ -5,13 +5,16 @@ import "github.com/zoctl/nothing/internal/spec"
 // DomainRisk gives the lowest immediate availability across single-domain
 // losses. The worst domain need not be the same for two Services, or Raft.
 type DomainRisk struct {
-	Object              string
-	Remaining, Required int
+	Object    string `json:"object"`
+	Remaining int    `json:"remaining"`
+	Required  int    `json:"required"`
 }
 
 type DomainReport struct {
-	Domains, Unlabeled, Services int
-	Risks                        []DomainRisk
+	Domains   int          `json:"domains"`
+	Unlabeled int          `json:"unlabeled"`
+	Services  int          `json:"services"`
+	Risks     []DomainRisk `json:"risks"`
 }
 
 // DomainLoss counts voters and ready copies, not replacements. Pass the

@@ -236,10 +236,22 @@ can drop the field. Without a report, a running task's version is unknown.
 
 ## Simulate node loss
 
-From Overview or Nodes, choose Simulate node loss. Check individual
-nodes or choose a failure domain such as `rack=east`, then press
-Simulate. The listed nodes fail together in the estimate. The simulator
-never drains nodes, changes membership or writes to the cluster.
+From Overview or Nodes, choose Simulate node loss. The simulator never
+drains nodes, changes membership or writes to the cluster.
+
+Under Worst immediate loss, choose Any one rack or Any one node and
+press Simulate. This runs the same availability check as
+[`nothing doctor --failure-domain rack`](cli.md#doctor) or `--failure-domain name`.
+Raft can keep quorum while a Service falls below `minAvailable` (at least
+one ready copy). Each row shows that object's worst case, which can be a
+different rack for each Service. The check skips `every` and scaled-to-zero
+Services. It excludes ready nodes missing the label and nodes at risk from
+a maintenance update or reboot. It requires Raft catch-up status and a
+fresh read of Jobs. It doesn't try replacements or check spare capacity.
+
+To estimate recovery instead, check individual nodes or choose a specific
+domain such as `rack=east`, then press Simulate. The listed nodes fail
+together in the estimate.
 
 Each run reads nodes, Raft status, services and instances again. Those
 reads can span changes. Like `nothing resilience --lose-domain`, it

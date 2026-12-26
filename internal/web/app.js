@@ -1106,9 +1106,23 @@ function lossDomains(inventory) {
   }
   return [...domains].sort();
 }
+function worstDomainSummary({ domains, unlabeled, services, risks }) {
+  const raft = risks?.find((r) => r.object === "Raft");
+  const affected = (risks || []).filter((r) => r.object !== "Raft");
+  return (
+    `<h2 class="${raft ? "bad" : "ok"}">${raft ? `Quorum at risk: ${esc(raft.remaining)} ready, need ${esc(raft.required)}` : "Quorum retained for every single loss"}</h2>` +
+    `<p>${esc(domains)} domains checked. ${affected.length} of ${esc(services)} Services below their floor in the worst case.</p>` +
+    (unlabeled ? `<p class="warn">Ready nodes excluded for a missing label: ${esc(unlabeled)}</p>` : "") +
+    `<p class="sub">Each row assumes its own worst loss. No replacements. Nodes exposed to maintenance aren't counted as survivors.</p>` +
+    affected.map((r) => `<div class="item">${reportLink(r.object)} <span class="bad">${esc(r.remaining)} ready, need ${esc(r.required)}</span></div>`).join("")
+  );
+}
 function simulator() {
   const inventory = nodes();
-  const domains = lossDomains(inventory).map(
+  const values = lossDomains(inventory);
+  const keys = [...new Set(["name", ...values.map((v) => v.split("=", 1)[0])])];
+  const worst = keys.map((k) => `<option value="${esc(k)}">Any one ${esc(k === "name" ? "node (name)" : k)}</option>`);
+  const domains = values.map(
     (d) => `<option value="${esc(d)}">${esc(d)}</option>`,
   );
   const choices = inventory.map((n) => {
@@ -1119,7 +1133,10 @@ function simulator() {
     "Simulate node loss",
     `<p>Lose the selected nodes together or choose a failure domain by label. This estimate does not change the cluster.</p>
      <div class="row">
-       <label>Failure domain <select id="loss-domain"><option value="">Individual nodes</option>${domains.join("")}</select></label>
+       <label>Failure domain <select id="loss-domain"><option value="">Individual nodes</option>
+         <optgroup label="Worst immediate loss">${worst.join("")}</optgroup>
+         <optgroup label="Simulate replacements">${domains.join("")}</optgroup>
+       </select></label>
      </div>
      <fieldset><legend>Minimum spare (%)</legend><div class="row">
        <label>CPU and memory <input id="minimum-spare" type="number" min="1" max="100" step="1" placeholder="Off"></label>
@@ -1133,28 +1150,35 @@ function simulator() {
     domain = $("#loss-domain"),
     minimums = [$("#minimum-spare"), $("#minimum-disk"), $("#minimum-iops")],
     impact = $("#impact"),
+    worstCase = () => !!domain.value && !domain.value.includes("="),
     run = button("Simulate", async (id) => {
-      if (!minimums.every((input) => input.reportValidity())) return;
-      const request = domain.value
-        ? { domain: domain.value }
-        : { nodes: [...scenario.querySelectorAll(":checked")].map((x) => x.value) };
+      const immediate = worstCase();
+      if (!immediate && !minimums.every((input) => input.reportValidity())) return;
+      const request = immediate
+        ? { worstDomain: domain.value }
+        : domain.value
+          ? { domain: domain.value }
+          : { nodes: [...scenario.querySelectorAll(":checked")].map((x) => x.value) };
       scenario.disabled = domain.disabled = true;
       for (const input of minimums) input.disabled = true;
       impact.replaceChildren();
-      $("#result").textContent = "Checking placement...";
+      $("#result").textContent = immediate ? "Checking availability..." : "Checking placement...";
       try {
         const report = await api("simulate", request);
         if (id !== revision) return;
-        impact.innerHTML = lossSummary(report, ...minimums.map((input) => Number(input.value)));
+        impact.innerHTML = immediate
+          ? worstDomainSummary(report)
+          : lossSummary(report, ...minimums.map((input) => Number(input.value)));
         $("#result").textContent = "";
       } finally {
         scenario.disabled = domain.disabled = false;
-        for (const input of minimums) input.disabled = false;
+        for (const input of minimums) input.disabled = immediate;
       }
     });
   impact.before(run);
   domain.onchange = scenario.onchange = () => {
     scenario.hidden = !!domain.value;
+    for (const input of minimums) input.disabled = worstCase();
     run.disabled = !domain.value && !scenario.querySelector(":checked");
     impact.replaceChildren();
     $("#result").textContent = "";

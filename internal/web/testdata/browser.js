@@ -37,6 +37,9 @@
   window.onerror = (message) => fail(message);
   window.onunhandledrejection = (e) => fail(e.reason);
   window.fetch = async (path, options = {}) => {
+    if (path === "simulate" && options.method === "POST" && options.body === '{"worstDomain":"rack"}')
+      return Response.json({domains:1,unlabeled:0,services:1,risks:[
+        {object:"Raft",remaining:0,required:1},{object:"Service/web",remaining:0,required:1}]});
     if (path === "simulate" && options.method === "POST" && options.body === '{"domain":"rack=west"}')
       return Response.json({voters:1,readyVoters:0,quorum:1,unplaced:1,services:[],domainNodes:["a"]});
     if (!options.method && path.startsWith("logs/web-1?")) return new Response(time + " probe failed\n");
@@ -90,6 +93,11 @@
     await expect("#fields", "Changed");
     await close();
     await open("simulate");
+    el("#loss-domain").value = "rack";
+    el("#loss-domain").dispatchEvent(new Event("change"));
+    await click("#fields button.primary");
+    await expect("#impact", "Quorum at risk");
+    await expect('#impact a[href="#Service/web"]', "Service/web");
     el("#loss-domain").value = "rack=west";
     el("#loss-domain").dispatchEvent(new Event("change"));
     await click("#fields button.primary");
