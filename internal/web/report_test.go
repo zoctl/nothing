@@ -62,6 +62,66 @@ func TestReports(t *testing.T) {
 	}
 }
 
+func TestRotationReport(t *testing.T) {
+	const path = "/report/rotation/Secret/db?reveal=1"
+	secret := `{"kind":"Secret","name":"db","version":9007199254740993,"labels":{"private":"private"},"spec":{"data":{"private":"private"}}}`
+	instances := `[
+	  {"kind":"Instance","name":"z","spec":{"node":"a","template":{"env":{"X":"${secret.db.private}"},"sidecars":[{"name":"helper"}]}},
+	   "status":{"tasks":{"main":{"state":"running","secretVersions":{"db":9007199254740992,"private":1}},"helper":{"state":"running"}}}},
+	  {"kind":"Instance","name":"a","spec":{"node":"b","template":{"run":{"args":["${secret.db.private}"]},"sidecars":[{"name":"side","exec":"${secret.db.private}"}],"files":[{"content":"${secret.db.private}"}]}},
+	   "status":{"message":"private","tasks":{"main":{"state":"running","secretVersions":{"db":9007199254740993}},"side":{"state":"exited","secretVersions":{"db":987}}}}},
+	  {"kind":"Instance","name":"private","spec":{"template":{"run":{"args":["$${secret.db.private}","${config.db.private}","${secret.other.private}"]}}}},
+	  {"kind":"Instance","name":"private-done","spec":{"template":{"run":{"exec":"${secret.db.private}"}}},"status":{"phase":"succeeded"}}
+	]`
+	h := testHandler(func(r *http.Request) *http.Response {
+		if r.Method != "GET" {
+			t.Fatal("unexpected write")
+		}
+		switch r.URL.RequestURI() {
+		case "/v1/status":
+			return answer(200, `{"caught_up":true}`)
+		case "/v1/objects/Secret/db":
+			if secret == "" {
+				return answer(403, `{"error":"private"}`)
+			}
+			return answer(200, secret)
+		case "/v1/objects/Instance":
+			return answer(200, instances)
+		default:
+			t.Fatalf("unexpected rotation read %s", r.URL)
+		}
+		return nil
+	})
+	check := func(path string, code int) string {
+		t.Helper()
+		w := get(h, path)
+		text := w.Body.String()
+		if w.Code != code || strings.Contains(text, "private") || strings.Contains(text, "987") || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected rotation response (%d)", w.Code)
+		}
+		return text
+	}
+	text := check(path, 200)
+	for _, want := range []string{`"version":"9007199254740993"`, `"launch":"9007199254740992"`, "Same version", "Earlier version", "Launch version unknown", "Not reported running", "File reference"} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("expected one %s", want)
+		}
+	}
+	if strings.Count(text, `"instance":`) != 5 || strings.Index(text, "Instance/a") > strings.Index(text, "Instance/z") {
+		t.Fatal("wrong consumer list")
+	}
+	secret = `{"kind":"Secret","name":"db","version":1}`
+	if strings.Count(check(path, 200), "Newer than this read") != 2 {
+		t.Fatal("ignored skew between reads")
+	}
+	secret = `{"kind":"Secret","name":"wrong","version":1}`
+	check(path, 502)
+	secret = ""
+	check(path, 403)
+	check("/report/rotation/Config/db", 404)
+	check("/report/rotation/Secret/x%2fy", 404)
+}
+
 func TestReportViews(t *testing.T) {
 	testViews(t, `
 const assert = require("node:assert/strict");
@@ -71,6 +131,11 @@ objects.set(ref(worker),worker);
 assert.match(overview(), /Cluster events.*Pending work.*Capacity/);
 assert.match(detail(web), /Explain placement.*Dependencies.*Events/);
 assert.doesNotMatch(detail(worker), /Explain placement|Dependencies/);
+assert.match(detail({kind:"Secret",name:"db",spec:{}}), /Check rotation/);
+assert.doesNotMatch(detail(web), /Check rotation/);
+const rotation = rotationView({version:"9007199254740993",consumers:[{instance:"Instance/<x>",node:"a",task:"<side>",launch:"9007199254740992",detail:"Earlier version"}]});
+assert.match(rotation,/9007199254740993.*Instance\/&#60;x&#62;.*href="#Node\/a".*&#60;side&#62;.*9007199254740992.*Earlier version/);
+assert.match(rotationView({version:"2",consumers:[]}), /No references/);
 const tracked = {...web,labels:{gitset:"<prod>"},gitCommit:"abc<def>"};
 assert.match(detail(tracked), /Git set &#60;prod&#62;.*Commit <code>abc&#60;def&#62;/);
 assert.match(detail({...tracked,gitCommit:"",gitHold:true}), /No recorded commit.*Rollback paused sync/);

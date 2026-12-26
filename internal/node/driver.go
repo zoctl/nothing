@@ -46,7 +46,8 @@ type launch struct {
 	Cgroup *cgroup
 	// CPU and Memory are the instance's caps, in millicores and MiB, 0
 	// for none, for a runtime that takes them itself (Apple's container).
-	CPU, Memory int
+	CPU, Memory    int
+	secretVersions map[string]uint64 // immutable after expansion, not part of the restart signature
 }
 
 type mount struct {

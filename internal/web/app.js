@@ -477,6 +477,7 @@ function detail(o) {
   if (["Service", "Job", "Instance"].includes(k))
     actions += btn("logs", "Live logs", "primary") + btn("explain", "Explain placement");
   if (k === "Service") actions += btn("dependencies", "Dependencies");
+  if (k === "Secret") actions += btn("rotation", "Check rotation");
   actions += btn("events", "Events");
   if (["Schedule", "Workflow"].includes(k)) actions += btn("start", "Run now");
   if (
@@ -876,6 +877,22 @@ function dependenciesView(r) {
     group("Canary for", r.canaryFor)
   );
 }
+function rotationView(r) {
+  return (
+    `<p>Secret version ${esc(r.version)} · Updated ${esc(date(r.updated))}</p>` +
+    "<p>Last reported command and environment expansion on nonterminal Instances. " +
+    "A write can change the version without changing the value. Reports can lag and don't prove application reload.</p>" +
+    (r.consumers
+      .map(
+        (c) =>
+          `<div class="row item"><strong>${reportLink(c.instance)}</strong>` +
+          `<small>${reportLink("Node/" + c.node)}</small>` +
+          `<span>${esc(c.task || "Files")}${c.launch ? " · v" + esc(c.launch) : ""}</span>` +
+          `<small class="sub">${esc(c.detail)}</small></div>`,
+      )
+      .join("") || "No references in nonterminal Instances.")
+  );
+}
 function pendingView(rows) {
   return (
     rows
@@ -926,6 +943,7 @@ async function action(a) {
     name = ref(o);
   if (a === "explain") return showReport("Placement · " + name, "report/explain/" + name, placementView);
   if (a === "dependencies") return showReport("Dependencies · " + name, "report/dependencies/" + name, dependenciesView);
+  if (a === "rotation") return showReport("Rotation · " + name, "report/rotation/" + name, rotationView);
   if (a === "promote") {
     const version = o.version, weight = o.status.awaiting;
     modal(`Promote ${name} at version ${version}?`,

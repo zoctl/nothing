@@ -27,6 +27,7 @@ server: true
 tokenFile: `+tok+`
 runtimes: [exec, containerd]
 requireEmptyCgroup: true
+reportSecretVersions: true
 labels: {zone: a}
 `))
 	if err != nil {
@@ -34,6 +35,9 @@ labels: {zone: a}
 	}
 	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
 		t.Fatalf("%+v", c)
+	}
+	if !c.ReportSecretVersions {
+		t.Fatal("missing task Secret reporting")
 	}
 	if !c.RequireEmptyCgroup {
 		t.Fatal("missing cgroup startup check")

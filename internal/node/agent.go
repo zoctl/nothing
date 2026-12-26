@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,7 +49,8 @@ type Config struct {
 	InstalledVersion func(control string) string
 	// UpgradeIdle is set only on a split supervisor managed by a restarter.
 	// It confirms that the local control process runs the installed file.
-	UpgradeIdle func() bool
+	UpgradeIdle          func() bool
+	ReportSecretVersions bool
 
 	// Cgroup is where instances' cgroups go on Linux, like /nothing: a
 	// cgroup for the node in it, one for each instance in that. Empty
@@ -946,6 +948,11 @@ func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
 		r.mu.Lock()
 		withdrawn := r.leaving || r.isStopped()
 		finished := r.status.Terminal()
+		// A concurrent probe may have copied task status before a restart.
+		// Don't put its old launch versions back after the new ones.
+		if a.cfg.ReportSecretVersions {
+			st.Tasks = maps.Clone(r.status.Tasks)
+		}
 		r.mu.Unlock()
 		if finished || (withdrawn && (st.Ready || len(st.Roles) > 0)) {
 			return

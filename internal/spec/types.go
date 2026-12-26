@@ -501,6 +501,8 @@ type TaskStatus struct {
 	ExitCode int       `json:"exitCode,omitempty"`
 	Started  time.Time `json:"started,omitzero"`
 	Message  string    `json:"message,omitempty"`
+	// Secret object versions used for command and env expansion at start.
+	SecretVersions map[string]uint64 `json:"secretVersions,omitempty"`
 }
 
 // Terminal phases don't change again.

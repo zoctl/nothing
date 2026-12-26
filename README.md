@@ -87,7 +87,7 @@ other way.
 | [docs/tls.md](docs/tls.md) | the cluster CA, a node's certificate, switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, placement, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, build artifacts, push hooks, GitHub commit status and PR previews |
-| [docs/web.md](docs/web.md) | private operator UI, placement, events, health graphs, logs and changes |
+| [docs/web.md](docs/web.md) | private operator UI, placement, Secret rotation checks, events, health graphs, logs and changes |
 | [docs/cli.md](docs/cli.md) | the commands, Git drift and sync, autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups, growth limits and estimated hourly budgets |

@@ -26,6 +26,7 @@ import (
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/cloud"
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/dns"
 	"github.com/zoctl/nothing/internal/ingress"
 	"github.com/zoctl/nothing/internal/node"
@@ -114,6 +115,8 @@ type cluster struct {
 	api     *api.Client
 	groups  func(*spec.PoolSpec, map[string]string) (cloud.Group, error)
 	said    func(line string) // every server's log lines, when set
+
+	reportSecretVersions bool
 }
 
 func newCluster(t *testing.T, nServers int, nodes ...string) *cluster {
@@ -196,9 +199,10 @@ func (c *cluster) startNode(name string, labels map[string]string) {
 		Volumes: map[string]string{"data": filepath.Join(c.dir, name+"-data")}, Version: "test",
 		DataDir: filepath.Join(c.dir, name), API: &api.Client{Addrs: c.addrs(), HTTP: c.hc, Token: token},
 		Runtimes: []node.Runtime{node.ExecRuntime()}, Zone: run.zone, OnSync: run.router.Update,
-		HeartbeatEvery: 200 * time.Millisecond,
-		Check:          func(context.Context, *spec.Probe, string, int) error { return nil },
-		Logf:           func(f string, a ...any) { c.t.Logf(name+": "+f, a...) },
+		ReportSecretVersions: c.reportSecretVersions,
+		HeartbeatEvery:       200 * time.Millisecond,
+		Check:                func(context.Context, *spec.Probe, string, int) error { return nil },
+		Logf:                 func(f string, a ...any) { c.t.Logf(name+": "+f, a...) },
 	})
 	c.net.set(name+":4650", server.Auth(token, a.Handler()))
 	c.net.cut(name+":4650", false)
@@ -316,6 +320,49 @@ func (c *cluster) logs(instance string) string {
 		return err.Error()
 	}
 	return buf.String()
+}
+
+func TestSecretRotation(t *testing.T) {
+	c := newClusterWith(t, func(c *cluster) { c.reportSecretVersions = true }, 1, "n1")
+	const first = `kind: Secret
+name: db
+spec: {data: {used: one, other: old}}
+`
+	c.apply(first + `---
+kind: Service
+name: consumer
+spec:
+  run: {exec: 'sleep 60', env: {INPUT: '${secret.db.used}'}}
+  sidecars: [{name: peer, exec: 'sleep 60', env: {INPUT: '${secret.db.other}'}}]
+`)
+	c.ready("Service/consumer", 1, 1, 10*time.Second)
+	var initial uint64
+	check := func(changed bool) {
+		t.Helper()
+		c.eventually("task launch versions", 10*time.Second, func() error {
+			data, err := diagnostic.Read(t.Context(), c.api, "rotation", spec.KindSecret, "db")
+			if err != nil {
+				return err
+			}
+			r := data.(diagnostic.Rotation)
+			if len(r.Consumers) != 2 || r.Consumers[0].Task != "main" || r.Consumers[1].Task != "peer" || r.Consumers[1].Launch != r.Version {
+				return errors.New("waiting for sidecar launch")
+			}
+			if !changed {
+				if r.Consumers[0].Launch != r.Version {
+					return errors.New("waiting for main launch")
+				}
+				initial = r.Version
+			} else if r.Version <= initial || r.Consumers[0].Launch != initial {
+				return errors.New("main must keep its original launch version")
+			}
+			return nil
+		})
+	}
+	check(false)
+	// Only the sidecar expands the changed key.
+	c.apply(strings.Replace(first, "other: old", "other: new", 1))
+	check(true)
 }
 
 const web = `
@@ -704,6 +751,13 @@ func TestEtcd(t *testing.T) {
 			follower = id
 		}
 	}
+	// Applying the users Secret needs a quorum, not this particular follower.
+	c.eventually("follower has the etcd users", 5*time.Second, func() error {
+		if code, _ := c.get(follower, "/v1/objects/Secret/etcd-users"); code != http.StatusOK {
+			return fmt.Errorf("users lookup: HTTP %d", code)
+		}
+		return nil
+	})
 	cfg := server.EtcdConfig{Users: "etcd-users", Port: "2379"}
 	gl, gf := c.servers[leader].EtcdHandler(cfg), c.servers[follower].EtcdHandler(cfg)
 

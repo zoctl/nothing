@@ -83,6 +83,29 @@ report. The six-second overview refresh doesn't replace your results. The
   the current object, not the revision that generated the event. The console
   needs the cluster token for this read. This isn't an audit log.
 
+## Check Secret rotation
+
+Open a Secret and choose Check rotation. The report compares its current
+object version to the version each task last reported expanding at launch.
+It lists references in nonterminal Instances, including sidecars and tasks
+still waiting to start. Choose Refresh to read again. The reads can span
+changes. The report omits key names, values, templates and status messages.
+
+Set `reportSecretVersions: true` in the [agent config](cluster.md) on the
+nodes running those tasks to see launch versions. Upgrade servers and both
+agent parts first. Older agents reject unknown config keys and older servers
+can drop the field. Without a report, a running task's version is unknown.
+
+- Same version means the supervisor expanded that version in the command
+  or environment, including shared env before task overrides. It doesn't
+  prove that the application used it. Node reports can lag or be wrong.
+- Earlier version needn't mean a failed restart. Changing another key can
+  advance the object version without changing this task's command or env.
+  The version alone doesn't trigger a restart.
+- Files are separate. The report shows the reference, not the last render
+  or whether the application reloaded. Check the file's
+  [`onChange`](objects.md) policy and the application before retiring a credential.
+
 ## Simulate node loss
 
 From Overview or Nodes, choose Simulate node loss, check one or more

@@ -51,6 +51,19 @@ before checking names and generations. For JSON, including checked apply,
 send one ordinary Workflow per name. Each needs its own `expect` entry on
 checked apply.
 
+## Task launch versions
+
+With `reportSecretVersions: true` on a node, an Instance's
+`status.tasks.<task>.secretVersions` maps Secret object names to the numeric
+`version` used to expand that task's command and environment at launch.
+Compare only for a task reported running on a nonterminal Instance. The map
+has no Secret keys, values or digests. It doesn't cover rendered files.
+
+An absent entry is unknown. The map is omitted for a task that expands more
+than 16 distinct Secrets, or for all tasks if the Instance has more than 16
+tasks including `main`. These limits bound status size, not what can run.
+See [Check Secret rotation](web.md#check-secret-rotation) for interpretation.
+
 ## Checked apply
 
 Send an array of manifests and an `expect` entry for each `Kind/name`:

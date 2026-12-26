@@ -67,11 +67,13 @@ func Valid(cmd, kind, name string) bool {
 		return (kind == spec.KindService || kind == spec.KindJob || kind == spec.KindInstance) && spec.ValidName(name, 63) == nil
 	case "dependencies":
 		return kind == spec.KindService && spec.ValidName(name, 63) == nil
+	case "rotation":
+		return kind == spec.KindSecret && spec.ValidName(name, 63) == nil
 	}
 	return false
 }
 
-// Read returns []ctrl.NodeCapacity, []Wait, Placement or Dependencies.
+// Read returns []ctrl.NodeCapacity, []Wait, Placement, Dependencies or Rotation.
 // No partial results: missing claims could make a full node appear to fit.
 func Read(ctx context.Context, c *api.Client, cmd, kind, name string) (any, error) {
 	if !Valid(cmd, kind, name) {
@@ -85,6 +87,9 @@ func Read(ctx context.Context, c *api.Client, cmd, kind, name string) (any, erro
 	}
 	if !st.CaughtUp {
 		return nil, errors.New("server has not caught up")
+	}
+	if cmd == "rotation" {
+		return rotation(ctx, c, name)
 	}
 	var v ctrl.View
 	var err error

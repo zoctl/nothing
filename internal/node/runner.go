@@ -89,6 +89,11 @@ func newRunner(a *Agent, in *spec.Instance) *runner {
 	// syncs to come, and nothing may change it.
 	status := in.Status
 	status.Tasks = maps.Clone(in.Status.Tasks)
+	// Never attribute a previous supervisor's launches to this runner.
+	for name, ts := range status.Tasks {
+		ts.SecretVersions = nil
+		status.Tasks[name] = ts
+	}
 	return &runner{a: a, name: in.Name, uid: in.UID, gen: in.Spec.Generation, in: in, status: status,
 		dir:  filepath.Join(a.cfg.DataDir, "instances", in.Name),
 		done: make(chan struct{}), stopped: make(chan struct{}), reload: make(chan struct{}, 1),
@@ -540,7 +545,7 @@ func (r *runner) prepare(ctx context.Context, in *spec.Instance, runs []struct {
 func (r *runner) render(in *spec.Instance) ([]spec.File, error) {
 	var changed []spec.File
 	for _, f := range in.Spec.Template.Files {
-		content, err := spec.Expand(f.Content, r.lookup(in, nil))
+		content, err := spec.Expand(f.Content, r.lookup(in, nil, nil))
 		if err != nil {
 			return nil, fmt.Errorf("file %s: %w", f.Path, err)
 		}
@@ -628,7 +633,7 @@ func (r *runner) rerender(in *spec.Instance) {
 
 // lookup resolves ${...} for one run (nil: for files, where ports are the
 // main run's).
-func (r *runner) lookup(in *spec.Instance, rt Runtime) func(string) (string, bool) {
+func (r *runner) lookup(in *spec.Instance, rt Runtime, record map[string]uint64) func(string) (string, bool) {
 	if rt == nil {
 		rt = r.a.runtimeFor(&in.Spec.Template.Run)
 	}
@@ -636,8 +641,25 @@ func (r *runner) lookup(in *spec.Instance, rt Runtime) func(string) (string, boo
 	if rt != nil {
 		dirIn, hostNet = rt.Inside(r.dir)
 	}
+	// A watch replaces both maps together, never mutating the old pair.
+	// Use one pair for the entire launch, even across a concurrent rotation.
+	var values map[string]map[string]string
+	var versions map[string]uint64
+	if record != nil {
+		r.a.mu.Lock()
+		values, versions = r.a.values, r.a.seenVer
+		r.a.mu.Unlock()
+	}
 	return func(ref string) (string, bool) {
 		if kind, name, key, ok := spec.SourceOf(ref); ok {
+			if record != nil {
+				src := kind + "/" + name
+				v, found := values[src][key]
+				if found && kind == spec.KindSecret && len(record) <= maxLaunchSecrets {
+					record[name] = versions[src]
+				}
+				return v, found
+			}
 			return r.a.value(kind, name, key)
 		}
 		switch ref {
@@ -696,10 +718,18 @@ func listenPort(in *spec.Instance, name string, hostNet bool) (int, bool) {
 	return p, true
 }
 
+// Bound the extra status even with many sidecars sharing a large env.
+const maxLaunchSecrets = 16
+const maxReportingTasks = 16
+
 // launchFor builds what the runtime needs for one start of tk.
 func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	t := &in.Spec.Template
-	lookup := r.lookup(in, tk.rt)
+	var record map[string]uint64
+	if r.a.cfg.ReportSecretVersions && len(t.Sidecars) < maxReportingTasks {
+		record = make(map[string]uint64)
+	}
+	lookup := r.lookup(in, tk.rt, record)
 	dirIn, hostNet := tk.rt.Inside(r.dir)
 	env := map[string]string{
 		"NOTHING_INSTANCE": in.Name, "NOTHING_OWNER": in.Owner, "NOTHING_NODE": r.a.cfg.Name,
@@ -752,6 +782,9 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	}
 	l := &launch{ID: "nothing-" + in.Name + "-" + tk.name, Args: args, Image: tk.run.Image, Exec: tk.run.Exec != "", Env: env, Dir: r.dir,
 		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log, Cgroup: r.cg}
+	if len(record) > 0 && len(record) <= maxLaunchSecrets {
+		l.secretVersions = record
+	}
 	l.CPU, l.Memory = t.Resources.Caps()
 	if t.Workspace != "" {
 		l.Workspace = r.workspace(t.Workspace)
@@ -805,7 +838,10 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 			h, err = tk.rt.Start(l)
 		}
 		if err != nil {
-			r.setTask(tk.name, func(ts *spec.TaskStatus) { ts.State, ts.Message = "waiting", err.Error() })
+			r.setTask(tk.name, func(ts *spec.TaskStatus) {
+				ts.State, ts.Message = "waiting", err.Error()
+				ts.SecretVersions = nil
+			})
 			r.set(func(s *spec.InstanceStatus) { s.Message = tk.name + ": " + err.Error() })
 			if in.Spec.Restart == spec.RestartNever && tk.name == "main" {
 				exits <- exit{tk.name, -1, err.Error()}
@@ -831,7 +867,10 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		}
 		tk.h, tk.restarting = h, false
 		tk.mu.Unlock()
-		r.setTask(tk.name, func(ts *spec.TaskStatus) { ts.State, ts.Started, ts.Message = "running", started, "" })
+		r.setTask(tk.name, func(ts *spec.TaskStatus) {
+			ts.State, ts.Started, ts.Message = "running", started, ""
+			ts.SecretVersions = l.secretVersions
+		})
 		// Started at last: its earlier failure to start is no longer news
 		// (a ready instance kept "main: fork/exec ...: no such file" once
 		// the binary was back).
@@ -859,6 +898,7 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		}
 		r.setTask(tk.name, func(ts *spec.TaskStatus) {
 			ts.State, ts.ExitCode = "exited", code
+			ts.SecretVersions = nil
 			if oom != "" {
 				ts.Message = oom
 			}

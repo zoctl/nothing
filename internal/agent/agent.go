@@ -59,8 +59,9 @@ type Config struct {
 	Memory            int               `json:"memory,omitempty"` // MiB to offer; all when 0
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
-	Cgroup             string `json:"cgroup,omitempty"`
-	RequireEmptyCgroup bool   `json:"requireEmptyCgroup,omitempty"`
+	Cgroup               string `json:"cgroup,omitempty"`
+	RequireEmptyCgroup   bool   `json:"requireEmptyCgroup,omitempty"`
+	ReportSecretVersions bool   `json:"reportSecretVersions,omitempty"`
 	// Runtimes limits what runs here (exec, containerd, container); every
 	// one found when empty.
 	Runtimes   []string `json:"runtimes,omitempty"`
@@ -564,7 +565,8 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 			Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
 			CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
 			Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
-			RequireEmptyCgroup: c.RequireEmptyCgroup,
+			RequireEmptyCgroup:   c.RequireEmptyCgroup,
+			ReportSecretVersions: c.ReportSecretVersions,
 		}
 		if c.Cgroup == "off" {
 			ncfg.Cgroup = ""
