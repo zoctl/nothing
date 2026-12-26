@@ -375,14 +375,14 @@ func (s *Store) List(kind string, keep func(*spec.Object) bool) ([]*spec.Object,
 
 // ListKinds returns the requested lists at one applied index. Copy only
 // the pointers under the lock: the objects themselves are immutable.
-func (s *Store) ListKinds(kinds ...string) map[string][]*spec.Object {
+func (s *Store) ListKinds(kinds ...string) (map[string][]*spec.Object, uint64) {
 	out := make(map[string][]*spec.Object, len(kinds))
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, kind := range kinds {
 		out[kind] = slices.Clone(s.sorted[kind])
 	}
-	return out
+	return out, s.index
 }
 
 // Index is the last applied index.

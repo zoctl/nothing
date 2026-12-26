@@ -516,6 +516,9 @@ func (s *Server) checkPlacement(v *ctrl.View) error {
 			return store.ErrConflict
 		}
 	}
+	if v.ResourceMove && s.placementIndex() > v.Index {
+		return store.ErrConflict
+	}
 	return nil
 }
 

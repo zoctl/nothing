@@ -628,6 +628,17 @@ func (s *ServiceSpec) validate() error {
 		return errors.New("minAvailable must be between 0 and replicas")
 	}
 	surge, unavail, _ := s.RolloutPolicy()
+	if b := s.Rebalance; b != nil {
+		if b.MinGain < 1 || b.MinGain > 100 {
+			return errors.New("rebalance.minGain must be between 1 and 100 percentage points")
+		}
+		if r := s.Resources; s.Placement.Strategy != "balanced" || r == nil || r.CPU == 0 && r.Memory == 0 && !r.ReservesStorage() {
+			return errors.New("rebalance requires placement.strategy balanced and a resource reservation")
+		}
+		if s.Every || s.Stable || s.Offline || len(s.Volumes) != 0 || len(s.Roles) != 0 || s.Placement.FailureDomain != "" || surge < 1 {
+			return errors.New("rebalance requires fixed replicas and surge, without every, stable, offline, volumes, roles or failureDomain")
+		}
+	}
 	if surge < 0 || unavail < 0 {
 		return errors.New("rollout: surge and unavailable can't be negative")
 	}

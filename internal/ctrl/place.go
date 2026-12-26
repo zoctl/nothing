@@ -235,9 +235,13 @@ func (h *held) add(in *spec.Instance, owner string) {
 
 // usage is what the instances on one node hold.
 func (v *View) usage(node string) *held {
+	return v.usageExcept(node, nil)
+}
+
+func (v *View) usageExcept(node string, skip *spec.Instance) *held {
 	h := &held{}
 	for _, in := range v.Instances {
-		if in.Spec.Node == node {
+		if in != skip && in.Spec.Node == node {
 			h.add(in, "")
 		}
 	}
@@ -264,26 +268,37 @@ func (v *View) heldDomain(in *spec.Instance, key string) string {
 // Missing CPU or memory totals still fit but rank after known fractions.
 // Storage reservations already passed a positive offer check.
 func (h *held) resourceScore(n *spec.Node, r *spec.Resources, strategy string) float64 {
-	if r.CPU > 0 && n.Status.CPU <= 0 || r.Memory > 0 && n.Status.Memory <= 0 {
+	peak, ok := h.peak(n, r, 1)
+	if !ok {
 		return 2 // known scores are in [-1, 1]
-	}
-	var peak float64
-	if r.CPU > 0 {
-		peak = float64(h.cpu+r.CPU) / float64(n.Status.CPU)
-	}
-	if r.Memory > 0 {
-		peak = max(peak, float64(h.mem+r.Memory)/float64(n.Status.Memory))
-	}
-	if r.Disk > 0 {
-		peak = max(peak, float64(h.disk+int64(r.Disk))/float64(n.Status.Disk))
-	}
-	if r.IOPS > 0 {
-		peak = max(peak, float64(h.iops+int64(r.IOPS))/float64(n.Status.IOPS))
 	}
 	if strategy == "binpack" {
 		return -peak
 	}
 	return peak
+}
+
+// peak measures just the resources r reserves, with delta copies added
+// to or removed from this node. An unknown total can't justify a move.
+func (h *held) peak(n *spec.Node, r *spec.Resources, delta int) (float64, bool) {
+	if r.CPU > 0 && n.Status.CPU <= 0 || r.Memory > 0 && n.Status.Memory <= 0 ||
+		r.Disk > 0 && n.Status.Disk <= 0 || r.IOPS > 0 && n.Status.IOPS <= 0 {
+		return 0, false
+	}
+	var peak float64
+	if r.CPU > 0 {
+		peak = (float64(h.cpu) + float64(delta*r.CPU)) / float64(n.Status.CPU)
+	}
+	if r.Memory > 0 {
+		peak = max(peak, (float64(h.mem)+float64(delta*r.Memory))/float64(n.Status.Memory))
+	}
+	if r.Disk > 0 {
+		peak = max(peak, float64(h.disk+int64(delta)*int64(r.Disk))/float64(n.Status.Disk))
+	}
+	if r.IOPS > 0 {
+		peak = max(peak, float64(h.iops+int64(delta)*int64(r.IOPS))/float64(n.Status.IOPS))
+	}
+	return peak, true
 }
 
 // place picks a node for one more instance of owner and its ports. why

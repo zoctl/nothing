@@ -244,9 +244,9 @@ memory total ranks behind nodes that report it. Without a strategy or reservatio
 placement uses the usual instance counts. Limits and live usage don't affect
 that ranking.
 
-Placement never moves a running instance. Two things do, both the same
-way: an extra instance starts on the new node and the old one stops once
-it's ready.
+Placement by itself doesn't move running instances. A move to a preferred
+node or a load rebalance starts an extra instance on the new node and
+waits for it to be ready before stopping the old one.
 
 When every replica of a service with `prefer` is ready and one runs off
 the preferred nodes, and a preferred node that fits has been ready for 5
@@ -254,16 +254,48 @@ minutes, one moves there. That's at most once an hour unless a preferred node
 came back since, so a service that likes a spot machine returns to it
 after a preemption.
 
-The cluster also rebalances itself, so services spread out again after
-a lost node comes back or a new one joins. One of a service's
+By default, the cluster rebalances by instance count, so services spread
+out again after a lost node comes back or a new one joins. One of a service's
 instances moves to a node with two fewer of that service's instances, or
 one fewer and two fewer instances of services in all, that's been ready
 for 5 minutes and is as preferred. That happens one move at a time across
 the cluster, only while nothing else is changing. Services with
 `volumes`, whose data stays where it is, or with `surge: 0`, which
-can't run an extra one, never move this way. Load rebalancing counts
-instances, not resource reservations. It skips `every`, `stable` and Services
-with `failureDomain`.
+can't run an extra one, never move this way. Load rebalancing skips
+`every`, `stable` and Services with `failureDomain`.
+
+### Rebalancing by reservation
+
+Upgrade all servers first. Under `spec` on a stateless Service, set:
+
+```yaml
+placement: {strategy: balanced}
+resources: {cpu: 600}
+rebalance: {minGain: 10}
+```
+
+This replaces count-based load balancing for this Service. `minGain` is
+1 to 100 percentage points. Compare the source's highest reserved fraction
+with the higher of the two nodes' fractions after the move. For example,
+moving 600 millicores between two 4-core nodes at 90% and 50% leaves them
+at 75% and 65%. The gain is 15 points, so the move qualifies. Only the
+resources the replica reserves count, not live usage. Both nodes must
+report those capacities.
+
+Use fixed replicas, a positive surge and at least one reservation. Don't
+combine this with `every`, `stable`, `offline`, `volumes`, `roles` or
+`failureDomain`. The destination must have fewer replicas, be as preferred,
+meet placement requirements and have been ready for five minutes. The
+controller skips previews, Git holds, canary pairs and unresolved rollout
+guards. It starts one move on a quiet pass, not during maintenance or while
+work waits for placement. It waits an hour between attempts per Service.
+
+`status.movingFrom` and `status.moving` name the original and the extra.
+The leader checks fresh heartbeats, fit and gain again before retiring the
+original, respecting `minReady` and `minAvailable`. If the move no longer
+qualifies or the extra isn't ready after five minutes plus `minReady`, it
+cancels the extra once the originals are healthy. A spec change or replica
+loss hands the Service back to ordinary reconciliation.
 
 ### Node pressure
 

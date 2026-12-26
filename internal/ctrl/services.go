@@ -37,9 +37,13 @@ func servicePriority(s *spec.Service) int {
 	return 0
 }
 
-func services(v *View) {
+func services(v *View) (candidates []*spec.Service) {
 	for _, name := range v.serviceOrder() {
 		s := v.Services[name]
+		before := s.Status
+		if before.MovingFrom != "" && (before.Generation != s.Generation || s.Spec.Rebalance == nil) {
+			s.Status.MovingFrom, s.Status.Moving = "", ""
+		}
 		var msg string
 		switch {
 		case s.Spec.Every:
@@ -55,13 +59,18 @@ func services(v *View) {
 			}
 			msg += b.blocked
 		}
-		v.serviceStatus(s, msg)
+		v.serviceStatus(s, before, msg)
+		if s.Spec.Rebalance != nil && spec.RolloutReady(s) && s.Status.Moving == "" && v.Now.Sub(s.Status.Moved) >= moveEvery {
+			candidates = append(candidates, s)
+		}
 	}
+	return candidates
 }
 
-func (v *View) serviceStatus(s *spec.Service, msg string) {
+func (v *View) serviceStatus(s *spec.Service, before spec.ServiceStatus, msg string) {
 	_, _, minReady := s.Spec.RolloutPolicy()
-	st := spec.ServiceStatus{Guard: s.Status.Guard, Generation: s.Generation, Message: msg, Moving: s.Status.Moving, Moved: s.Status.Moved}
+	st := spec.ServiceStatus{Guard: s.Status.Guard, Generation: s.Generation, Message: msg,
+		Moving: s.Status.Moving, MovingFrom: s.Status.MovingFrom, Moved: s.Status.Moved}
 	for _, in := range v.owned(s.Ref()) {
 		if !live(in) {
 			continue
@@ -74,7 +83,7 @@ func (v *View) serviceStatus(s *spec.Service, msg string) {
 			st.Updated++
 		}
 	}
-	if st != s.Status {
+	if st != before {
 		s.Status = st
 		save(v, s)
 	}
@@ -100,6 +109,15 @@ func (v *View) replicas(s *spec.Service) string {
 		} else {
 			old = append(old, in)
 		}
+	}
+	if s.Status.MovingFrom != "" {
+		// Only the resource pass may retire the selected copy. A loss or
+		// drain during the surge gives control back to ordinary replacement.
+		if len(old) == 0 && len(cur) == n+1 && slices.Contains(cur, v.Instances[s.Status.MovingFrom]) && slices.Contains(cur, v.Instances[s.Status.Moving]) {
+			v.finishResourceMove(s, minReady)
+			return ""
+		}
+		s.Status.MovingFrom, s.Status.Moving = "", ""
 	}
 	msg := ""
 	// Start new instances while there's room under replicas + surge.
@@ -146,7 +164,7 @@ func (v *View) replicas(s *spec.Service) string {
 	}
 	if len(old) == 0 && msg == "" {
 		in := v.moveToPreferred(s, cur, n, minReady)
-		if in == nil && len(cur) == n {
+		if in == nil && len(cur) == n && s.Spec.Rebalance == nil {
 			in = v.rebalance(s, cur, minReady)
 		}
 		if in != nil {
@@ -256,6 +274,28 @@ func (v *View) moveToPreferred(s *spec.Service, cur []*spec.Instance, n int, min
 	return in
 }
 
+// A load move must stay in the same preference tier and never undo
+// a matching affinity. A preferred node's return is handled separately.
+func (v *View) movePreference(p *spec.Placement) func(string, string) bool {
+	preferred := func(name string) bool {
+		n := v.Nodes[name]
+		return len(p.Prefer) > 0 && n != nil && p.Prefer.Matches(NodeLabels(n))
+	}
+	a := p.Affinity
+	var neighbors map[string]bool
+	if a != nil {
+		neighbors = map[string]bool{}
+		for _, in := range v.owned(spec.KindService + "/" + a.Service) {
+			if live(in) {
+				neighbors[in.Spec.Node] = true
+			}
+		}
+	}
+	return func(from, to string) bool {
+		return preferred(from) == preferred(to) && (a == nil || neighbors[from] != (a.Mode == "near") || neighbors[to] == neighbors[from])
+	}
+}
+
 // rebalance starts one extra instance of s where it evens the nodes out,
 // as moveToPreferred does for a preferred node: the extra one takes over
 // by surge, and the stop order picks the one it relieves. It goes to a
@@ -285,35 +325,16 @@ func (v *View) rebalance(s *spec.Service, cur []*spec.Instance, minReady time.Du
 	for _, in := range cur {
 		sib[in.Spec.Node]++
 	}
-	prefer := s.Spec.Placement.Prefer
-	preferred := func(node string) bool {
-		nd := v.Nodes[node]
-		return len(prefer) > 0 && nd != nil && prefer.Matches(NodeLabels(nd))
-	}
+	allowed := v.movePreference(&t.Placement)
 	// From where a stop would take one.
 	first := slices.Clone(cur)
-	sortForStop(v, first, minReady, prefer)
+	sortForStop(v, first, minReady, t.Placement.Prefer)
 	from := first[0].Spec.Node
-	// Affinity doesn't trigger moves. Don't undo a match just to even
-	// out the load, but allow a move between two equally ranked hosts.
-	a := t.Placement.Affinity
-	var neighbors map[string]bool
-	if a != nil {
-		neighbors = map[string]bool{}
-		for _, in := range v.owned(spec.KindService + "/" + a.Service) {
-			if live(in) {
-				neighbors[in.Spec.Node] = true
-			}
-		}
-	}
 	to, toSib, toLoad := "", 0, 0
 	for _, name := range sorted(v.Nodes) {
 		n, sn, ln := v.Nodes[name], sib[name], b.load[name]
-		if name == from || preferred(name) != preferred(from) || v.Now.Sub(n.Status.Since) < moveSettle ||
+		if name == from || !allowed(from, name) || v.Now.Sub(n.Status.Since) < moveSettle ||
 			sn > 0 && s.Spec.Placement.Spread == "node" {
-			continue
-		}
-		if a != nil && neighbors[from] == (a.Mode == "near") && neighbors[name] != neighbors[from] {
 			continue
 		}
 		if d := sib[from] - sn; d < 1 || d == 1 && b.load[from]-ln < 2 {

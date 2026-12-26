@@ -227,13 +227,20 @@ type StopPolicy struct {
 // first node with Stable.
 type ServiceSpec struct {
 	Template
-	PriorityClass string   `json:"priorityClass,omitempty"`
-	Preemptible   bool     `json:"preemptible,omitempty"`
-	Replicas      *int     `json:"replicas,omitempty"`
-	MinAvailable  int      `json:"minAvailable,omitempty"`
-	Every         bool     `json:"every,omitempty"`
-	Stable        bool     `json:"stable,omitempty"`
-	Rollout       *Rollout `json:"rollout,omitempty"`
+	PriorityClass string     `json:"priorityClass,omitempty"`
+	Preemptible   bool       `json:"preemptible,omitempty"`
+	Replicas      *int       `json:"replicas,omitempty"`
+	MinAvailable  int        `json:"minAvailable,omitempty"`
+	Every         bool       `json:"every,omitempty"`
+	Stable        bool       `json:"stable,omitempty"`
+	Rollout       *Rollout   `json:"rollout,omitempty"`
+	Rebalance     *Rebalance `json:"rebalance,omitempty"`
+}
+
+// Rebalance opts a Service into moves based on reserved capacity instead
+// of instance counts. MinGain is a drop in percentage points.
+type Rebalance struct {
+	MinGain int `json:"minGain"`
 }
 
 // Rollout replaces instances of an older generation: up to Surge extra
@@ -300,9 +307,11 @@ type ServiceStatus struct {
 	Message    string `json:"message,omitempty"`
 	// Moving is an extra instance started on a preferred node, or on one
 	// that evens the nodes out, to take over from one elsewhere once it's
-	// ready; Moved is when the last move to a preferred node began.
-	Moving string    `json:"moving,omitempty"`
-	Moved  time.Time `json:"moved,omitzero"`
+	// ready. Resource moves also name the copy to retire. Moved limits
+	// how often preferred and resource moves can start.
+	Moving     string    `json:"moving,omitempty"`
+	MovingFrom string    `json:"movingFrom,omitempty"`
+	Moved      time.Time `json:"moved,omitzero"`
 }
 
 // Job runs to completion, again after a failure up to Retries times,

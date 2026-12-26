@@ -78,13 +78,13 @@ func (s *Server) preempt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 0, result)
 }
 
-func (s *Server) preemptionIndex() uint64 {
+func (s *Server) placementIndex() uint64 {
 	return s.store.KindIndex(spec.KindNode, spec.KindInstance, spec.KindService, spec.KindJob, spec.KindPool, spec.KindRoute)
 }
 
 func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch, error) {
 	var result PreemptResult
-	index := s.preemptionIndex()
+	index := s.placementIndex()
 	v, errs := ctrl.Load(s.store)
 	s.controllerClock(v)
 	if len(errs) != 0 || v.LeaderTerm == 0 || s.raft.HealthyVoters(min(v.TTL, 5*time.Second)) == 0 {
@@ -137,7 +137,7 @@ func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch,
 	// Under the Raft append lock the applied prefix is complete. Any new
 	// placement, maintenance job, Route or status invalidates this decision.
 	check := func() error {
-		if s.raft.ReadyTerm() != v.LeaderTerm || s.preemptionIndex() != index || !time.Now().Before(deadline) ||
+		if s.raft.ReadyTerm() != v.LeaderTerm || s.placementIndex() != index || !time.Now().Before(deadline) ||
 			keyRevision != 0 && keyRevision != s.workerKeys.revision.Load() {
 			return store.ErrConflict
 		}

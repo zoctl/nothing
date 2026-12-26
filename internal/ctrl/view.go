@@ -41,6 +41,11 @@ type View struct {
 	PlacementNodes map[string]uint64
 	// DisruptionServices pins budgets shared with explicit preemptions.
 	DisruptionServices map[string]uint64
+	// A resource move depends on reservations across the whole placement
+	// view. The leader checks for competing writes since Index at append.
+	Index        uint64
+	ResourceMove bool
+	incomplete   bool
 
 	Services  map[string]*spec.Service
 	Routes    map[string]*spec.Route
@@ -112,7 +117,7 @@ func (c *Cache) Load(st *store.Store) (*View, []error) {
 	next := make(map[cacheKey]cached, len(c.m))
 	var errs []error
 	// Don't split an atomic batch across a placement or an ownership check.
-	objects := st.ListKinds(spec.KindRoute, spec.KindService, spec.KindJob, spec.KindSchedule,
+	objects, index := st.ListKinds(spec.KindRoute, spec.KindService, spec.KindJob, spec.KindSchedule,
 		spec.KindNode, spec.KindInstance, spec.KindPool, spec.KindWorkflow, spec.KindRun)
 	load := func(kind string, f func(*spec.Object) error) {
 		for _, o := range objects[kind] {
@@ -140,6 +145,7 @@ func (c *Cache) Load(st *store.Store) (*View, []error) {
 	load(spec.KindPool, func(o *spec.Object) error { return into(c, next, v.Pools, o) })
 	load(spec.KindWorkflow, func(o *spec.Object) error { return into(c, next, v.Workflows, o) })
 	load(spec.KindRun, func(o *spec.Object) error { return into(c, next, v.Runs, o) })
+	v.Index, v.incomplete = index, len(errs) != 0
 	c.m = next
 	if len(c.same) > 2*len(v.Instances)+64 {
 		c.same = nil // mostly of instances and services since replaced
@@ -220,7 +226,7 @@ func hex5(n int) string {
 // ObserveRollout samples a loaded view before Run can place, stop or move
 // instances. A node's committed readiness counts, not a proposed eviction.
 func (v *View) ObserveRollout(s *spec.Service) (spec.ServiceStatus, *store.RolloutRead) {
-	st := spec.ServiceStatus{Generation: s.Generation, Guard: s.Status.Guard, Moving: s.Status.Moving, Moved: s.Status.Moved}
+	st := spec.ServiceStatus{Generation: s.Generation, Guard: s.Status.Guard, Moving: s.Status.Moving, MovingFrom: s.Status.MovingFrom, Moved: s.Status.Moved}
 	read := &store.RolloutRead{Instances: make(map[string]uint64), Nodes: make(map[string]uint64)}
 	_, _, minReady := s.Spec.RolloutPolicy()
 	for _, in := range v.owned(s.Ref()) {
@@ -251,6 +257,7 @@ func Run(v *View) []store.Op {
 	v.defaults()
 	v.Atomic = false
 	v.PlacementNodes = nil
+	v.ResourceMove = false
 	v.DisruptionServices = nil
 	v.w = writer{at: map[string]int{}}
 	v.byOwner, v.wrote, v.bal = nil, 0, nil
@@ -259,13 +266,17 @@ func Run(v *View) []store.Op {
 	}
 	expirePreviews(v)
 	nodes(v)
-	services(v)
+	candidates := services(v)
 	jobs(v)
 	schedules(v)
 	workflows(v)
 	runs(v)
 	pools(v)
 	gc(v)
+	// Don't spend capacity on a voluntary move ahead of pending work.
+	if len(candidates) != 0 && len(v.w.ops) == 0 && !v.incomplete {
+		v.rebalanceResources(candidates)
+	}
 	if v.cache != nil {
 		// What was written was changed here first, and its write may
 		// not land: the next pass reads it again.
