@@ -15,6 +15,17 @@ for (const bad of ["line", " 2026-07-01T09:00:00Z", "2026-07-01T09:00:00", "2026
 `)
 }
 
+func TestIncidentAuditLimit(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const refs = new Map([["Job/test","1"]]);
+const records = Array.from({length:201},(_,i)=>({object:"Job/test",uid:"1",actor:"admin",action:"put",index:String(i+1),time:"2026-01-01T00:00:00Z"}));
+const html = incidentView({lines:[],refs},null,{index:"201",unavailableThrough:"0",records});
+assert.match(html,/Events unavailable.*last 200 of 201.*Audit \(200\).*index 201</);
+assert.doesNotMatch(html,/index 1<|incomplete/);
+`)
+}
+
 func TestIncidentTimeline(t *testing.T) {
 	testViews(t, `
 const assert = require("node:assert/strict");
@@ -83,7 +94,31 @@ const event = (object,uid,type) => ({time:"2026-07-01T09:00:02Z",object,uid,type
   api = async () => {throw Error("private")};
   await incident();
   assert.match(fields.innerHTML,/Events unavailable/);
+  assert.doesNotMatch(fields.innerHTML,/private|Audit/);
+  state.audit = true;
+  await incident();
+  assert.match(fields.innerHTML,/Events unavailable.*Audit unavailable/);
   assert.doesNotMatch(fields.innerHTML,/private/);
+  const job = {uid:5,owner:"Run/build-1"};
+  const run = {uid:3,owner:"Workflow/build"};
+  objects.set(ref(i),{...i,uid:6,owner:"Job/compile"});
+  objects.set("Job/compile",job);
+  objects.set(job.owner,run);
+  objects.set(run.owner,{uid:2});
+  const write = {time,object:job.owner,uid:"3",action:"create",actor:"push/<ci>",generation:"1",index:"9007199254740993"};
+  const page = {index:write.index, unavailableThrough:"38", records:[write,
+    {...write,uid:"4",actor:"replacement"}, {...write,object:"Run/build-2",actor:"unrelated"},
+    {...write,action:"status",actor:"noise"}]};
+  api = async path => path === "events" ? [event(run.owner,"2","created")] : page;
+  const opened = incident();
+  objects.set(job.owner,{uid:7});
+  await opened;
+  assert.match(fields.innerHTML,/Audit may be incomplete through index 38.*Audit \(1\).*Run\/build-1 · create by push\/&#60;ci&#62; · g1 · index 9007199254740993.*Workflow\/build · created/);
+  assert.doesNotMatch(fields.innerHTML,/replacement|unrelated|noise|<ci>/);
+  objects.set("Node/a",{uid:7});
+  await incident();
+  assert.match(fields.innerHTML,/Run\/build-1 · UID unknown.*Node\/a · UID unknown.*Audit \(0\)/);
+  assert.doesNotMatch(fields.innerHTML,/Workflow\/build|push\//);
   closeLogs();
   assert.equal(elements["#incident"].disabled,true);
   objects.set(ref(i),{...i,uid:2**53});

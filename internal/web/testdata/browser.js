@@ -135,6 +135,10 @@
     await expect('[data-entry="Log"]', "probe failed");
     await expect('[data-entry="Event"]', "Service/web");
     await expect('[data-entry="Node"]', "CPU");
+    await expect('[data-entry="Audit"]', "Service/web · put by admin");
+    await expect("#fields", "Audit may be incomplete through index 38");
+    await click('[data-source="Audit"]');
+    if (!el('[data-entry="Audit"]').hidden || el('[data-entry="Event"]').hidden) throw Error("audit filter");
     await click('[data-source="Log"]');
     if (!el('[data-entry="Log"]').hidden) throw Error("log filter");
     if (!failure) document.title = "PASS";

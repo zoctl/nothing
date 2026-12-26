@@ -96,20 +96,31 @@ overview. It doesn't start upgrades or change scheduling.
 ## Incident timeline
 
 In Live logs, choose the replica and task, optionally filter or pause the
-log, then open Incident timeline. It combines three sources, newest first:
+log, then open Incident timeline. It combines these sources, newest first:
 
 - The last 200 nonempty lines on display, including any partial lines.
   A line must start with a timestamp like `2026-07-01T09:00:00.123Z`
   or `2026-07-01T08:00:00-01:00`, followed by whitespace or end of line.
   Other lines stay together in a separate list, in log order.
-- Events for the instance, its immediate owner and its node from the last
-  1024 cluster events. Both the object name and UID must match the objects
-  in the tab when you opened the report. Unknown UIDs don't match.
+- Events for the instance, its owner chain and its node from the last
+  1024 cluster events. For a build task, follow the Job back to its Run
+  and Workflow. A scheduled Job links back to its Schedule.
+- With [`-audit`](#mutation-audit), up to 200 matching writes from the
+  retained audit window, excluding `status` operations. Look for the
+  Run's `create` record to see which credential started it. A Workflow
+  `put` at the same index can be the run counter, not a spec change.
+  The report warns if the audit read fails or history is incomplete.
 - Up to 120 live node CPU, memory and load samples from this tab. No
   `-metrics` server is needed.
 
+Events and audit records must match both the object name and UID in the tab
+when you opened the report. Unknown UIDs don't match. The owner chain stops
+at a missing owner or one created after its child. A node created after
+the instance doesn't match either. Events and audit are separate reads,
+not a single transaction.
+
 Use the checkboxes to hide sources. Close and reopen to take a new snapshot.
-The report requests events, not another tail. The tail keeps running. Switching
+The report doesn't request another tail. The tail keeps running. Switching
 replicas or tasks or detecting a new instance UID clears the live buffer.
 The log and node samples are by name, not proof of a particular lifetime.
 Application timestamps are untrusted and clocks can disagree. Compare the

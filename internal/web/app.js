@@ -897,7 +897,23 @@ function eventText(e) {
   return e.type + (e.approver ? " by " + e.approver : "") +
     (e.decision ? " · " + e.decision : "") + (e.node ? " · Node/" + e.node : "");
 }
-function incidentView({ lines, recent, refs }, events) {
+function incidentRefs(i) {
+  const refs = new Map([[ref(i), String(i.uid)]]);
+  // An owner can be created in the same batch, but not after its child.
+  for (let child = i; child.owner && !refs.has(child.owner);) {
+    const parent = objects.get(child.owner);
+    if (!validID(parent?.uid) || parent.uid > child.uid) {
+      refs.set(child.owner, null);
+      break;
+    }
+    refs.set(child.owner, String(parent.uid));
+    child = parent;
+  }
+  const node = "Node/" + i.spec.node, uid = objects.get(node)?.uid;
+  refs.set(node, validID(uid) && uid <= i.uid ? String(uid) : null);
+  return refs;
+}
+function incidentView({ lines, recent, refs }, events, audit) {
   const rows = [], other = [], samples = new Map();
   for (const text of lines) {
     const at = logTime(text);
@@ -910,6 +926,21 @@ function incidentView({ lines, recent, refs }, events) {
     if (Number.isFinite(at)) rows.push({ at, source: "Event",
       text: `${e.object} · ${eventText(e)} · g${e.generation} · index ${e.index}` });
   }
+  const sources = ["Log", "Event", "Node"];
+  let notice = "";
+  if (audit === null) notice = '<p class="warn">Audit unavailable</p>';
+  if (audit) {
+    sources.push("Audit");
+    const writes = audit.records.filter(e => e.uid && refs.get(e.object) === e.uid && e.action !== "status");
+    notice = `<p>Audit at index ${esc(audit.index)}: last ${Math.min(200, writes.length)} of ${writes.length} matching writes, excluding status. Admin is a shared credential.</p>`;
+    if (audit.unavailableThrough !== "0")
+      notice += `<p class="warn">Audit may be incomplete through index ${esc(audit.unavailableThrough)}.</p>`;
+    for (const e of writes.slice(-200)) {
+      const at = Date.parse(e.time);
+      if (Number.isFinite(at)) rows.push({ at, source: "Audit",
+        text: `${e.object} · ${e.action} by ${e.actor} · g${e.generation || "unknown"} · index ${e.index}` });
+    }
+  }
   for (const k of ["CPU", "Memory", "Load"]) {
     for (const [t, v] of recent?.[k] || []) {
       if (!Number.isFinite(t) || !valid(v)) continue;
@@ -920,13 +951,13 @@ function incidentView({ lines, recent, refs }, events) {
   for (const [t, values] of samples)
     rows.push({ at: Math.round(t * 1000), source: "Node", text: [...values.values()].join(" · ") });
   rows.sort((a, b) => b.at - a.at);
-  const counts = ["Log", "Event", "Node"].map(source => {
+  const counts = sources.map(source => {
     const n = source === "Log" ? lines.length : rows.filter(r => r.source === source).length;
     return `<label><input type="checkbox" data-source="${source}" checked> ${source} (${n})</label>`;
   });
   return `<p>${[...refs].map(([key, uid]) => `${esc(key)} · UID ${uid || "unknown"}`).join(" / ")}</p>` +
-    "<p>Snapshot, newest first (UTC). Logs and node samples are by name. Only events match UIDs. Clocks may differ.</p>" +
-    (events ? "" : '<p class="warn">Events unavailable</p>') +
+    "<p>Snapshot, newest first (UTC). Logs and node samples are by name, not UID. Clocks may differ.</p>" +
+    (events ? "" : '<p class="warn">Events unavailable</p>') + notice +
     (other.length ? `<details data-entry="Log"><summary>Logs without a recognized time (${other.length})</summary><pre>${esc(other.join("\n"))}</pre></details>` : "") +
     `<section class="row">${counts.join("")}</section>` +
     rows.map(({ at, source, text }) => `<div class="item" data-entry="${source}">` +
@@ -937,22 +968,18 @@ async function incident() {
   const i = objects.get("Instance/" + selected);
   if (!validID(selectedUID) || i?.uid !== selectedUID) return;
   // Freeze the displayed (possibly paused and filtered) lines and identities
-  // before the event read. The live stream can switch replicas meanwhile.
-  const refs = new Map();
-  for (const key of [ref(i), i.owner, "Node/" + i.spec.node]) {
-    if (!key) continue;
-    const uid = objects.get(key)?.uid;
-    refs.set(key, validID(uid) ? String(uid) : null);
-  }
-  const snapshot = { refs, recent: usage.get(i.spec.node)?.recent,
+  // before both reads. The live stream can switch replicas meanwhile.
+  const snapshot = { refs: incidentRefs(i), recent: usage.get(i.spec.node)?.recent,
     lines: $("#lines").textContent.split("\n").filter(Boolean).slice(-200) };
-  modal(`Incident timeline · ${selected} · ${$("#task").value}`, "Reading events...");
+  modal(`Incident timeline · ${selected} · ${$("#task").value}`, "Reading history...");
   const id = revision;
-  const reply = await api("events").catch(() => null);
+  const [reply, audit] = await Promise.all([
+    api("events").catch(() => null),
+    state.audit ? api("audit").catch(() => null) : undefined,
+  ]);
   if (id !== revision || !dialog.open) return;
-  const events = Array.isArray(reply) ? reply : null;
   const fields = $("#fields");
-  fields.innerHTML = incidentView(snapshot, events);
+  fields.innerHTML = incidentView(snapshot, Array.isArray(reply) ? reply : null, audit);
   for (const toggle of fields.querySelectorAll("input[data-source]")) {
     toggle.onchange = () => {
       for (const row of fields.querySelectorAll("[data-entry]"))
