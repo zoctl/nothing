@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,10 @@ type sizingReport struct {
 	Service        string        `json:"service"`
 	UID            uint64        `json:"uid"`
 	Generation     uint64        `json:"generation"`
+	Created        time.Time     `json:"created,omitzero"`
 	Replicas       int           `json:"replicas"`
+	Interval       string        `json:"interval"`
+	Windows        int           `json:"windows"`
 	ReservedCPU    int           `json:"reservedMillicores"`
 	ReservedMemory int           `json:"reservedMiB"`
 	P95            float64       `json:"p95Millicores"`
@@ -43,14 +47,25 @@ func recommend(ctx context.Context, out io.Writer, c *api.Client, args []string)
 	fs := flag.NewFlagSet("recommend", flag.ContinueOnError)
 	interval := fs.Duration("interval", 30*time.Second, "delay between readings (5s to 5m)")
 	count := fs.Int("count", 20, "number of intervals (20 to 1440)")
+	history := fs.String("history", "", "size from saved JSON windows instead of sampling")
 	format := fs.String("o", "", "json includes the sampled history")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	var replay, sampling bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "history":
+			replay = true
+		case "interval", "count":
+			sampling = true
+		}
+	})
 	name := fs.Arg(0)
-	if fs.NArg() != 1 || spec.ValidName(name, 50) != nil || *interval < 5*time.Second || *interval > 5*time.Minute ||
+	if replay && (sampling || *history == "") || fs.NArg() != 1 || spec.ValidName(name, 50) != nil ||
+		*interval < 5*time.Second || *interval > 5*time.Minute ||
 		*count < 20 || *count > 1440 || (*format != "" && *format != "json") {
-		return errors.New("usage: nothing recommend [-interval 5s..5m] [-count 20..1440] [-o json] SERVICE")
+		return errors.New("usage: nothing recommend [[-interval 5s..5m] [-count 20..1440] | -history FILE] [-o json] SERVICE")
 	}
 	var cur spec.Object
 	if _, err := c.Get(ctx, "/v1/objects/Service/"+name, &cur); err != nil {
@@ -67,8 +82,14 @@ func recommend(ctx context.Context, out io.Writer, c *api.Client, args []string)
 		(guard.Generation == s.Generation && guard.Result != "ready") {
 		return errors.New("recommend needs a ready, fixed-replica Service unchanged for at least 2m")
 	}
-	r := sizingReport{Service: name, UID: s.UID, Generation: s.Generation, Replicas: s.Spec.ReplicaCount()}
-	if err := r.sample(ctx, c, s, &cur, stable, *interval, *count); err != nil {
+	r := sizingReport{Service: name, UID: s.UID, Created: s.Created.UTC(), Generation: s.Generation, Replicas: s.Spec.ReplicaCount()}
+	if replay {
+		err = r.replay(ctx, *history, s.Spec.Resources)
+	} else {
+		r.Interval, r.Windows = interval.String(), 1
+		err = r.sample(ctx, c, s, &cur, stable, *interval, *count)
+	}
+	if err != nil {
 		return err
 	}
 	if *format == "json" {
@@ -127,10 +148,88 @@ func (r *sizingReport) sample(ctx context.Context, c *api.Client, s *spec.Servic
 	return r.summarize(s.Spec.Resources)
 }
 
+// Replay only original, disjoint windows. No counter deltas cross a gap,
+// and a short window has no more weight than its number of intervals.
+func (r *sizingReport) replay(ctx context.Context, path string, res *spec.Resources) error {
+	data, err := readSnapshotInput(path, 16<<20, 0o022)
+	if err != nil {
+		return errors.New("sizing history requires a nonempty regular file up to 16 MiB, not writable by group or others")
+	}
+	scan := bufio.NewScanner(bytes.NewReader(data))
+	scan.Buffer(nil, 256<<10)
+	now := time.Now()
+	for scan.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := r.addWindow(scan.Bytes(), now); err != nil {
+			return fmt.Errorf("sizing history line %d: %w", r.Windows+1, err)
+		}
+	}
+	if scan.Err() != nil {
+		return errors.New("sizing history record too large")
+	}
+	if err := r.summarize(res); err != nil {
+		return err
+	}
+	r.Notes = append(r.Notes, fmt.Sprintf("Saved history: %d windows at %s, %s to %s. Gaps excluded.",
+		r.Windows, r.Interval, r.History[0].At.Format(time.RFC3339), r.History[len(r.History)-1].At.Format(time.RFC3339)))
+	return nil
+}
+
+func (r *sizingReport) addWindow(line []byte, now time.Time) error {
+	var w sizingReport
+	invalid := errors.New("expected one original recommend -o json window")
+	if json.Unmarshal(line, &w) != nil || w.Windows != 1 || len(w.History) < 21 || len(w.History) > 1441 {
+		return invalid
+	}
+	canonical, err := json.Marshal(w)
+	if err != nil || !bytes.Equal(canonical, line) {
+		return invalid
+	}
+	if w.Service != r.Service || w.UID != r.UID || w.Generation != r.Generation || w.Replicas != r.Replicas ||
+		r.Created.IsZero() || !w.Created.Equal(r.Created) {
+		return errors.New("saved window doesn't match the live Service and generation")
+	}
+	interval, err := time.ParseDuration(w.Interval)
+	if err != nil || interval < 5*time.Second || interval > 5*time.Minute || r.Windows != 0 && w.Interval != r.Interval {
+		return errors.New("expected a common sampling interval of 5s to 5m")
+	}
+	first := w.History[0].At
+	if first.Before(r.Created) || now.Sub(first) > 30*24*time.Hour || w.History[len(w.History)-1].At.After(now) {
+		return errors.New("window outside the last 30 days or before Service creation")
+	}
+	if n := len(r.History); n > 0 && !first.After(r.History[n-1].At) {
+		return errors.New("overlapping or out-of-order windows")
+	}
+	for i, p := range w.History {
+		if p.At.Location() != time.UTC || p.Memory == 0 || (i == 0 && p.CPU != nil) || (i > 0 && p.CPU == nil) {
+			return invalid
+		}
+		if i > 0 {
+			dt := p.At.Sub(w.History[i-1].At)
+			// The saved UTC times don't have Go's monotonic component.
+			if *p.CPU < 0 || dt < interval-interval/100 || dt > interval+scaleFresh {
+				return invalid
+			}
+		}
+	}
+	r.Windows++
+	r.Interval = w.Interval
+	r.History = append(r.History, w.History...)
+	return nil
+}
+
 func (r *sizingReport) print(w io.Writer) error {
 	out := bufio.NewWriter(w)
-	count := len(r.History) - 1
-	elapsed := r.History[count].At.Sub(r.History[0].At).Round(time.Second)
+	count := len(r.History) - r.Windows
+	var elapsed time.Duration
+	for i, p := range r.History {
+		if p.CPU != nil {
+			elapsed += p.At.Sub(r.History[i-1].At)
+		}
+	}
+	elapsed = elapsed.Round(time.Second)
 	fmt.Fprintf(out, "Service/%s generation %d, %d replicas, %d intervals over %s (read only)\n",
 		r.Service, r.Generation, r.Replicas, count, elapsed)
 	fmt.Fprintf(out, "Per replica: reserved %dm CPU, %d MiB memory; observed p95 %.1fm CPU, peak %.1f MiB memory\n",

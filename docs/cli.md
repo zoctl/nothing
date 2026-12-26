@@ -856,6 +856,35 @@ can come from different replicas.
   capacity and any CPU autoscaling target before rolling out a change. A
   first reservation below 1000m reduces the default Linux CPU share.
 
+### Size from saved readings
+
+Save one complete `-o json` line per run. For example, run the first
+command at different times of day, then the second when collection has
+finished:
+
+```sh
+nothing recommend -interval 1m -count 60 -o json web >> web.jsonl
+nothing recommend -history web.jsonl web
+```
+
+`-history` reads the Service, not the agents. It recomputes suggestions
+from the raw readings and current limits. Each CPU interval has one vote
+in the percentile, not each window. Memory includes every baseline. Gaps
+between windows don't count toward elapsed time and aren't idle samples.
+`-o json` gives the combined `history`, `windows` count and `interval`.
+Each new baseline lacks `millicores`.
+
+Keep each file in a trusted directory, one cluster and Service generation
+per file. Reports aren't signed. Use the original lines in chronological
+order, not edited JSON or merged reports. Start a new file after a rollout.
+The file must be regular, not writable by group or others, at most 16 MiB.
+Rotate it yourself. A bad line rejects the whole file. Windows must:
+
+- Match the live name, UID, creation time, generation and replica count.
+- Cover distinct times within the last 30 days, without overlap.
+- Use the same `-interval`, with no missing readings. Don't pass `-count`
+  or `-interval` with `-history`.
+
 ## Autoscale a Service
 
 ```sh
