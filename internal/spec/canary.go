@@ -15,10 +15,11 @@ type CanaryStep struct {
 }
 
 type CanaryMetrics struct {
-	Ingress         []string `json:"ingress"`
-	MinRequests     int32    `json:"minRequests"`
-	MaxErrorPercent int      `json:"maxErrorPercent"`
-	MaxP99          Duration `json:"maxP99"`
+	Ingress          []string `json:"ingress"`
+	MinRequests      int32    `json:"minRequests"`
+	MaxErrorPercent  int      `json:"maxErrorPercent"`
+	MaxP99           Duration `json:"maxP99"`
+	ProgressDeadline Duration `json:"progressDeadline,omitempty"`
 }
 
 func (m *CanaryMetrics) validate(r *RouteSpec) error {
@@ -41,7 +42,18 @@ func (m *CanaryMetrics) validate(r *RouteSpec) error {
 	if m.MaxP99 <= 0 || r.Limits == nil || r.Limits.BackendTimeout < m.MaxP99 {
 		return errors.New("canaryMetrics needs positive maxP99 no longer than limits.backendTimeout")
 	}
+	remaining := m.ProgressDeadline
+	if remaining != 0 && r.CanarySteps[len(r.CanarySteps)-1].Observe == 0 {
+		return errors.New("canaryMetrics.progressDeadline requires observe at 100")
+	}
 	for _, s := range r.CanarySteps {
+		if m.ProgressDeadline != 0 {
+			// Subtract rather than sum: several large observations can overflow.
+			if remaining <= s.Observe {
+				return errors.New("canaryMetrics.progressDeadline must exceed all observe durations combined")
+			}
+			remaining -= s.Observe
+		}
 		if s.Observe != 0 && s.Observe < r.Limits.BackendTimeout {
 			return errors.New("canaryMetrics needs observe at least as long as limits.backendTimeout")
 		}
@@ -54,6 +66,9 @@ func (m *CanaryMetrics) validate(r *RouteSpec) error {
 func (r *RouteSpec) CanaryMetricPhase() string {
 	if r.CanaryMetrics == nil {
 		return ""
+	}
+	if r.CanaryMetrics.ProgressDeadline > 0 {
+		return "timed"
 	}
 	if steps := r.CanarySteps; len(steps) > 0 && steps[len(steps)-1].Observe > 0 {
 		return "verifying"
@@ -101,9 +116,15 @@ type RouteStatus struct {
 	GateTerm        uint64          `json:"gateTerm,omitempty"`
 	MetricTerm      uint64          `json:"metricTerm,omitempty"`
 	Since           time.Time       `json:"since,omitzero"`
+	Deadline        time.Time       `json:"deadline,omitzero"`
 	Backends        string          `json:"backends,omitempty"`
 	PrimaryBackends string          `json:"primaryBackends,omitempty"`
 	Reason          string          `json:"reason,omitempty"`
+}
+
+// ChecksCutover keeps HTTP checks active at 100% until promotion.
+func (s RouteStatus) ChecksCutover() bool {
+	return s.Phase == "verifying" || s.Phase == "timed"
 }
 
 // CanaryTraffic never infers permission to send traffic from a plan alone.
@@ -124,7 +145,7 @@ func CanaryTraffic(r *Route) (int, string) {
 		return 0, s.Phase
 	}
 	observing := s.Phase == "observing" || s.Phase == "gated" || measuring
-	full := s.Phase == "promoted" || measuring && s.Phase == "verifying"
+	full := s.Phase == "promoted" || measuring && s.ChecksCutover()
 	if s.Backends != "" && (observing && s.Weight > 0 && s.Weight < 100 || full && s.Weight == 100) {
 		for _, step := range r.Spec.CanarySteps {
 			if step.Weight == s.Weight {

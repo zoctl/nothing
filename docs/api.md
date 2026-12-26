@@ -57,7 +57,9 @@ with elapsed nanoseconds (`elapsed`) and cumulative `requests`, `errors`
 and `slow` counts. The leader keeps these in memory, not in Node status or
 snapshots. Only the Route decision goes through Raft. With `observe` on
 100%, `status.phase` is `verifying` throughout the plan instead of
-`measuring`. A `canaryStep` at 100% starts the last check. Wait for
+`measuring`. With `canaryMetrics.progressDeadline` the phase is `timed`
+and the Route's `status.deadline` is the UTC cutoff for the whole plan.
+A `canaryStep` at 100% starts the last check. Wait for
 `canaryPromoted` or `canaryRolledBack` for its result.
 
 [Scoped workers](cluster.md#scoped-workers) can check their permissions,

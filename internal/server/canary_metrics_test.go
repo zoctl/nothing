@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zoctl/nothing/internal/ctrl"
@@ -106,6 +107,117 @@ func TestCanaryMetricWindow(t *testing.T) {
 	}
 }
 
+func TestCanaryDeadline(t *testing.T) {
+	for _, trial := range []string{"late approval", "quiet cutover", "late promotion", "promoted"} {
+		t.Run(trial, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testCanaryDeadline(t, trial) })
+		})
+	}
+}
+
+func testCanaryDeadline(t *testing.T, trial string) {
+	prefix, _, _ := strings.Cut(stagedRoute, "  canarySteps:")
+	route := prefix + "  canarySteps: [{weight: 100, manual: true, observe: 1s}]\n"
+	deadline := time.Now().UTC().Add(10 * time.Second)
+	s, write := measuredServer(t, route, ", progressDeadline: 10s")
+	term := uint64(1)
+	var r *spec.Route
+	plan := func(approve int) *store.Batch {
+		t.Helper()
+		v, errs := ctrl.Load(s.store)
+		if len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		v.Now, v.TTL, v.LeaderTerm = time.Now().UTC(), time.Minute, term
+		v.Seen = map[string]time.Time{"edge": v.Now}
+		r = v.Routes["split"]
+		if r.Status.Deadline != deadline {
+			t.Fatalf("deadline changed: %+v", r.Status)
+		}
+		return s.canaryBatch(v, r, approve)
+	}
+	commit := func(approve int) {
+		t.Helper()
+		b := plan(approve)
+		if b == nil || b.BeforeAppend() != nil {
+			t.Fatalf("no change: %+v", r.Status)
+		}
+		write(b.Ops...)
+	}
+	report := func(count uint64) {
+		t.Helper()
+		if plan(0) != nil || r.Status.Phase != "timed" {
+			t.Fatal(r.Status)
+		}
+		p := spec.CanaryReport{Window: spec.CanaryWindow(r), Stream: "1234567890abcdef", Elapsed: time.Duration(count+1) * time.Second, Requests: count}
+		s.traffic.record("edge", s.store.Get(spec.KindNode, "edge").Version, time.Now().UTC(), time.Minute, []spec.CanaryReport{p})
+	}
+	late := func(approve int) {
+		t.Helper()
+		b := plan(approve)
+		if b == nil || b.BeforeAppend() != nil {
+			t.Fatalf("expected valid decision: %+v", r.Status)
+		}
+		time.Sleep(time.Until(deadline))
+		if !errors.Is(b.BeforeAppend(), errTrafficChanged) {
+			t.Fatal("decision survived deadline")
+		}
+	}
+	commit(0) // preflight
+	report(0)
+	commit(0) // offer approval
+	if trial == "late approval" {
+		late(100)
+		if plan(100) != nil {
+			t.Fatal("approved an expired offer")
+		}
+	} else {
+		commit(100)
+		commit(0) // begin cutover window
+		time.Sleep(time.Second)
+		term++
+		commit(0) // new leader, same deadline
+		if r.Status.Weight != 100 || r.Status.Phase != "timed" {
+			t.Fatal(r.Status)
+		}
+		if trial == "quiet cutover" {
+			time.Sleep(time.Until(deadline))
+			v := &ctrl.View{Now: deadline, LeaderTerm: term}
+			p := canarySample{revision: r.Status.Primary}
+			c := canarySample{revision: r.Status.Canary, ready: true, backends: r.Status.Backends}
+			if held := s.advanceCanary(v, r, p, c, true); held.Weight != 100 || held.Reason != "primary Service not ready" {
+				t.Fatal(held)
+			}
+			b := plan(0)
+			if b == nil || b.BeforeAppend() != nil {
+				t.Fatal("missing deadline rollback")
+			}
+			time.Sleep(time.Minute + time.Second)
+			if !errors.Is(b.BeforeAppend(), store.ErrConflict) {
+				t.Fatal("returned traffic to stale primary")
+			}
+		} else {
+			report(0)
+			commit(0) // baseline
+			time.Sleep(time.Second)
+			report(1)
+			if trial == "promoted" {
+				commit(0)
+				time.Sleep(time.Until(deadline))
+				if plan(0) != nil || r.Status.Phase != "promoted" {
+					t.Fatal(r.Status)
+				}
+				return
+			}
+			late(0)
+		}
+	}
+	commit(0)
+	if plan(0) != nil || r.Status.Phase != "rolledBack" || r.Status.Weight != 0 || r.Status.Awaiting != 0 || r.Status.Reason != deadlineExceeded {
+		t.Fatal(r.Status)
+	}
+}
+
 func TestCanaryMetricsBeforeAppend(t *testing.T) {
 	t.Run("increase", func(t *testing.T) { testMetricsBeforeAppend(t, stagedRoute, 5) })
 	t.Run("cutover", func(t *testing.T) {
@@ -114,7 +226,8 @@ func TestCanaryMetricsBeforeAppend(t *testing.T) {
 	})
 }
 
-func testMetricsBeforeAppend(t *testing.T, route string, weight int) {
+func measuredServer(t *testing.T, route, limits string) (*Server, func(...store.Op)) {
+	t.Helper()
 	s := &Server{store: store.New()}
 	write := func(ops ...store.Op) {
 		t.Helper()
@@ -132,7 +245,7 @@ func testMetricsBeforeAppend(t *testing.T, route string, weight int) {
 		write(store.Put(svc.Object()), store.Put(in.Object()))
 	}
 	objs, err := spec.ParseYAML([]byte(route + `  limits: {backendTimeout: 1s}
-  canaryMetrics: {ingress: [edge], minRequests: 1, maxP99: 1s}
+  canaryMetrics: {ingress: [edge], minRequests: 1, maxP99: 1s` + limits + `}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +255,11 @@ func testMetricsBeforeAppend(t *testing.T, route string, weight int) {
 		t.Fatal(err)
 	}
 	write(ops...)
+	return s, write
+}
+
+func testMetricsBeforeAppend(t *testing.T, route string, weight int) {
+	s, write := measuredServer(t, route, "")
 	now := time.Now().UTC().Add(-5 * time.Second)
 	plan := func() *store.Batch {
 		v, errs := ctrl.Load(s.store)

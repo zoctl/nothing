@@ -316,7 +316,7 @@ function issue(o) {
   }
   return "";
 }
-const canaryGate = (phase) => ["gated", "measuring", "verifying"].includes(phase);
+const canaryGate = (phase) => ["gated", "measuring", "verifying", "timed"].includes(phase);
 function canaryLabel(o) {
   const p = o.spec, s = o.status || {};
   if (!p.canarySteps) return `${p.canaryPercent}% ${p.canaryService}`;
@@ -547,6 +547,8 @@ function detail(o) {
       extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(canaryLabel(o))}</a>`;
     if (p.canarySteps && s.generation === o.generation && s.reason)
       extra += `: ${esc(s.reason)}`;
+    if (s.generation === o.generation && s.phase === "timed" && s.deadline)
+      extra += ` (deadline ${esc(s.deadline)})`;
     if (canPromote(o))
       actions += btn("promote", `Promote to ${s.awaiting}%`);
   }
@@ -1406,9 +1408,11 @@ function canPromote(o) {
 }
 function reviewPromotion(o) {
   const { kind, name, version } = o, weight = o.status.awaiting;
-  const after = o.status.phase === "verifying" && weight === 100
-    ? "HTTP checks can still roll the Route back at 100%."
-    : "Later automatic steps can continue without confirmation.";
+  let after = "Later automatic steps can continue without confirmation.";
+  if (o.status.phase === "timed")
+    after = `HTTP checks or the deadline at ${esc(o.status.deadline)} can still roll the Route back.`;
+  else if (o.status.phase === "verifying" && weight === 100)
+    after = "HTTP checks can still roll the Route back at 100%.";
   modal(`Promote ${ref(o)} at version ${version}?`,
     `Send ${esc(weight)}% of requests to ${esc(o.spec.canaryService)}. ${after}`);
   ready(`Confirm ${weight}%`, () => ({ kind, name, action: "promote", version, weight }));

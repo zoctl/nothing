@@ -386,8 +386,8 @@ to `web-next`.
 ### Stage a canary
 
 Upgrade every server, ingress supervisor, CLI and web console before using
-new steps. Older servers and ingresses don't recognize the `verifying`
-phase. Deploy both Services before applying the Route. Each needs a positive
+new steps. Older servers and ingresses may not recognize the `verifying`
+or `timed` phase. Deploy both Services before applying the Route. Each needs a positive
 fixed replica count (not `every`), a `ready` probe and the named port.
 Use `canarySteps` instead of `canaryPercent`:
 
@@ -480,10 +480,26 @@ intermediate weights, replace `canarySteps` with:
 This plan shows `verifying` from the start. Approval sends all traffic to
 `web-next` and starts a new check, not a second approval. Wait for `promoted`
 before retiring the primary. Until then the leader can roll back on HTTP
-errors or latency. Too few requests or missing reports can leave the Route
-at 100% indefinitely. The final `observe` requires `canaryMetrics` and must
+errors or latency. Without a deadline, too few requests or missing reports
+can leave the Route at 100% indefinitely.
+The final `observe` requires `canaryMetrics` and must
 be at least `1s`. Omit it to skip this check. For a single step without
 `observe`, also omit `canaryMetrics`.
+
+To bound the whole plan, set `progressDeadline: 30m` under `canaryMetrics`.
+It requires `observe` at 100% and must exceed the sum of all `observe`
+durations. Allow time for readiness, ingress reports, traffic and manual
+approval. The phase is `timed` instead of `verifying`. The leader records
+one UTC `status.deadline` when it arms the plan. Label edits, step changes,
+report gaps and elections don't extend it. Keep server clocks in sync.
+
+At expiry the leader rejects new approvals and rolls an unfinished plan
+back to 0%, even during the final check. If a healthy canary has traffic
+but the pinned primary isn't ready with fresh heartbeats, the leader holds
+the weight until the primary recovers. A changed primary revision needs
+operator intervention. This isn't an ingress timer: rollback needs a
+leader, quorum and a watch update. A decision already appended to Raft
+can commit later. The deadline no longer applies after promotion.
 
 - Before the first step, all listed ingresses must report the same ready
   primary and canary sets the leader sees at 0%. This checks their routing

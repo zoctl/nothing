@@ -149,6 +149,12 @@ func parseDoc(raw any) (*Object, error) {
 					if v == nil {
 						return nil, fmt.Errorf("canaryMetrics: %s can't be null", name)
 					}
+					if strings.EqualFold(name, "progressDeadline") {
+						text, _ := v.(string)
+						if d, err := time.ParseDuration(text); err != nil || d <= 0 {
+							return nil, errors.New("canaryMetrics.progressDeadline must be a positive duration like 10m")
+						}
+					}
 					if strings.EqualFold(name, "maxP99") {
 						if _, ok := v.(string); !ok {
 							return nil, errors.New("maxP99 must be a duration like 500ms")

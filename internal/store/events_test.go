@@ -178,6 +178,7 @@ func TestEventsStatus(t *testing.T) {
 		{spec.KindRun, `{"phase":"running"}`, `{"phase":"cancelled"}`, "cancelled"},
 		{spec.KindJob, `{"phase":"running"}`, `{"phase":"succeeded"}`, "succeeded"},
 		{spec.KindService, `{"guard":{"generation":2}}`, `{"guard":{"generation":2,"result":"ready"}}`, "rolloutReady"},
+		{spec.KindRoute, `{"phase":"timed","weight":25}`, `{"phase":"timed","weight":100}`, "canaryStep"},
 		{spec.KindRoute, `{"phase":"verifying","weight":25}`, `{"phase":"verifying","weight":100}`, "canaryStep"},
 		{spec.KindRoute, `{"phase":"verifying","weight":100}`, `{"phase":"promoted","weight":100}`, "canaryPromoted"},
 		{spec.KindRoute, `{"phase":"verifying","weight":100}`, `{"phase":"rolledBack"}`, "canaryRolledBack"},

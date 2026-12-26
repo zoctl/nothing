@@ -68,7 +68,7 @@ func validCanaryResult(r api.CanaryResult) bool {
 		return r.Weight == 0
 	case "observing", "gated", "measuring":
 		return r.Weight >= 0 && r.Weight < 100
-	case "verifying":
+	case "verifying", "timed":
 		return r.Weight >= 0 && r.Weight <= 100
 	}
 	return false

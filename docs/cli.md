@@ -562,8 +562,9 @@ and target from `approve 100% at version 41` in `get routes`, not the
 spec generation or current weight. The leader rechecks readiness and any
 [HTTP traffic limits](network.md#check-http-traffic-before-promotion), then
 commits just that step. Later automatic steps still run. With `observe` on
-100%, approval switches traffic but `verifying` continues until the final
-HTTP check passes or rolls back. If the command fails or loses its reply,
+100%, approval switches traffic but `verifying` or `timed` continues until
+the final HTTP check passes or rolls back. A `timed` plan must pass by
+`status.deadline`. Approval doesn't extend it. If the command fails or loses its reply,
 check the Route again before deciding whether to retry. Never substitute a
 newer version without reviewing it.
 
@@ -608,7 +609,7 @@ nothing canary check web/7/2
 
 This checks once. It exits zero only for `promoted` at 100% with both
 pinned Services ready, the canary backends unchanged and fresh heartbeats
-on the leader for the Nodes in both pools. A hold, `verifying` at 100%,
+on the leader for the Nodes in both pools. A hold, `verifying` or `timed` at 100%,
 rollback or a lost quorum means a nonzero exit. `-o json` prints the
 result even when `confirmed` is false. The check doesn't wait for every
 ingress to install the change or send test traffic. It can't rule out a

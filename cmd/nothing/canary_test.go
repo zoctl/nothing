@@ -34,7 +34,7 @@ func TestCanaryCheck(t *testing.T) {
 		confirmed bool
 	}{
 		{"inactive", 0, false}, {"gated", 0, false}, {"measuring", 25, false},
-		{"verifying", 100, false}, {"rolledBack", 0, false},
+		{"verifying", 100, false}, {"timed", 100, false}, {"rolledBack", 0, false},
 		{"promoted", 100, false}, {"promoted", 100, true},
 	} {
 		reply = api.CanaryResult{CanaryRevision: pin, Phase: tc.phase, Weight: tc.weight, Confirmed: tc.confirmed}

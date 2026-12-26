@@ -49,6 +49,9 @@ func (s *Server) armCanaries(ops []store.Op) error {
 				}
 			}
 			st.Phase = route.CanaryMetricPhase()
+			if d := route.CanaryMetrics.ProgressDeadline.D(); d > 0 {
+				st.Deadline = time.Now().UTC().Add(d)
+			}
 		} else if slices.ContainsFunc(route.CanarySteps, func(step spec.CanaryStep) bool { return step.Manual }) {
 			st.Phase = "gated"
 		}
@@ -112,6 +115,8 @@ func samplePool(v *ctrl.View, name, port string) canarySample {
 	return c
 }
 
+const deadlineExceeded = "canary progress deadline exceeded"
+
 func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary canarySample, tick bool) spec.RouteStatus {
 	st := r.Status
 	// Rebuild the gate from current observations, never from an approval
@@ -121,6 +126,12 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 		st.Phase, st.Reason, st.MetricTerm = "rolledBack", reason, 0
 		st.Weight, st.Backends, st.PrimaryBackends, st.Since = 0, "", "", time.Time{}
 		return st
+	}
+	// Only the observation window restarts after an election. A missing
+	// deadline on a timed plan must not grant an unlimited window.
+	expired := st.Phase == "timed" && !v.Now.Before(st.Deadline)
+	if expired && st.Weight == 0 {
+		return rollback(deadlineExceeded)
 	}
 	if canary.revision != st.Canary {
 		return rollback("canary Service changed or removed")
@@ -142,6 +153,9 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 		st.Reason = "primary Service changed or removed"
 	} else if !primary.ready {
 		st.Reason = "primary Service not ready"
+	}
+	if expired && st.Reason == "" && !primary.pending {
+		return rollback(deadlineExceeded)
 	}
 	if st.Reason != "" || primary.pending || canary.pending {
 		st.Since, st.MetricTerm = time.Time{}, 0
@@ -170,7 +184,7 @@ func (s *Server) advanceCanary(v *ctrl.View, r *spec.Route, primary, canary cana
 	var observe time.Duration
 	if st.Weight > 0 {
 		i := slices.IndexFunc(steps, func(step spec.CanaryStep) bool { return step.Weight == st.Weight })
-		if i < 0 || i+1 == len(steps) && st.Phase != "verifying" {
+		if i < 0 || i+1 == len(steps) && !st.ChecksCutover() {
 			return rollback("invalid step")
 		}
 		observe = steps[i].Observe.D()
@@ -208,7 +222,7 @@ func startStep(st spec.RouteStatus, weight int) spec.RouteStatus {
 	if st.Phase == "waiting" {
 		st.Phase = "observing"
 	}
-	if weight == 100 && st.Phase != "verifying" {
+	if weight == 100 && !st.ChecksCutover() {
 		st.Phase = "promoted"
 	}
 	return st
@@ -267,6 +281,14 @@ func (s *Server) canaryBatch(v *ctrl.View, r *spec.Route, approve int) *store.Ba
 	return &store.Batch{Ops: []store.Op{op}, BeforeAppend: func() error {
 		if err := s.checkCanaryInputs(v, r, p, c, advancing); err != nil {
 			return err
+		}
+		if r.Status.Weight > 0 && updated.Status.Reason == deadlineExceeded {
+			// Only the primary needs a fresh heartbeat to take traffic back.
+			fresh := *v
+			fresh.Now = time.Now().UTC()
+			if pendingHeartbeat(&fresh, p.read) {
+				return store.ErrConflict
+			}
 		}
 		if measured && (advancing || updated.Status.Awaiting != 0) {
 			for _, name := range r.Spec.CanaryMetrics.Ingress {

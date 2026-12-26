@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -128,8 +129,9 @@ func TestCanaryMetrics(t *testing.T) {
 func TestCanaryCutover(t *testing.T) {
 	var fail atomic.Bool
 	c := canaryCluster(t, &fail)
+	timed := strings.Replace(canaryRoute("timed", "{weight: 100, observe: 1s}"), "maxP99: 1s", "maxP99: 1s, progressDeadline: 2m", 1)
 	c.apply(canaryRoute("manual", "{weight: 100, manual: true, observe: 1s}") + "---\n" +
-		canaryRoute("auto", "{weight: 50, observe: 1s}, {weight: 100, observe: 1s}"))
+		canaryRoute("auto", "{weight: 50, observe: 1s}, {weight: 100, observe: 1s}") + "---\n" + timed)
 	var gate *spec.Route
 	c.eventually("blue-green approval", 10*time.Second, func() error {
 		gate = c.readRoute("manual")
@@ -141,7 +143,7 @@ func TestCanaryCutover(t *testing.T) {
 	if err := c.do("POST", fmt.Sprintf("/v1/routes/manual/promote/%d/100", gate.Version), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Pass the first automatic step. Hold both Routes at 100% with no
+	// Pass the first automatic step. Hold all Routes at 100% with no
 	// further requests: neither approval nor the old samples are enough.
 	c.eventually("automatic cutover", 10*time.Second, func() error {
 		s := c.readRoute("auto").Status
@@ -155,9 +157,9 @@ func TestCanaryCutover(t *testing.T) {
 		t.Helper()
 		var term uint64
 		c.eventually("fresh full-traffic baselines", 10*time.Second, func() error {
-			for _, name := range []string{"manual", "auto"} {
+			for name, phase := range map[string]string{"manual": "verifying", "auto": "verifying", "timed": "timed"} {
 				s := c.readRoute(name).Status
-				if s.MetricTerm <= after || s.Phase != "verifying" || s.Weight != 100 || s.Awaiting != 0 || s.Reason != "waiting for minimum canary requests" {
+				if s.MetricTerm <= after || s.Phase != phase || s.Weight != 100 || s.Awaiting != 0 || s.Reason != "waiting for minimum canary requests" {
 					return fmt.Errorf("%s: %+v", name, s)
 				}
 				term = s.MetricTerm
@@ -184,8 +186,14 @@ func TestCanaryCutover(t *testing.T) {
 	term := quiet(0)
 	auto := c.readRoute("auto")
 	check(auto, "verifying", 100, false)
+	bounded := c.readRoute("timed")
+	check(bounded, "timed", 100, false)
+	c.apply(strings.Replace(timed, "spec:", "labels: {group: blue}\nspec:", 1))
 	c.stopServer(c.leader())
 	quiet(term)
+	if d := bounded.Status.Deadline; d.IsZero() || c.readRoute("timed").Status.Deadline != d {
+		t.Fatal("label edit or election changed the deadline")
+	}
 	check(gate, "verifying", 100, false)
 	finish := func(name, phase string, weight int, reason string) {
 		t.Helper()
@@ -200,6 +208,8 @@ func TestCanaryCutover(t *testing.T) {
 	}
 	finish("auto", "promoted", 100, "")
 	check(auto, "promoted", 100, true)
+	finish("timed", "promoted", 100, "")
+	check(bounded, "promoted", 100, true)
 	fail.Store(true)
 	finish("manual", "rolledBack", 0, "canary HTTP error budget exceeded")
 	check(gate, "rolledBack", 0, false)

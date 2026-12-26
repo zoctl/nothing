@@ -30,7 +30,18 @@ spec:
 		t.Fatal(err)
 	}
 	cutover := strings.Replace(valid, "{weight: 100}", "{weight: 100, observe: 2s}", 1)
-	for _, plan := range []string{cutover, strings.Replace(cutover, "{weight: 20, observe: 2s}, ", "", 1)} {
+	withDeadline := func(plan, d string) string {
+		return strings.Replace(plan, "maxP99: 500ms", "maxP99: 500ms, progressDeadline: "+d, 1)
+	}
+	if _, err := spec.ParseYAML([]byte(withDeadline(valid, "10s"))); err == nil {
+		t.Fatal("accepted deadline without cutover observation")
+	}
+	for _, d := range []string{"null", "''", "0s", "-1s", "5000000000", "3s", "4s"} {
+		if _, err := spec.ParseYAML([]byte(withDeadline(cutover, d))); err == nil {
+			t.Errorf("accepted deadline %s", d)
+		}
+	}
+	for _, plan := range []string{withDeadline(cutover, "5s"), cutover, strings.Replace(cutover, "{weight: 20, observe: 2s}, ", "", 1)} {
 		if _, err := spec.ParseYAML([]byte(plan)); err != nil {
 			t.Fatal(err)
 		}
@@ -104,6 +115,11 @@ func TestCanaryCutoverTraffic(t *testing.T) {
 	check("verifying", 50, true)
 	rt.Status.Weight = 100
 	check("verifying", 100, true)
+	check("timed", 0, false)
+	rt.Spec.CanaryMetrics.ProgressDeadline = spec.Duration(5 * time.Minute)
+	rt.Status.Deadline = time.Now().UTC().Add(5 * time.Minute)
+	check("verifying", 0, false)
+	check("timed", 100, true)
 	check("promoted", 100, false)
 	check("rolledBack", 0, false)
 }
