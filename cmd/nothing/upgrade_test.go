@@ -52,6 +52,39 @@ func TestUpgradeStatus(t *testing.T) {
 	}
 }
 
+func TestUpgradeObserver(t *testing.T) {
+	calls := 0
+	c := &api.Client{Token: "observer-v1.test", Addrs: []string{"https://cluster", "http://fallback"}}
+	c.HTTP = &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.RequestURI() != "/v1/upgrade/status" || r.Header.Get("Authorization") != "Bearer "+c.Token {
+			t.Fatal("expected only a delegated upgrade read")
+		}
+		fmt.Fprintf(w, `[{"node":{"kind":"Node","name":"a","version":3,"status":{"ready":true,"version":"v2","supervisorVersion":"v2","installedVersion":"v2"}},"fresh":%t}]`, calls <= 2)
+	})}}
+	var out bytes.Buffer
+	run := func(args ...string) error {
+		out.Reset()
+		return upgradeStatus(t.Context(), &out, c, append([]string{"status"}, args...))
+	}
+	if run() == nil || calls != 0 {
+		t.Fatal("accepted insecure failover server")
+	}
+	c.Addrs = c.Addrs[:1]
+	if err := run("-o", "json"); err != nil || !strings.Contains(out.String(), "versions match") || strings.Contains(out.String(), "atTarget") {
+		t.Fatal("observer inventory", err)
+	}
+	if err := run("-target", "v2"); err != nil || !strings.Contains(out.String(), "at target") || calls != 2 {
+		t.Fatal("observer target", err)
+	}
+	if err := run(); err != nil || !strings.Contains(out.String(), "waiting: fresh heartbeat") {
+		t.Fatal("expected stale inventory without target failure", err)
+	}
+	if err := run("-target", "v2"); err == nil || !strings.Contains(out.String(), "waiting: fresh heartbeat") || calls != 4 {
+		t.Fatal("stale observer target accepted or retried through Node list")
+	}
+}
+
 func TestUpgradeTarget(t *testing.T) {
 	const good = `{"node":{"kind":"Node","name":"a","version":3,"status":{"ready":true,"version":"v2","supervisorVersion":"v2","installedVersion":"v2"}},"fresh":true}`
 	const old = `{"node":{"kind":"Node","name":"b","version":4,"status":{"ready":true,"version":"v1","supervisorVersion":"v1","installedVersion":"v1"}},"fresh":true}`

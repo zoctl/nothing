@@ -24,8 +24,7 @@ func AccessPath(action, resource string) (string, error) {
 func accessTarget(action, resource string) (string, string) {
 	switch action {
 	case "get":
-		switch resource {
-		case "status", "metrics", "targets", "events":
+		if validObserverReads([]string{resource}) {
 			return "GET", "/v1/" + resource
 		}
 	case "promote":
@@ -113,7 +112,8 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 	target := &http.Request{Method: method, URL: &url.URL{Path: path, RawQuery: query}, TLS: r.TLS, Header: r.Header}
 	var allowed bool
 	switch {
-	case strings.HasPrefix(token, PromoterPrefix) && !s.promoterTLS():
+	case !s.delegationTLS() && (strings.HasPrefix(token, PromoterPrefix) ||
+		strings.HasPrefix(token, observerPrefix) && path == upgradePath):
 		allowed = false
 	case path == "/v1/snapshot":
 		allowed = s.snapshotAuthorized(target)

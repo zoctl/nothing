@@ -38,7 +38,7 @@ func ObserverToken(token, name string, ttl time.Duration, reads ...string) (stri
 		return signObserver(token, name, now.Unix(), now.Add(ttl).Unix()), nil
 	}
 	if !validObserverReads(reads) {
-		return "", errors.New("allow a nonempty list of status, metrics, targets or events without duplicates")
+		return "", errors.New("allow a nonempty list of status, metrics, targets, events or upgrade/status without duplicates")
 	}
 	// Keep the TLS-only prefix. Older servers reject the suffix, and the
 	// signature binds it so stripping it can't grant the default reads.
@@ -49,7 +49,7 @@ func ObserverToken(token, name string, ttl time.Duration, reads ...string) (stri
 func validObserverReads(reads []string) bool {
 	for i, read := range reads {
 		switch read {
-		case "status", "metrics", "targets", "events":
+		case "status", "metrics", "targets", "events", "upgrade/status":
 		default:
 			return false
 		}

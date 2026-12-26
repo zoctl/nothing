@@ -2,6 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +58,94 @@ func TestUpgradeHeartbeat(t *testing.T) {
 	}
 	if rec := call(t, s, "GET", "/v1/upgrade/status", "", nil); rec.Code != 401 {
 		t.Fatal(rec.Code)
+	}
+}
+
+func TestUpgradeObserver(t *testing.T) {
+	ss, m := clusterWithScheme(t, 3, "https")
+	s, follower := leader(t, ss)
+	const hb = `{"labels":{"zone":"private-zone"},"status":{"version":"v2","installedVersion":"v2","supervisorVersion":"v1","idleUpgrade":"runners","address":"private-agent","ip":"10.0.0.1","cpu":1000,"volumes":{"data":"private-volume"}}}`
+	if rec := call(t, s, "POST", "/v1/nodes/n1/heartbeat", tok, hb); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	const endpoint = "https://example.com" + upgradePath
+	if rec := call(t, s, "GET", endpoint, tok, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "private-volume") {
+		t.Fatal("missing administrator Node details")
+	}
+	credential, err := ObserverToken(tok, "ops", time.Minute, "upgrade/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{{"fresh": true, "node": map[string]any{
+		"kind": "Node", "name": "n1", "version": float64(s.store.KindIndex(spec.KindNode)),
+		"spec": map[string]any{"drain": false}, "status": map[string]any{
+			"ready": true, "version": "v2", "installedVersion": "v2", "supervisorVersion": "v1", "idleUpgrade": "runners",
+		},
+	}}}
+	for _, server := range []*Server{s, follower} {
+		rec := call(t, server, "GET", endpoint, credential, nil)
+		var got []map[string]any
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("expected only upgrade fields on %s, HTTP %d", server.cfg.ID, rec.Code)
+		}
+	}
+	// A real proxy hop carries neither the original request context nor
+	// its grants. The leader must check the forwarded credential itself.
+	now := time.Now().Unix()
+	expired := signNamed(tok, observerPrefix, "ops", "~upgrade/status", now-60, now) + "~upgrade/status"
+	m.mu.Lock()
+	next := m.h[s.cfg.ID]
+	m.h[s.cfg.ID] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == upgradePath {
+			if r.Header.Get("Authorization") != "Bearer "+credential || r.TLS == nil {
+				t.Error("expected observer credential forwarded over TLS")
+			}
+			r = r.Clone(t.Context())
+			r.Header.Set("Authorization", "Bearer "+expired)
+		}
+		next.ServeHTTP(w, r)
+	})
+	m.mu.Unlock()
+	if rec := call(t, follower, "GET", endpoint, credential, nil); rec.Code != 401 {
+		t.Fatal("leader accepted an expired observer", rec.Code)
+	}
+}
+
+func TestUpgradeObserverScope(t *testing.T) {
+	credential, err := ObserverToken(tok, "ops", time.Minute, "upgrade/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultToken, err := ObserverToken(tok, "ops", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://example.com" + upgradePath
+	s := &Server{cfg: Config{Token: tok, Scheme: "https", PlainFallback: true}}
+	h := s.Authenticated(s.onLeader(func(http.ResponseWriter, *http.Request) { t.Fatal("dispatched read") }))
+	check := func(method, path, token, body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || strings.Contains(w.Body.String(), token) {
+			t.Fatalf("%s %s: got %d, expected %d and no credential", method, path, w.Code, want)
+		}
+	}
+	check("GET", endpoint, credential, "", 403)
+	check("GET", endpoint, defaultToken, "", 401)
+	check("GET", endpoint, defaultToken+"~upgrade/status", "", 401)
+	check("GET", "http://example.com"+upgradePath, credential, "", 401)
+	check("GET", endpoint, credential, "body", 401)
+	check("POST", endpoint, credential, "", 401)
+	for _, path := range []string{"objects/Node", "objects/Secret/db", "status", "events", "upgrade/status?all=1", "upgrade%2fstatus", "upgrade/status/"} {
+		check("GET", "https://example.com/v1/"+path, credential, "", 401)
+	}
+	w := httptest.NewRecorder()
+	new(Server).handleUpgradeStatus(w, httptest.NewRequest("GET", endpoint, nil))
+	if w.Code != 401 {
+		t.Fatal("tokenless cluster exposed upgrade status")
 	}
 }
 

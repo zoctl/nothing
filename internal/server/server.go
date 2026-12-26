@@ -283,6 +283,11 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 	}
 }
 
+func (s *Server) adminBearer(r *http.Request) bool {
+	auth := r.Header.Values("Authorization")
+	return len(auth) == 1 && subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+s.cfg.Token)) == 1
+}
+
 // Auth accepts the cluster token, a scrape token for metrics and targets,
 // a workflow's run token, a named observer for selected TLS reads or a named
 // promoter for one TLS write. Workers and backups authenticate separately.
@@ -298,6 +303,9 @@ func Auth(token string, h http.Handler) http.Handler {
 			ctx := r.Context()
 			if r.URL.Path == "/v1/events" {
 				ctx = context.WithValue(ctx, eventObserverKey{}, g.observer)
+			} else if r.URL.Path == upgradePath {
+				// Only the HTTPS leader proxy needs this, for reauthentication.
+				ctx = context.WithValue(ctx, upgradeObserverKey{}, upgradeBearer(r.Header.Get("Authorization")))
 			}
 			r = r.Clone(ctx)
 			r.Header.Del("Authorization")

@@ -104,7 +104,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.store.Index(), s.raft.Status())
 	})
-	mux.HandleFunc("GET /v1/upgrade/status", s.onLeader(s.handleUpgradeStatus))
+	mux.HandleFunc("GET "+upgradePath, s.onLeader(s.handleUpgradeStatus))
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/targets", s.handleTargets)
 	mux.HandleFunc("POST /v1/snapshot", s.handleOnlineSnapshot)
@@ -163,8 +163,10 @@ func errCode(err error) int {
 // otherwise.
 func (s *Server) onLeader(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, scoped := r.Context().Value(promotionKey{}).(promotionGrant); scoped && !s.promoterTLS() {
-			writeErr(w, http.StatusForbidden, errors.New("promotion credentials require HTTPS servers"))
+		_, promotion := r.Context().Value(promotionKey{}).(promotionGrant)
+		observer, _ := r.Context().Value(upgradeObserverKey{}).(upgradeBearer)
+		if (promotion || observer != "") && !s.delegationTLS() {
+			writeErr(w, http.StatusForbidden, errors.New("delegated requests require HTTPS servers"))
 			return
 		}
 		if s.raft.IsLeader() {
@@ -181,9 +183,16 @@ func (s *Server) onLeader(h http.HandlerFunc) http.HandlerFunc {
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target)
 				pr.Out.Header.Set("X-Nothing-Forwarded", s.cfg.ID)
+				if observer != "" {
+					pr.Out.Header.Set("Authorization", string(observer))
+				}
 			},
 			Transport: s.cfg.HTTP.Transport,
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				if observer != "" {
+					writeErr(w, http.StatusBadGateway, errors.New("upgrade leader unavailable"))
+					return
+				}
 				writeErr(w, http.StatusBadGateway, fmt.Errorf("leader %s: %v", leader, err))
 			},
 		}

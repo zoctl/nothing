@@ -65,6 +65,10 @@ type Client struct {
 	active int
 }
 
+// IsObserver selects the restricted read protocol. Only the server can
+// verify the signature, scope and expiry.
+func (c *Client) IsObserver() bool { return strings.HasPrefix(c.Token, "observer-v1.") }
+
 // Do sends in as JSON (when not nil) and decodes the answer into out (when
 // not nil). A server that can't be reached, or answers 502 to 504, is
 // skipped for the next one.
@@ -144,7 +148,7 @@ func (c *Client) once(ctx context.Context, base, method, path string, body []byt
 	if strings.HasPrefix(c.Token, "promoter-v1.") && req.URL.Scheme != "https" {
 		return 0, errors.New("promoter credentials require HTTPS")
 	}
-	if strings.HasPrefix(c.Token, "observer-v1.") && req.URL.Scheme != "https" {
+	if c.IsObserver() && req.URL.Scheme != "https" {
 		return 0, errors.New("observer credentials require HTTPS")
 	}
 	if body != nil {

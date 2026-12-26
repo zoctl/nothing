@@ -1,7 +1,6 @@
 package server
 
 import (
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/url"
@@ -19,11 +18,8 @@ type eventObserverKey struct{}
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// Auth also serves clusters configured without an admin credential.
-	token := s.cfg.Token
-	auth := r.Header.Values("Authorization")
-	admin := len(auth) == 1 && subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+token)) == 1
 	observer, _ := r.Context().Value(eventObserverKey{}).(string)
-	if !clusterKey(token) || (!admin && observer == "") {
+	if !clusterKey(s.cfg.Token) || observer == "" && !s.adminBearer(r) {
 		writeErr(w, http.StatusUnauthorized, errors.New("events require the cluster token or an events observer"))
 		return
 	}

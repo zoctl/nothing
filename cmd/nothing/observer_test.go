@@ -55,14 +55,14 @@ func TestObserverAllow(t *testing.T) {
 	t.Setenv("NOTHING_CACERT", "")
 	t.Setenv("NOTHING_TOKEN", "")
 	var out bytes.Buffer
-	for _, cmd := range []string{"observer", "events"} {
+	for _, cmd := range []string{"observer", "events", "upgrade"} {
 		if err := dispatch(t.Context(), &out, cmd, nil); err == nil || !strings.Contains(err.Error(), "empty") || out.Len() != 0 {
 			t.Fatal("expected rejection of empty token override")
 		}
 	}
 	const key = "test-only-key"
 	t.Setenv("NOTHING_TOKEN", key)
-	if err := dispatch(t.Context(), &out, "observer", []string{"mint", "-allow", "events,metrics", "incident"}); err != nil {
+	if err := dispatch(t.Context(), &out, "observer", []string{"mint", "-allow", "events,metrics,upgrade/status", "incident"}); err != nil {
 		t.Fatal(err)
 	}
 	h := server.Auth(key, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,7 @@ func TestObserverAllow(t *testing.T) {
 		}
 		w.WriteHeader(204)
 	}))
-	for target, want := range map[string]int{"events?since=5m": 204, "metrics": 204, "status": 401, "targets": 401} {
+	for target, want := range map[string]int{"events?since=5m": 204, "metrics": 204, "upgrade/status": 204, "status": 401, "targets": 401} {
 		r := httptest.NewRequest("GET", "https://example.com/v1/"+target, nil)
 		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(out.String()))
 		w := httptest.NewRecorder()

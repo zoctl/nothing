@@ -117,7 +117,7 @@ func checkedWorkflowStart(name, uid, version string) (string, Match) {
 
 // A TLS listener isn't enough: followers must never forward the bearer
 // through the temporary cleartext fallback used for cluster migrations.
-func (s *Server) promoterTLS() bool {
+func (s *Server) delegationTLS() bool {
 	return s.cfg.Scheme == "https" && !s.cfg.PlainFallback
 }
 

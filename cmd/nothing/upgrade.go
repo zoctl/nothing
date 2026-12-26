@@ -44,11 +44,24 @@ func upgradeStatus(ctx context.Context, out io.Writer, c *api.Client, args []str
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
 		return usage
 	}
-	if len(targets) == 1 {
-		return checkUpgrade(ctx, out, c, *format, targets[0], selected, usage)
-	}
-	if len(targets) != 0 || len(selected) != 0 {
+	if len(targets) > 1 || len(targets) == 0 && len(selected) != 0 {
 		return usage
+	}
+	if len(targets) == 1 || c.IsObserver() {
+		target := ""
+		if len(targets) == 1 {
+			target = targets[0]
+			if !upgradeLabel.MatchString(target) || target == "supervisor-only" {
+				return usage
+			}
+		}
+		slices.Sort(selected)
+		for i, name := range selected {
+			if spec.ValidName(name, 63) != nil || i > 0 && name == selected[i-1] {
+				return usage
+			}
+		}
+		return checkUpgrade(ctx, out, c, *format, target, selected)
 	}
 	nodes, err := diagnostic.List[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
 	if err != nil {
@@ -66,20 +79,17 @@ func upgradeSummary(n *spec.Node) upgradeRow {
 	return upgradeRow{Node: n.Name, Control: s.Version, Supervisor: s.SupervisorVersion, Installed: s.InstalledVersion, IdleUpgrade: s.IdleUpgrade, Status: spec.UpgradeStatus(n)}
 }
 
-func checkUpgrade(ctx context.Context, out io.Writer, c *api.Client, format, target string, selected []string, usage error) error {
-	if !upgradeLabel.MatchString(target) || target == "supervisor-only" {
-		return usage
-	}
-	slices.Sort(selected)
-	for i, name := range selected {
-		if spec.ValidName(name, 63) != nil || i > 0 && name == selected[i-1] {
-			return usage
+func checkUpgrade(ctx context.Context, out io.Writer, c *api.Client, format, target string, selected []string) error {
+	const path = "/v1/upgrade/status"
+	if c.IsObserver() {
+		if _, err := httpsRequests(ctx, c, "GET", path); err != nil {
+			return err
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var rows []api.UpgradeNode
-	if _, err := c.Get(ctx, "/v1/upgrade/status", &rows); err != nil {
+	if _, err := c.Get(ctx, path, &rows); err != nil {
 		return diagnostic.ReadError("upgrade", "leader upgrade status", err)
 	}
 	byName := make(map[string]api.UpgradeNode, len(rows))
@@ -106,20 +116,24 @@ func checkUpgrade(ctx context.Context, out io.Writer, c *api.Client, format, tar
 				r.Status = "offline"
 			case !row.Fresh:
 				r.Status = "waiting: fresh heartbeat"
+			case target == "":
+				// Observer inventory only; preserve the ordinary version summary.
 			case r.Control == target && r.Supervisor == target && r.Installed == target:
 				r.Status, atTarget = "at target", true
 			case r.Control == r.Supervisor && r.Control == r.Installed && r.Control != "" && r.Control != "supervisor-only":
 				r.Status = "waiting: different version"
 			}
 		}
-		r.Target, r.AtTarget = target, &atTarget
-		complete = complete && atTarget
+		if target != "" {
+			r.Target, r.AtTarget = target, &atTarget
+			complete = complete && atTarget
+		}
 		report = append(report, r)
 	}
 	if err := showUpgrades(out, format, report); err != nil {
 		return err
 	}
-	if !complete {
+	if target != "" && !complete {
 		return errors.New("upgrade target not confirmed: " + target)
 	}
 	return nil

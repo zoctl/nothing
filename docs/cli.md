@@ -189,7 +189,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 
 | Action | Resource |
 | --- | --- |
-| `get` | `status`, `metrics`, `targets`, `events` or `KIND/NAME` |
+| `get` | `status`, `metrics`, `targets`, `events`, `upgrade/status` or `KIND/NAME` |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (same permission as apply) |
 | `preempt` | `instance/NAME` (check or request a stop) |
@@ -220,9 +220,20 @@ unset observer
 ```
 
 `-allow` replaces the default `status,metrics,targets`. An `events` grant
-covers the whole cluster, not just the filter in the command. Use HTTPS.
-`observer mint` and `events` reject an empty `NOTHING_TOKEN` override and
-an unreadable or invalid configured CA.
+covers the whole cluster, not just the filter in the command. To check a
+rollout without granting access to Node objects:
+
+```sh
+(
+  observer=$(nothing observer mint -allow upgrade/status -ttl 10m release) &&
+    NOTHING_TOKEN="$observer" nothing auth can-i get upgrade/status &&
+    NOTHING_TOKEN="$observer" nothing upgrade status -target v0.3.2
+)
+```
+
+Use HTTPS for all servers. `observer mint`, `events` and `upgrade status`
+reject an empty `NOTHING_TOKEN` override and an unreadable or invalid
+configured CA.
 
 ## Manual preemption
 
@@ -566,9 +577,10 @@ change can cause [Pool growth](pools.md#growth-limits).
 
 ## Upgrade status
 
-`nothing upgrade status` without `-target` reads the Node list once. It doesn't install,
-drain or restart anything. `CONTROL`, `SUPERVISOR` and `INSTALLED` are the
-last reported versions. `-` means unknown. `versions match` compares
+With the cluster token, `nothing upgrade status` without `-target` reads
+the Node list once. It doesn't install, drain or restart anything.
+`CONTROL`, `SUPERVISOR` and `INSTALLED` are the last reported versions.
+`-` means unknown. `versions match` compares
 labels on one ready node, not checksums, cluster health or a desired tag.
 `IDLE UPGRADE` is the split supervisor's last [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
 check. With automatic upgrades off it reports `manual`, or `handoff` when
@@ -613,6 +625,11 @@ current Node revision in this leader's term, within the heartbeat timeout.
 After an election, a cordon or a worker key rotation, wait for the agent to
 report again. An older server without the [upgrade endpoint](api.md) fails
 the check rather than falling back to the ordinary Node list.
+
+With an [`upgrade/status` observer](#delegate-read-access), even the
+summary uses the leader and requires quorum. It shows `waiting: fresh
+heartbeat` for a ready Node without a current report. The grant covers
+all Nodes. `-node` filters the report locally, not the permission.
 
 ## Doctor
 

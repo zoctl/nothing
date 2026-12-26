@@ -110,7 +110,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          but their logs; -older for another age
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
-  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  issue a read-only token for status, metrics, targets or events
+  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events or upgrade/status
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume])
@@ -382,12 +382,15 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
 		return nil
-	case "events", "observer":
+	case "events", "observer", "upgrade":
 		c, err := bearerClient(cmd)
 		if err != nil {
 			return err
 		}
-		if cmd == "observer" {
+		switch cmd {
+		case "upgrade":
+			return upgradeStatus(ctx, out, c, args)
+		case "observer":
 			return observer(ctx, out, c, args)
 		}
 		return events(ctx, out, c, args)
@@ -401,8 +404,6 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return syncCmd(ctx, out, args)
 	case "dns-check":
 		return dnsCheck(ctx, out, args)
-	case "upgrade":
-		return upgradeStatus(ctx, out, cli(), args)
 	case "explain", "capacity", "why-pending", "dependencies":
 		return diagnose(ctx, out, cli(), cmd, args)
 	case "doctor":
