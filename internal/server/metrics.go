@@ -180,6 +180,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m.help("nothing_pool_machines", "gauge", "machines asked for and nodes joined")
+	m.help("nothing_pool_estimated_hourly_milliusd", "gauge", "desired machines at the configured hourly price in thousandths of a US dollar")
+	m.help("nothing_pool_budget_hourly_milliusd", "gauge", "growth budget in thousandths of a US dollar per hour")
 	for _, o := range s.list(spec.KindPool) {
 		p, err := spec.Decode[spec.PoolSpec, spec.PoolStatus](o)
 		if err != nil {
@@ -187,6 +189,11 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		m.put("nothing_pool_machines", []string{"pool", p.Name, "state", "desired"}, float64(p.Status.Desired))
 		m.put("nothing_pool_machines", []string{"pool", p.Name, "state", "nodes"}, float64(p.Status.Nodes))
+		if b := p.Spec.HourlyBudget; b != nil {
+			labels := []string{"pool", p.Name}
+			m.put("nothing_pool_estimated_hourly_milliusd", labels, float64(p.Status.Desired)*float64(b.MachineMilliUSD))
+			m.put("nothing_pool_budget_hourly_milliusd", labels, float64(b.LimitMilliUSD))
+		}
 	}
 }
 

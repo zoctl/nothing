@@ -3,7 +3,8 @@
 A `Pool` is a cloud group whose machines boot an agent with the pool's
 `labels` (from the group's launch template or instance template). When a
 service or job finds no node and a new machine would take it, the leader
-raises the group's size, up to `max`. A node running nothing but
+raises the group's size, up to `max` and any [growth limits](#growth-limits).
+A node running nothing but
 `every` work for `idle` is drained and its machine ended, down to `min`.
 A [maintenance reservation](objects.md#rolling-maintenance) keeps the
 node out of the idle count. Even after `drain` expires, the leader waits
@@ -40,3 +41,38 @@ machine ends, the leader's own is never picked, and `min` is at least 3.
 An AWS scale-in ends the drained instance and lowers the group by one; a
 machine that never joined in `boot` is given up by lowering the group's
 size, and the cloud picks which goes.
+
+## Growth limits
+
+Upgrade all servers first. Older leaders can ignore or drop the limits.
+These optional fields go under `spec` on an AWS or GCP Pool:
+
+```yaml
+min: 1
+max: 8
+cooldown: 2m
+maxGrowth: 2
+hourlyBudget: {machineMilliUSD: 35, limitMilliUSD: 150}
+```
+
+Here the controller can ask for two more machines every two minutes,
+up to four at $0.035 each ($0.140/hour). `maxGrowth` caps each increase
+in desired size for waiting work. Zero or omitted means no step limit.
+The cloud request also grows by at most that step, except to restore
+`min`. If the cloud falls behind the plan, it can catch up in successive
+requests without another cooldown.
+
+`hourlyBudget` uses your estimate, not live prices. Both rates are positive
+integers in thousandths of a US dollar per hour, up to 2147483647. Divide
+`limitMilliUSD` by `machineMilliUSD` and round down. That many machines
+must cover `min`; `max` still applies. A lower budget blocks further growth
+above the new limit, including retries of an older plan. It doesn't force
+machines out. Idle removal, failed boots and lowering `max` can still shrink
+the group. `nothing get pools` shows the reason when growth is limited.
+
+The leader checks the plan and confirms quorum before requesting growth.
+A change can't cancel a cloud request already in flight. This isn't a cap
+on the bill: prices, external changes to the group, replacement machines,
+storage and network charges can all change actual spending. Keep provider
+limits and billing alerts. The [metrics](api.md) compare the desired count
+at the configured price with the hourly budget, not actual spending.

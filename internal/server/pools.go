@@ -162,18 +162,49 @@ func (s *Server) syncPool(ctx context.Context, p *spec.Pool, groups map[string]*
 		// before comparing, or the machine comes straight back.
 		return nil
 	}
+	term := s.raft.ReadyTerm()
+	if term == 0 {
+		return nil
+	}
 	size, err := g.Size(ctx)
 	if err != nil {
 		return err
 	}
-	if size > p.Status.Desired && held("") {
+	if size < 0 {
+		return errors.New("negative cloud group size")
+	}
+	target := p.Status.Desired
+	if target < p.Spec.Min {
+		return nil // wait for the controller to set the new floor
+	}
+	if size > target && held("") {
 		return nil
 	}
-	if size != p.Status.Desired {
-		if err := g.Resize(ctx, p.Status.Desired); err != nil {
+	if size < target {
+		// Desired can predate a tighter budget. Limit new requests without
+		// terminating machines already above it. Restore min immediately.
+		target = min(target, max(size, p.Spec.GrowthLimit()))
+		if step := p.Spec.MaxGrowth; step > 0 && target-size > step {
+			target = min(target, max(p.Spec.Min, size+step))
+		}
+		if target == size {
+			return nil
+		}
+		// Size is a cloud RPC. Confirm leadership and recheck the plan
+		// after it returns, even if the old spec had no budget.
+		if _, err := s.raft.Apply(ctx, nil); err != nil {
 			return err
 		}
-		s.cfg.Logf("pool %s: %d machines, was %d", p.Name, p.Status.Desired, size)
+	}
+	if size != target {
+		cur := s.store.Get(spec.KindPool, p.Name)
+		if cur == nil || cur.UID != p.UID || cur.Version != p.Version || s.raft.ReadyTerm() != term {
+			return nil
+		}
+		if err := g.Resize(ctx, target); err != nil {
+			return err
+		}
+		s.cfg.Logf("pool %s: %d machines, was %d", p.Name, target, size)
 	}
 	return nil
 }

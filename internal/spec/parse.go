@@ -82,6 +82,14 @@ func parseDoc(raw any) (*Object, error) {
 		return nil, fmt.Errorf("%s objects are written by the cluster, not applied", kind)
 	}
 	o := &Object{Meta: Meta{Kind: kind, Name: d.Name, Labels: map[string]string(d.Labels)}}
+	if kind == KindPool {
+		fields, _ := d.Spec.(map[string]any)
+		for k, value := range fields {
+			if value == nil && (strings.EqualFold(k, "hourlyBudget") || strings.EqualFold(k, "maxGrowth")) {
+				return nil, fmt.Errorf("%s can't be null", k)
+			}
+		}
+	}
 	if kind == KindRoute {
 		fields, _ := d.Spec.(map[string]any)
 		if _, steps := fields["canarySteps"]; steps {

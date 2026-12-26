@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,84 @@ func (g *testGroup) Remove(_ context.Context, id string) error {
 		g.onRemove()
 	}
 	return nil
+}
+
+type budgetGroup struct {
+	testGroup
+	size, requested int
+	onSize          func()
+}
+
+func (g *budgetGroup) Size(context.Context) (int, error) {
+	if g.onSize != nil {
+		g.onSize()
+	}
+	return g.size, nil
+}
+func (g *budgetGroup) Resize(_ context.Context, n int) error { g.requested = n; return nil }
+
+func TestPoolBudgetActuator(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	g := &budgetGroup{}
+	s.cfg.Groups = func(*spec.PoolSpec, map[string]string) (cloud.Group, error) { return g, nil }
+	const pool = `kind: Pool
+name: workers
+spec:
+  labels: {pool: workers}
+  max: 8
+  maxGrowth: 1
+  hourlyBudget: {machineMilliUSD: 35, limitMilliUSD: 99}
+  aws: {region: us-east-1, group: workers, secret: aws}
+`
+	results(t, call(t, s, "POST", "/v1/apply", tok, "kind: Secret\nname: aws\nspec: {data: {}}\n---\n"+pool))
+	// A tighter budget can arrive after the controller requested five.
+	st := spec.PoolStatus{Desired: 5, Changed: time.Now().UTC()}
+	raw, _ := json.Marshal(st)
+	if res, err := s.apply(t.Context(), &store.Batch{Ops: []store.Op{store.Status(spec.KindPool, "workers", raw)}}); err != nil || res.Err() != nil {
+		t.Fatalf("status: %v %v", res, err)
+	}
+	// Wait for the controller to report the over-budget plan so its
+	// status write doesn't race the actuator's version check.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for {
+		o := s.store.Get(spec.KindPool, "workers")
+		if strings.Contains(string(o.Status), "hourly budget") {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("no budget status")
+		}
+		s.store.Wait(ctx, o.Version)
+	}
+	get := func() *spec.Pool {
+		p, err := spec.Decode[spec.PoolSpec, spec.PoolStatus](s.store.Get(spec.KindPool, "workers"))
+		if err != nil || p.Status.Desired != 5 {
+			t.Fatalf("unexpected plan: %v %v", p, err)
+		}
+		return p
+	}
+	groups := map[string]*poolGroup{}
+	check := func(size, want int) {
+		t.Helper()
+		g.size, g.requested = size, -1
+		if err := s.syncPool(t.Context(), get(), groups); err != nil || g.requested != want {
+			t.Fatalf("size %d, requested %d, want %d: %v", size, g.requested, want, err)
+		}
+	}
+	check(0, 1)
+	check(1, 2)
+	check(2, -1)
+	check(4, -1) // don't shrink an over-budget group just to hit the limit
+	metrics := call(t, s, "GET", "/v1/metrics", tok, nil).Body.String()
+	for _, line := range []string{`nothing_pool_estimated_hourly_milliusd{pool="workers"} 175`, `nothing_pool_budget_hourly_milliusd{pool="workers"} 99`} {
+		if !strings.Contains(metrics, line+"\n") {
+			t.Errorf("missing %s", line)
+		}
+	}
+	g.onSize = func() { results(t, call(t, s, "POST", "/v1/apply", tok, strings.Replace(pool, "99", "35", 1))) }
+	check(1, -1) // don't spend against a plan superseded during Size
 }
 
 // A machine taken out of its group takes its node with it, though the

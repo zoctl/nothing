@@ -1,12 +1,80 @@
 package ctrl
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestPoolGrowth(t *testing.T) {
+	s := newSim(t)
+	const pool = `kind: Pool
+name: cloud
+spec:
+  labels: {pool: cloud}
+  min: 2
+  max: 9
+  maxGrowth: 1
+  hourlyBudget: {machineMilliUSD: 30, limitMilliUSD: 125}
+  aws: {region: us-east-1, group: workers, secret: aws}
+`
+	s.apply(pool + `---
+kind: Service
+name: batch
+spec:
+  replicas: 8
+  placement: {spread: node}
+  run: {exec: web}
+`)
+	check := func(after time.Duration, want int, msg string) {
+		t.Helper()
+		s.tick(after)
+		st := s.pool("cloud").Status
+		if st.Desired != want || !strings.Contains(st.Message, msg) || len(st.Removing) != 0 {
+			t.Fatalf("want %d and %q, got %+v", want, msg, st)
+		}
+	}
+	check(time.Second, 2, "") // the floor isn't rate limited
+	check(time.Minute, 2, "cooldown")
+	check(time.Minute, 3, "maxGrowth 1")
+	check(2*time.Minute, 4, "hourly budget allows 4")
+	check(2*time.Minute, 4, "hourly budget allows 4")
+	s.apply(strings.Replace(pool, "125", "60", 1))
+	check(2*time.Minute, 4, "hourly budget allows 2") // no forced shrink
+	s.apply(strings.Replace(pool, "125", "200", 1))
+	check(time.Second, 5, "maxGrowth 1")
+}
+
+func TestPoolBudgetLeavesDomainForAnotherPool(t *testing.T) {
+	s := newSim(t)
+	s.apply(`kind: Pool
+name: first
+spec:
+  labels: {pool: first, rack: west}
+  max: 1
+  hourlyBudget: {machineMilliUSD: 20, limitMilliUSD: 19}
+  aws: {region: us-west-1, group: first, secret: aws}
+---
+kind: Pool
+name: second
+spec:
+  labels: {pool: second, rack: west}
+  max: 1
+  aws: {region: us-west-1, group: second, secret: aws}
+---
+kind: Service
+name: web
+spec:
+  placement: {failureDomain: rack}
+  run: {exec: web}
+`)
+	s.tick(time.Second)
+	if a, b := s.pool("first").Status.Desired, s.pool("second").Status.Desired; a != 0 || b != 1 {
+		t.Fatalf("desired %d %d", a, b)
+	}
+}
 func TestPoolMaintenance(t *testing.T) {
 	for _, reboot := range []bool{false, true} {
 		n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "n"}, Status: spec.NodeStatus{Ready: !reboot}}

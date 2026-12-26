@@ -7,6 +7,31 @@ import (
 	"time"
 )
 
+func TestPoolGrowthPolicy(t *testing.T) {
+	const pool = "kind: Pool\nname: cloud\nspec:\n  labels: {pool: cloud}\n  aws: {region: us-east-1, group: workers, secret: aws}\n  min: 2\n  max: 7\n  "
+	for _, bad := range []string{
+		"maxGrowth: -1", "maxGrowth: null", "hourlyBudget: null", "hourlyBudget: {}",
+		"hourlyBudget: {machineMilliUSD: 1}", "hourlyBudget: {limitMilliUSD: 7}",
+		"hourlyBudget: {machineMilliUSD: 0, limitMilliUSD: 1}",
+		"hourlyBudget: {machineMilliUSD: 3, limitMilliUSD: 5}",
+		"hourlyBudget: {machineMilliUSD: 1, limitMilliUSD: 2147483648}",
+	} {
+		if _, err := ParseYAML([]byte(pool + bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	for policy, want := range map[string]int{"": 7, "hourlyBudget: {machineMilliUSD: 1, limitMilliUSD: 100}": 7, "maxGrowth: 1\n  hourlyBudget: {machineMilliUSD: 3, limitMilliUSD: 8}": 2} {
+		objs, err := ParseYAML([]byte(pool + policy))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Decode[PoolSpec, PoolStatus](objs[0])
+		if err != nil || p.Spec.GrowthLimit() != want {
+			t.Fatalf("%s: %v, want %d", objs[0].Spec, err, want)
+		}
+	}
+}
+
 func TestHostWorkValidation(t *testing.T) {
 	for _, bad := range []string{"Job, parallel: 1", "Job, every: true, parallel: -1", "Job, every: true, offline: true", "Service, offline: true", "Service, offline: true, every: true, env: {X: '${secret.x.y}'}", "Service, offline: true, stable: true"} {
 		kind, fields, _ := strings.Cut(bad, ", ")

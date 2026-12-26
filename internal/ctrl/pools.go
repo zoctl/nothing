@@ -70,9 +70,13 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]map[st
 		booting = expect - len(ready)
 	}
 	calm := v.Now.Sub(st.Changed) >= sp.Cooldown.D()
+	limit := sp.GrowthLimit()
 	room := max(sp.Min-st.Desired, 0)
 	if calm && st.Desired >= sp.Min {
-		room = max(sp.Max-st.Desired, 0)
+		room = max(limit-st.Desired, 0)
+		if sp.MaxGrowth > 0 {
+			room = min(room, sp.MaxGrowth)
+		}
 	}
 	waiting := v.waiting(p, claimed, booting+room)
 	need := max(waiting-booting, 0)
@@ -87,9 +91,13 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]map[st
 		st.Desired, st.Changed = sp.Max, v.Now
 	case need > 0 && st.Desired >= sp.Max:
 		msg = append(msg, fmt.Sprintf("at max %d, work for %d more waits", sp.Max, need))
-	case need > 0 && calm:
-		st.Desired, st.Changed = min(st.Desired+need, sp.Max), v.Now
-	case need > 0:
+	case need > 0 && room > 0:
+		growth := min(need, room)
+		st.Desired, st.Changed = st.Desired+growth, v.Now
+		if need > growth && st.Desired < limit {
+			msg = append(msg, fmt.Sprintf("maxGrowth %d, work for %d more waits", sp.MaxGrowth, need-growth))
+		}
+	case need > 0 && st.Desired < limit:
 		msg = append(msg, fmt.Sprintf("work for %d more waits for the cooldown", need))
 	case waiting == 0 && booting == 0 && calm && st.Desired-len(st.Removing) > len(ready):
 		// Machines that never joined in Boot: stop asking for them.
@@ -100,6 +108,9 @@ func (v *View) pool(p *spec.Pool, st *spec.PoolStatus, claimed map[string]map[st
 	if st.Desired < before.Desired && v.PoolHeld(p, "") {
 		st.Desired, st.Changed = before.Desired, before.Changed
 		msg = append(msg, "shrink deferred for maintenance")
+	}
+	if limit < sp.Max && (st.Desired > limit || st.Desired == limit && need > room) {
+		msg = append(msg, fmt.Sprintf("hourly budget allows %d machines, %d desired", limit, st.Desired))
 	}
 	if booting > 0 {
 		msg = append(msg, fmt.Sprintf("%d booting", booting))

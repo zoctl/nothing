@@ -90,7 +90,7 @@ other way.
 | [docs/web.md](docs/web.md) | private operator UI, placement, events, health graphs, logs and changes |
 | [docs/cli.md](docs/cli.md) | the commands, Git drift and sync, autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
 | [docs/network.md](docs/network.md) | the cluster's DNS zone and the ingress |
-| [docs/pools.md](docs/pools.md) | AWS and GCP groups that grow and shrink |
+| [docs/pools.md](docs/pools.md) | AWS and GCP groups, growth limits and estimated hourly budgets |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |
 | [docs/api.md](docs/api.md) | every endpoint, the metrics and Prometheus discovery |
 | [docs/development.md](docs/development.md) | building, releasing and where the code is |

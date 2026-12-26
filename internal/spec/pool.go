@@ -12,9 +12,11 @@ import (
 // agent that joins with the pool's labels.
 type PoolSpec struct {
 	// Labels mark the pool's nodes; a new machine's agent has them.
-	Labels map[string]string `json:"labels"`
-	Min    int               `json:"min,omitempty"`
-	Max    int               `json:"max"`
+	Labels       map[string]string `json:"labels"`
+	Min          int               `json:"min,omitempty"`
+	Max          int               `json:"max"`
+	MaxGrowth    int               `json:"maxGrowth,omitempty"` // demand-driven machines per cooldown, zero for unlimited
+	HourlyBudget *PoolBudget       `json:"hourlyBudget,omitempty"`
 	// Node is what a new machine offers, to tell whether waiting work
 	// would fit on one.
 	Node PoolNode `json:"node,omitzero"`
@@ -37,6 +39,25 @@ type PoolSpec struct {
 
 	AWS *AWSGroup `json:"aws,omitempty"`
 	GCP *GCPGroup `json:"gcp,omitempty"`
+}
+
+// PoolBudget prices each machine at a fixed rate in thousandths of a dollar.
+// Divide instead of multiplying by the desired count, which can be large.
+type PoolBudget struct {
+	MachineMilliUSD int32 `json:"machineMilliUSD"`
+	LimitMilliUSD   int32 `json:"limitMilliUSD"`
+}
+
+// GrowthLimit only constrains increases. Lowering a budget must not tell
+// the provider to remove an arbitrary machine.
+func (p *PoolSpec) GrowthLimit() int {
+	if b := p.HourlyBudget; b != nil {
+		if b.MachineMilliUSD <= 0 || b.LimitMilliUSD <= 0 {
+			return 0
+		}
+		return min(p.Max, int(b.LimitMilliUSD/b.MachineMilliUSD))
+	}
+	return p.Max
 }
 
 type PoolNode struct {
@@ -89,6 +110,17 @@ func (p *PoolSpec) validate() error {
 	}
 	if p.Min < 0 || p.Max < p.Min {
 		return fmt.Errorf("min %d and max %d: 0 <= min <= max", p.Min, p.Max)
+	}
+	if p.MaxGrowth < 0 {
+		return errors.New("maxGrowth can't be negative")
+	}
+	if b := p.HourlyBudget; b != nil {
+		if b.MachineMilliUSD <= 0 || b.LimitMilliUSD <= 0 {
+			return errors.New("hourlyBudget: machineMilliUSD and limitMilliUSD must both be positive")
+		}
+		if p.GrowthLimit() < p.Min {
+			return errors.New("hourlyBudget must cover min machines")
+		}
 	}
 	if p.Servers && p.Min < 3 {
 		return errors.New("a pool of servers keeps min at 3 or more")
