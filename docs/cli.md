@@ -936,6 +936,39 @@ changed. The leader checks the Service and sampled instances by UID and
 version and rechecks rollout readiness. On a conflict, let the next run
 sample again.
 
+### Preview Pool costs
+
+```sh
+nothing autoscale --max 8 --max-growth 4 --pool-cost web
+```
+
+`--pool-cost` is read-only and can't be used with `--apply`. On a growth
+recommendation the CLI tries the extra replicas on existing nodes, then
+runs the [Pool controller](pools.md#shared-demand) locally twice. It shows
+how many copies fit now, how many machines in flight or planned can cover
+and how many copies would still wait. For each Pool, compare the next
+pass without and with the change:
+
+```text
+Additional replicas: 1 fit now, 2 covered by Pools, 1 still waiting
+Pool/cloud desired now 0, next pass without/with growth 0/1, estimate 0/30 milliUSD/h (budget 50)
+```
+
+Both passes include existing pending demand. The two prices use the
+Pool's `hourlyBudget.machineMilliUSD` (here $0.030 per machine per hour).
+Without that field the price is unknown. There's no cloud API call,
+allocation, admission check or estimate of savings on scale-down.
+
+This is one pass, not a forecast of the final group size. The CLI reads
+status, Nodes, Pools, Jobs, Instances and Services separately and checks
+that the sampled Service and replicas still match by UID and version.
+Other work can change, and the CLI can't check the leader's heartbeat
+or worker credentials. It uses the recorded placement failures of other
+workloads rather than rescheduling them. Growth estimates require a
+non-`stable` Service on ready, non-draining nodes. The simulation allows
+up to 256 extra replicas and a packing queue of 4096 including those
+extras, pending Jobs and the full desired counts of unplaced Services.
+
 ### Repeat scaling decisions
 
 ```sh

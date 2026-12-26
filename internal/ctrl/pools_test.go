@@ -8,6 +8,87 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestPreviewGrowth(t *testing.T) {
+	s := newSim(t, "one", "two")
+	s.apply(`kind: Service
+name: web
+spec:
+  placement: {spread: node}
+  run: {exec: serve}
+---
+kind: Pool
+name: cloud
+spec:
+  labels: {pool: cloud}
+  max: 6
+  hourlyBudget: {machineMilliUSD: 30, limitMilliUSD: 65}
+  aws: {region: us-east-1, group: workers, secret: aws}
+`)
+	s.tick(time.Second)
+	v, errs := Load(s.st)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now
+	check := func(baseline, projected, covered, waiting int) {
+		t.Helper()
+		r, err := v.PreviewGrowth("web", 5)
+		if err != nil || r.Baseline["cloud"] != baseline || r.Projected["cloud"] != projected || r.Placed != 1 || r.Covered != covered || r.Waiting != waiting {
+			t.Fatalf("preview %+v: %v", r, err)
+		}
+	}
+	check(0, 2, 2, 1)
+	p := v.Pools["cloud"]
+	if p.Status.Desired != 0 || len(v.Instances) != 1 || v.Services["web"].Spec.ReplicaCount() != 1 {
+		t.Fatal("preview modified inventory")
+	}
+	// Another workload already needs a machine even without growth.
+	j := &spec.Job{Meta: spec.Meta{Kind: spec.KindJob, Name: "build"}}
+	j.Spec.Run.Exec, j.Status.Message = "build", "no node fits"
+	v.Jobs[j.Name] = j
+	check(1, 2, 2, 1)
+	delete(v.Jobs, j.Name)
+	p.Status.Desired, p.Status.Changed = 1, v.Now
+	check(1, 1, 1, 2) // cooldown, one machine booting
+	p.Spec.Node.Runtimes = []string{spec.RuntimeContainerd}
+	check(1, 1, 0, 3)
+	if _, err := v.PreviewGrowth("web", 10000000); err == nil {
+		t.Fatal("unbounded growth")
+	}
+}
+
+func TestPreviewGrowthIdleIsolation(t *testing.T) {
+	s := newSim(t)
+	s.node("idle", map[string]string{"pool": "cloud"})
+	s.apply(`kind: Service
+name: web
+spec:
+  replicas: 0
+  run: {exec: serve}
+---
+kind: Pool
+name: cloud
+spec:
+  labels: {pool: cloud}
+  max: 2
+  aws: {region: us-east-1, group: workers, secret: aws}
+`)
+	v, errs := Load(s.st)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now
+	p := v.Pools["cloud"]
+	p.Status.Desired = 1
+	p.Status.Idle = map[string]time.Time{"idle": v.Now.Add(-time.Hour)}
+	// Without growth the controller would drain the only node. That must
+	// not hide it from the second simulation or change the input view.
+	r, err := v.PreviewGrowth("web", 1)
+	if err != nil || r.Placed != 1 || r.Projected["cloud"] != 1 || v.Nodes["idle"].Spec.Drain || len(p.Status.Idle) != 1 || len(p.Status.Removing) != 0 {
+		t.Fatalf("preview %+v, Pool %+v: %v", r, p.Status, err)
+	}
+}
+
 func TestPoolGrowth(t *testing.T) {
 	s := newSim(t)
 	const pool = `kind: Pool

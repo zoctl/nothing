@@ -25,6 +25,7 @@ import (
 func TestAutoscaleFlags(t *testing.T) {
 	for _, args := range []string{
 		"web", "--max 0 web", "--max 3 --min 0 web", "--max 3 --min 4 web",
+		"--max 3 --pool-cost --apply web",
 		"--max 3 --target 101 web", "--max 3 --target 0 web", "--max 3 --sample 0s web",
 		"--max 3 --stabilize -1s web", "--max 3 ../web", "--max 3 web api",
 		"--max 3 --max-growth 0 web", "--max 3 --scale-down-delay -1s web",
@@ -52,6 +53,14 @@ type autoscaleCase struct {
 func TestAutoscale(t *testing.T) {
 	for _, tc := range []autoscaleCase{
 		{"preview", "", 2, 0, "CPU 200.0% (target 70%) replicas 2 -> 3 (dry run)"},
+		{"pool cost", "--pool-cost --max-growth 4", 2, 0, `Additional replicas: 1 fit now, 2 covered by Pools, 1 still waiting
+Pool/cloud desired now 0, next pass without/with growth 0/1, estimate 0/30 milliUSD/h (budget 50)
+Pool/spare desired now 0, next pass without/with growth 0/0, cost unknown`},
+		{"pool stale", "--pool-cost", 2, 0, ""},
+		{"pool replaced", "--pool-cost", 2, 0, ""},
+		{"pool unavailable", "--pool-cost", 2, 0, ""},
+		{"pool lagging", "--pool-cost", 2, 0, ""},
+		{"pool shrink", "--pool-cost", 0, 0, "2 -> 1 (dry run)"},
 		{"up", "--apply", 2, 3, "2 -> 3"},
 		{"growth cap", "--apply --max-growth 2", 2, 4, "2 -> 4"},
 		{"CPU demand", "--apply --max-growth 6", 2, 6, "2 -> 6"},
@@ -180,8 +189,35 @@ func (tc autoscaleCase) sample(t *testing.T, start time.Time, s spec.Service, in
 				}
 			}
 			enc.Encode(s)
+		case "GET /v1/status":
+			if !strings.Contains(tc.flags, "--pool-cost") || tc.load == 0 {
+				t.Fatalf("unexpected preview: %s", r.URL)
+			}
+			fmt.Fprintf(w, `{"caught_up":%t}`, tc.name != "pool lagging")
+		case "GET /v1/objects/Node":
+			fmt.Fprint(w, `[{"kind":"Node","name":"n1","status":{"ready":true,"cpu":1500,"memory":1024,"runtimes":["exec"]}}]`)
+		case "GET /v1/objects/Pool":
+			if tc.name == "pool unavailable" {
+				http.Error(w, "unavailable", 503)
+				return
+			}
+			fmt.Fprint(w, `[
+				{"kind":"Pool","name":"cloud","spec":{"labels":{"pool":"cloud"},"max":9,
+				 "node":{"cpu":1000,"memory":1024,"runtimes":["exec"]},
+				 "hourlyBudget":{"machineMilliUSD":30,"limitMilliUSD":50}}},
+				{"kind":"Pool","name":"spare","spec":{"max":0,"labels":{"pool":"spare"}}}]`)
+		case "GET /v1/objects/Job":
+			fmt.Fprint(w, `[]`)
+		case "GET /v1/objects/Service":
+			if tc.name == "pool stale" {
+				s.Version++
+			}
+			enc.Encode([]spec.Service{s})
 		case "GET /v1/objects/Instance":
 			lists++
+			if lists == 3 && tc.name == "pool replaced" {
+				ins[0].UID++
+			}
 			switch tc.name {
 			case "newest ready":
 				ins[1].Status.ReadySince = start.Add(-3 * time.Minute)
@@ -283,6 +319,9 @@ func (tc autoscaleCase) sample(t *testing.T, start time.Time, s spec.Service, in
 		args = append(args, "--metrics", path)
 	}
 	err := autoscale(t.Context(), &out, c, append(args, "web"))
+	if err != nil && strings.Contains(out.String(), "Additional replicas:") {
+		t.Fatalf("partial Pool preview: %s", &out)
+	}
 	if (err != nil) != (tc.want == "") || !strings.Contains(out.String(), tc.want) || (posts == 1) != (tc.write != 0) {
 		t.Fatalf("posts=%d out=%q err=%v", posts, out.String(), err)
 	}

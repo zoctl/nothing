@@ -29,7 +29,7 @@ type poolSupply struct {
 // enough. Shrinking only drains the node and lists it in Removing; the
 // server's actuator takes the machine away and deletes the node, and the
 // next tick lowers Desired.
-func pools(v *View) {
+func pools(v *View) map[string]poolClaims {
 	claimed := make(map[string]poolClaims) // owner -> work covered this tick
 	// Pack machines already on the way (or required by min) before
 	// buying capacity anywhere, even in a lexically earlier Pool.
@@ -60,6 +60,7 @@ func pools(v *View) {
 			save(v, p)
 		}
 	}
+	return claimed
 }
 
 func (v *View) poolSupply(p *spec.Pool) poolSupply {

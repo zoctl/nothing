@@ -111,6 +111,8 @@ must cover `min`; `max` still applies. A lower budget blocks further growth
 above the new limit, including retries of an older plan. It doesn't force
 machines out. Idle removal, failed boots and lowering `max` can still shrink
 the group. `nothing get pools` shows the reason when growth is limited.
+Use [`nothing autoscale --pool-cost`](cli.md#preview-pool-costs) to compare
+estimated hourly costs with and without a proposed Service increase.
 
 The leader checks the plan and confirms quorum before requesting growth.
 A change can't cancel a cloud request already in flight. This isn't a cap

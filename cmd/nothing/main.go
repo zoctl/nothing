@@ -68,7 +68,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m]
                     [--max-growth N] [--scale-down-delay D] [--scheduled-min 'N=CRON']
                     [--metrics FILE --per-replica NAME=N|--threshold NAME=N]
-                    [--interval D [--scale-down-window D]] [--apply] SERVICE
+                    [--interval D [--scale-down-window D]] [--pool-cost | --apply] SERVICE
                                          preview or apply checked scaling decisions
   nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
                                          one instance's log, or every live instance's

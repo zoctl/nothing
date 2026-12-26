@@ -23,7 +23,7 @@ import (
 type scaleLoop struct {
 	policy                           scalePolicy
 	sample, stable, interval, window time.Duration
-	apply                            bool
+	apply, poolCost                  bool
 	uid                              uint64
 	low                              lowDemand
 }
@@ -43,11 +43,15 @@ func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string)
 	fs.DurationVar(&loop.interval, "interval", 0, "wait between decisions (10s to 24h)")
 	fs.DurationVar(&loop.window, "scale-down-window", 0, "require repeated low demand over this period (needs --interval)")
 	fs.BoolVar(&loop.apply, "apply", false, "apply proposed changes")
+	fs.BoolVar(&loop.poolCost, "pool-cost", false, "estimate Pool demand and hourly cost for growth (preview only)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 || loop.sample < time.Second || loop.stable <= 0 {
-		return errors.New("usage: nothing autoscale [options] --max N [--apply] SERVICE (sample >= 1s, stabilize > 0)")
+		return errors.New("usage: nothing autoscale [options] --max N [--pool-cost | --apply] SERVICE (sample >= 1s, stabilize > 0)")
+	}
+	if loop.apply && loop.poolCost {
+		return errors.New("autoscale --pool-cost is preview only; omit --apply")
 	}
 	var badInterval, badWindow bool
 	fs.Visit(func(f *flag.Flag) {
@@ -160,6 +164,9 @@ func (l *scaleLoop) once(ctx context.Context, out io.Writer, c *api.Client, name
 	}
 	if !l.apply {
 		fmt.Fprintln(out, " (dry run)")
+		if l.poolCost && next > n {
+			return previewPoolCost(ctx, out, c, s, obs.members, next)
+		}
 		return nil
 	}
 	fmt.Fprintln(out)
