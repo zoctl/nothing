@@ -139,15 +139,19 @@ func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
 	var reply struct {
 		Idle  bool   `json:"idle"`
 		Index uint64 `json:"index"`
+		Fleet string `json:"fleet"`
 	}
 	path := "/v1/nodes/" + url.PathEscape(a.cfg.Name) + "/heartbeat?idle=1"
+	if a.cfg.FleetOnly {
+		path += "&fleet=" + url.QueryEscape(target)
+	}
 	// Decode only the successful reply. A partial response from one server
 	// must not fill in fields missing from an older server on retry.
 	var raw json.RawMessage
 	if err := a.cfg.API.Do(ctx, http.MethodPost, path, &hb, &raw); err != nil {
 		return false
 	}
-	if json.Unmarshal(raw, &reply) != nil || !reply.Idle || reply.Index < floor {
+	if json.Unmarshal(raw, &reply) != nil || !reply.Idle || reply.Index < floor || a.cfg.FleetOnly && reply.Fleet != target {
 		return false
 	}
 	st := a.heartbeat().Status

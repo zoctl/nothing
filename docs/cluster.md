@@ -144,6 +144,24 @@ last reported wait on each node. Use `nothing upgrade status -target VERSION`
 to require an exact match and a fresh heartbeat. The optional Node status
 field `idleUpgrade` comes from the supervisor, not the control process.
 
+## Upgrade idle supervisors in sequence
+
+For planned upgrades set `Environment=NOTHING_UPGRADE_IDLE=fleet` instead
+of `1` on each split supervisor **before** staging a release. Restart the
+units to pick up the setting when safe. Upgrade all servers to understand
+fleet Jobs first. Use authenticated TLS. Check that each running supervisor
+reports `fleetOnly: true`; a supervisor still using `1` can exit on its own.
+Stage the binaries and upgrade the control processes separately. Then
+[preview and start a fleet Job](cli.md#fleet-upgrades).
+
+The same local idle checks apply. The server permits only the Job's current
+target to exit, not every idle machine at once. A node running an `every`
+Service can hold up the entire Job. Nothing drains it or stops playback.
+A Service assigned after the check waits for the supervisor's next watch.
+As with `1`, allow for DNS and ingress interruptions. This mode doesn't use
+supervisor slots, download binaries or roll back a bad installation. If a
+node fails to come back, fix that node before the window closes or start a
+new Job after recovery.
 ## Hand off one running Service
 
 On a dedicated Linux split node, `-handoff web` lets the supervisor

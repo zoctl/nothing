@@ -469,6 +469,12 @@ func (s *Server) controllerClock(v *ctrl.View) {
 	defer s.mu.Unlock()
 	v.Seen = maps.Clone(s.beats)
 	v.LeaderSince, v.LeaderTerm = s.leaderSince, s.leaderTerm
+	for _, j := range v.Jobs {
+		if m := j.Spec.Maintenance; m != nil && m.SupervisorVersion != "" && !j.Status.Done() {
+			v.BeatVersions = maps.Clone(s.beatVersions)
+			break
+		}
+	}
 	v.Now, v.TTL = time.Now().UTC(), s.cfg.HeartbeatTTL
 }
 

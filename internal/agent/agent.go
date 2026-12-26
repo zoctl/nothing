@@ -686,7 +686,8 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 		}
 		exe, _ := os.Executable()
 		ncfg.InstalledVersion = installedProbe(exe, runningBinary(), version, ncfg.ControlVersion)
-		if part == "supervisor" && os.Getenv("NOTHING_UPGRADE_IDLE") == "1" {
+		if mode := os.Getenv("NOTHING_UPGRADE_IDLE"); part == "supervisor" && (mode == "1" || mode == "fleet") {
+			ncfg.FleetOnly = mode == "fleet"
 			ncfg.UpgradeIdle = func() bool { return liveControl(exe, controlVersion) }
 		}
 		ag = node.New(ncfg)

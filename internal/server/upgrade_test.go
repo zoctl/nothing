@@ -26,6 +26,51 @@ func checkUpgradeBeat(t *testing.T, s *Server, name string, fresh bool) {
 	}
 }
 
+func TestFleetHeartbeat(t *testing.T) {
+	ss, _ := cluster(t, 3)
+	s, _ := leader(t, ss)
+	const hb = `{"status":{"runtimes":["exec"],"fleetOnly":true,"version":"v2","installedVersion":"v2","supervisorVersion":"v1","idleUpgrade":"check"}}`
+	ask := func(target string) bool {
+		t.Helper()
+		rec := call(t, s, "POST", "/v1/nodes/n1/heartbeat?idle=1&fleet="+target, tok, hb)
+		var reply struct {
+			Idle  bool
+			Fleet string
+			Index uint64
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.Fleet != target || reply.Index == 0 {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return reply.Idle
+	}
+	if ask("v2") {
+		t.Fatal("no job")
+	}
+	const job = `kind: Job
+name: patch
+spec:
+  every: true
+  parallel: 1
+  retries: 0
+  deadline: 1m
+  maintenance: {nodes: [n1], voters: 3, recovery: 1m, window: 1h, supervisorVersion: v2}
+`
+	results(t, call(t, s, "POST", "/v1/apply", tok, job))
+	if ask("v3") {
+		t.Fatal("wrong version")
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for !ask("v2") {
+		if time.Now().After(deadline) {
+			t.Fatalf("never authorized: %s", s.store.Get(spec.KindJob, "patch").Status)
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if rec := call(t, s, "POST", "/v1/nodes/n1/spec", tok, `{"unschedulable":true}`); rec.Code != 200 || ask("v2") {
+		t.Fatal("cordon", rec.Code)
+	}
+}
+
 func TestUpgradeHeartbeat(t *testing.T) {
 	ss, _ := cluster(t, 3)
 	s, f := leader(t, ss)

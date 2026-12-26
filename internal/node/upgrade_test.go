@@ -95,6 +95,22 @@ func TestUpgradeIdle(t *testing.T) {
 	})
 }
 
+func TestFleetReply(t *testing.T) {
+	version := ""
+	a := upgradeAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("fleet") != "v2" || r.URL.Query().Get("idle") != "1" {
+			t.Fatal(r.URL)
+		}
+		fmt.Fprintf(w, `{"idle":true,"index":10,"fleet":%q}`, version)
+	}))
+	a.cfg.FleetOnly = true
+	a.sync(t.Context(), nil)
+	for _, version = range []string{"", "v1", "v2"} {
+		if a.upgradeIdle(t.Context(), 10) != (version == "v2") {
+			t.Fatal(version)
+		}
+	}
+}
 func TestUpgradeIdleCgroup(t *testing.T) {
 	mount := fakeCgroups(t, "cpu")
 	cg, err := newCgroups(mount, "/nothing", "n1")

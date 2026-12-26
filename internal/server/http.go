@@ -829,6 +829,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			Limits: hb.Status.Limits, Version: hb.Status.Version,
 			SupervisorVersion: hb.Status.SupervisorVersion, InstalledVersion: hb.Status.InstalledVersion,
 			IdleUpgrade: hb.Status.IdleUpgrade,
+			FleetOnly:   hb.Status.FleetOnly,
 		}
 	}
 	s.mu.Lock()
@@ -854,10 +855,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) confirmIdle(w http.ResponseWriter, r *http.Request, name string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	if !s.raft.Ready() {
+	term := s.raft.ReadyTerm()
+	if term == 0 {
 		writeErr(w, http.StatusServiceUnavailable, errStarting)
 		return
 	}
+	fleet := r.URL.Query().Has("fleet")
 	if _, err := s.raft.Apply(ctx, nil); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
@@ -865,8 +868,17 @@ func (s *Server) confirmIdle(w http.ResponseWriter, r *http.Request, name string
 	index := s.store.Index()
 	v, errs := ctrl.Load(s.store)
 	v.Now = time.Now().UTC()
-	idle := len(errs) == 0 && v.SupervisorIdle(name) && index == s.store.Index() && s.raft.Ready()
-	writeJSON(w, index, map[string]any{"ok": true, "idle": idle, "index": index})
+	version := ""
+	idle := v.SupervisorIdle(name)
+	if fleet {
+		s.controllerClock(v)
+		s.workerGrants(v)
+		v.HealthyVoters = s.raft.HealthyVoters(min(s.cfg.HeartbeatTTL, 5*time.Second))
+		version = r.URL.Query().Get("fleet")
+		idle = v.LeaderTerm == term && v.FleetExit(name, version)
+	}
+	idle = idle && len(errs) == 0 && index == s.store.Index() && term == s.raft.ReadyTerm() && ctx.Err() == nil
+	writeJSON(w, index, map[string]any{"ok": true, "idle": idle, "index": index, "fleet": version})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

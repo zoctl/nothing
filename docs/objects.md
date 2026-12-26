@@ -400,6 +400,13 @@ until the leader confirms it's still wanted here. This is a [local stop,
 not hard fencing](cluster.md#partitions).
 ## Rolling maintenance
 
+A [fleet upgrade](cli.md#fleet-upgrades) is a standalone maintenance Job
+with `maintenance.supervisorVersion` instead of an executable template.
+It uses the same voter, inventory and window gates, but never schedules
+an instance. Omit `dryRun` and `primaryService`. The required `deadline`
+is for spec compatibility; the window bounds the whole upgrade. The
+current target stays reserved against new Jobs during `restart` and
+`settle`, even after cancellation until the window ends.
 For a command that can reboot its host, use a standalone Job or a
 Schedule's `job` with `concurrency: forbid`. Upgrade all servers before
 applying one. A plain `every` Job can't distinguish a lost process from a

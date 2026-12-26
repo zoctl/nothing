@@ -43,6 +43,10 @@ func (v *View) maintenanceHeld(j *spec.Job) bool {
 	if in := v.Instances[p.Instance]; in != nil && in.Owner == j.Ref() && running(in) {
 		return true
 	}
+	// An idle reply can already be in flight when cancellation commits.
+	if p.Stage == "restart" || p.Stage == "settle" {
+		return v.Now.Before(p.Until)
+	}
 	m := j.Spec.Maintenance
 	return (m == nil || !m.DryRun) && (p.Stage == "update" || p.Reboot) && v.Now.Before(p.Until)
 }
@@ -137,7 +141,11 @@ func (v *View) maintain(j *spec.Job, owner string) {
 			st.Started = v.Now
 		}
 		st.Phase = spec.JobRunning
-		err = v.advanceMaintenance(j, &st)
+		if j.Spec.Maintenance.SupervisorVersion != "" {
+			err = v.advanceFleet(j, &st)
+		} else {
+			err = v.advanceMaintenance(j, &st)
+		}
 	}
 	st.Generation = j.Generation
 	if err != nil {

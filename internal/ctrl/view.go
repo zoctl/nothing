@@ -28,9 +28,10 @@ type View struct {
 	NewID  func() string
 	// Leader is the leading server's address: a pool never picks its node to
 	// remove.
-	Leader      string
-	LeaderSince time.Time // heartbeats seeded at election don't prove liveness
-	LeaderTerm  uint64    // pin decisions to the term that supplied Seen
+	Leader       string
+	LeaderSince  time.Time         // heartbeats seeded at election don't prove liveness
+	LeaderTerm   uint64            // pin decisions to the term that supplied Seen
+	BeatVersions map[string]uint64 // versions confirmed by heartbeats in this term
 	// The leader supplies a recent response from every voter before maintenance.
 	HealthyVoters int
 	// Atomic couples dependent writes, including maintenance and preview cleanup.

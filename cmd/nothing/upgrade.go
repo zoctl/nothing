@@ -6,7 +6,7 @@ import (
 	"flag"
 	"io"
 	"maps"
-	"regexp"
+	"net/http"
 	"slices"
 	"time"
 
@@ -26,7 +26,50 @@ type upgradeRow struct {
 	AtTarget    *bool            `json:"atTarget,omitempty"`
 }
 
-var upgradeLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+const fleetUsage = "nothing upgrade -version VERSION -job NAME -voters N -node CANARY [-node NAME ...] [-window 2h] [-apply]"
+
+func fleetUpgrade(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	var nodes, versions, names files
+	fs.Var(&nodes, "node", "node to upgrade, first is the canary")
+	fs.Var(&versions, "version", "already installed target")
+	fs.Var(&names, "job", "new maintenance Job name")
+	voters := fs.Int("voters", 0, "expected voter count")
+	window := fs.Duration("window", 2*time.Hour, "maintenance window")
+	apply := fs.Bool("apply", false, "start the reviewed upgrade")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || len(names) != 1 || len(versions) != 1 || !spec.ValidVersionLabel(versions[0]) || len(nodes) == 0 {
+		return errors.New("usage: " + fleetUsage)
+	}
+	zero := 0
+	j := spec.Job{Meta: spec.Meta{Kind: spec.KindJob, Name: names[0]}, Spec: spec.JobSpec{
+		Every: true, Parallel: 1, Retries: &zero, Deadline: spec.Duration(time.Minute),
+		Maintenance: &spec.Maintenance{
+			Nodes: nodes, Voters: *voters, Window: spec.Duration(*window),
+			Recovery: spec.Duration(time.Minute), SupervisorVersion: versions[0],
+		},
+	}}
+	obj := j.Object()
+	if err := spec.Check(obj); err != nil {
+		return err
+	}
+	if _, err := httpsRequests(ctx, c, http.MethodPost, "/v1/apply-checked"); err != nil {
+		return err
+	}
+	rs, err := newCheckedApply([]*spec.Object{obj}).send(ctx, c, !*apply)
+	if err != nil {
+		return err
+	}
+	if rs[0].Action != "created" {
+		return errors.New("expected a new upgrade Job")
+	}
+	if !*apply {
+		return printJSON(out, obj)
+	}
+	return printApply(out, rs, false)
+}
 
 func upgradeStatus(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	usage := errors.New("usage: nothing upgrade status [-target VERSION [-node NAME ...]] [-o json]")
@@ -51,7 +94,7 @@ func upgradeStatus(ctx context.Context, out io.Writer, c *api.Client, args []str
 		target := ""
 		if len(targets) == 1 {
 			target = targets[0]
-			if !upgradeLabel.MatchString(target) || target == "supervisor-only" {
+			if !spec.ValidVersionLabel(target) {
 				return usage
 			}
 		}

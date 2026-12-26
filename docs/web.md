@@ -77,6 +77,8 @@ Open Maintenance for [rolling Jobs](objects.md#rolling-maintenance) and
 overview. It doesn't start upgrades or change scheduling.
 
 - A Job shows how many targets finished, the window end and the last step.
+  [Fleet upgrades](cli.md#fleet-upgrades) have no instance link: `restart`
+  waits for the supervisor and `settle` checks its return.
   A preflight check can run on a different node from the target. Follow the
   instance link for that attempt. The lists refresh separately, so an
   assignment may be unavailable. For dry runs, the helper still has to

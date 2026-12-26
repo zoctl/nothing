@@ -712,6 +712,33 @@ including CPU and any scheduled floor. `--max-growth` and `--max` still
 limit additions. Only add `--apply` after checking the preview. A Service
 change can cause [Pool growth](pools.md#growth-limits).
 
+## Fleet upgrades
+
+Use the cluster token over HTTPS. With [fleet mode](cluster.md#upgrade-idle-supervisors-in-sequence)
+already enabled, preview a single-use maintenance Job:
+
+```sh
+nothing upgrade -version v2 -job supervisors-v2 -voters 3 -node worker-a -node worker-b
+```
+
+Review the JSON, then repeat with `-apply` to create it. Both calls require
+the name to be unused. The preview checks the spec, not live readiness.
+`-window` defaults to `2h` from creation. Give the exact voter count (at
+least three). The first `-node` is the canary. After it, followers come
+before the leader. The CLI can disconnect once the Job is created.
+
+Check the Job's `status.message` and `status.maintenance` for progress.
+All named nodes must be schedulable, support exec and report the target
+control and installed versions to the leader. The usual [maintenance
+checks](objects.md#rolling-maintenance) apply. `restart` waits for the
+current supervisor to be idle or already at target. `settle` requires a
+later heartbeat and at least one minute or the heartbeat TTL, whichever
+is longer. A new leader resumes the same target and restarts that wait.
+A completed node reverting to another version blocks the next exit.
+Cancellation stops new authorizations, not one already issued. Leave the
+Job in place through the window: deleting it discards the reservation.
+Verify the result with `nothing upgrade status -target v2` and the same
+`-node` list.
 ## Upgrade status
 
 With the cluster token, `nothing upgrade status` without `-target` reads

@@ -121,6 +121,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          report or reconcile a Git set over HTTPS
   ` + prUsage + `
                                          review GitHub branch tips and open a draft pull request
+  ` + fleetUsage + `
   nothing upgrade status [-target VERSION [-node NAME ...]] [-o json]   show versions or check a target
   nothing doctor [--failure-domain LABEL] [-o json]
                  [` + roleUsage + `]
@@ -404,6 +405,9 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		case "canary":
 			return canaryCheck(ctx, out, c, args)
 		case "upgrade":
+			if len(args) > 0 && args[0] != "status" {
+				return fleetUpgrade(ctx, out, c, args)
+			}
 			return upgradeStatus(ctx, out, c, args)
 		case "observer":
 			return observer(ctx, out, c, args)

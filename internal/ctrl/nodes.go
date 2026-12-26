@@ -13,6 +13,10 @@ func (v *View) SupervisorIdle(name string) bool {
 	if n == nil || !n.Status.Ready || n.Spec.Drain || v.maintenanceReservations()[name] {
 		return false
 	}
+	return v.noAssignments(name)
+}
+
+func (v *View) noAssignments(name string) bool {
 	for _, in := range v.Instances {
 		if in.Spec.Node == name && (!in.Status.Terminal() || in.Status.Phase == spec.PhaseLost) {
 			return false

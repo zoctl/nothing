@@ -687,7 +687,11 @@ func (s *ServiceSpec) validate() error {
 }
 
 func (j *JobSpec) validate() error {
-	if err := j.Template.validate(true); err != nil {
+	if m := j.Maintenance; m != nil && m.SupervisorVersion != "" {
+		if !ValidVersionLabel(m.SupervisorVersion) || m.DryRun || m.PrimaryService != "" || !reflect.ValueOf(j.Template).IsZero() {
+			return errors.New("supervisorVersion requires an exact version and no template, dryRun or primaryService")
+		}
+	} else if err := j.Template.validate(true); err != nil {
 		return err
 	}
 	if j.Resources.ReservesStorage() && j.Maintenance != nil {
@@ -756,6 +760,9 @@ func (s *ScheduleSpec) validate() error {
 	}
 	if s.Job.Maintenance != nil && s.Concurrency != "forbid" {
 		return errors.New("maintenance requires concurrency forbid")
+	}
+	if m := s.Job.Maintenance; m != nil && m.SupervisorVersion != "" {
+		return errors.New("supervisor upgrades require a standalone Job")
 	}
 	return s.Job.validate()
 }

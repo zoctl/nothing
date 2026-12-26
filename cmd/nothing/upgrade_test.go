@@ -11,6 +11,35 @@ import (
 	"github.com/zoctl/nothing/internal/api"
 )
 
+func TestFleetUpgrade(t *testing.T) {
+	calls := 0
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var req checkedApply
+		if r.Method != "POST" || r.URL.Path != "/v1/apply-checked" || (r.URL.Query().Get("dry") == "1") != (calls == 1) || json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Objects) != 1 || req.Objects[0].Ref() != "Job/upgrade" {
+			t.Fatal(r.URL)
+		}
+		if m, ok := req.Expect["Job/upgrade"]; !ok || m.UID != 0 || m.Version != 0 {
+			t.Fatal("not create only")
+		}
+		fmt.Fprint(w, `[{"ref":"Job/upgrade","action":"created"}]`)
+	})
+	c := &api.Client{Addrs: []string{"https://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	args := strings.Fields("-job upgrade -version v2 -voters 3 -node b -node a")
+	var out bytes.Buffer
+	for _, extra := range []string{"-node b", "-version v1", "-window 1s", "-voters 2"} {
+		if fleetUpgrade(t.Context(), &out, c, append(args, strings.Fields(extra)...)) == nil || calls != 0 {
+			t.Fatal(extra)
+		}
+	}
+	if err := fleetUpgrade(t.Context(), &out, c, args); err != nil || !strings.Contains(out.String(), "supervisorVersion") {
+		t.Fatal(err, out.String())
+	}
+	if err := fleetUpgrade(t.Context(), &out, c, append(args, "-apply")); err != nil || calls != 2 {
+		t.Fatal(err, calls)
+	}
+}
+
 func TestUpgradeStatus(t *testing.T) {
 	calls := 0
 	body := `[

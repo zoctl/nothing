@@ -3,6 +3,7 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -10,12 +11,13 @@ import (
 // Maintenance is an explicit inventory, not just the nodes online at start.
 // The first node is the canary. Checks run on the service's primary when set.
 type Maintenance struct {
-	Nodes          []string `json:"nodes"`
-	Voters         int      `json:"voters"`
-	PrimaryService string   `json:"primaryService,omitempty"`
-	Window         Duration `json:"window"`
-	Recovery       Duration `json:"recovery"`
-	DryRun         bool     `json:"dryRun,omitempty"`
+	Nodes             []string `json:"nodes"`
+	Voters            int      `json:"voters"`
+	PrimaryService    string   `json:"primaryService,omitempty"`
+	Window            Duration `json:"window"`
+	Recovery          Duration `json:"recovery"`
+	DryRun            bool     `json:"dryRun,omitempty"`
+	SupervisorVersion string   `json:"supervisorVersion,omitempty"`
 }
 
 type MaintenanceStatus struct {
@@ -28,6 +30,12 @@ type MaintenanceStatus struct {
 	BootID    string    `json:"bootID,omitempty"`
 	CheckedBy string    `json:"checkedBy,omitempty"`
 	Reboot    bool      `json:"reboot,omitempty"`
+}
+
+var versionLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+
+func ValidVersionLabel(label string) bool {
+	return label != "supervisor-only" && versionLabel.MatchString(label)
 }
 
 func (j *JobSpec) validateMaintenance() error {

@@ -54,6 +54,7 @@ type Config struct {
 	// UpgradeIdle is set only on a split supervisor managed by a restarter.
 	// It confirms that the local control process runs the installed file.
 	UpgradeIdle func() bool
+	FleetOnly   bool     // require an explicit maintenance cursor for the installed version
 	Handoff     *Handoff // optional planned supervisor replacement with one exec child
 	// AcceptTrial commits the supervisor slot before any work starts.
 	AcceptTrial          func(context.Context) error
@@ -440,6 +441,7 @@ func (a *Agent) heartbeat() Heartbeat {
 		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
 		Pressure:    readPressure(a.cfg.Pressure, a.cfg.DataDir),
 		IdleUpgrade: a.upgradeState(),
+		FleetOnly:   a.cfg.FleetOnly,
 	}}
 }
 
