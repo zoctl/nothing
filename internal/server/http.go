@@ -103,7 +103,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/top", s.read(s.handleTop))
 	mux.HandleFunc("GET /v1/events", s.read(s.handleEvents))
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, s.store.Index(), s.raft.Status())
+		st := s.raft.Status()
+		var ids map[string]string
+		if s.cfg.RaftEvents {
+			ids = make(map[string]string, len(st.Peers))
+			for _, p := range st.Peers {
+				ids[p] = strconv.FormatInt(memberID(p), 10)
+			}
+		}
+		writeJSON(w, s.store.Index(), struct {
+			raft.Status
+			MemberIDs map[string]string `json:"memberIDs,omitempty"`
+		}{st, ids})
 	})
 	mux.HandleFunc("GET "+upgradePath, s.onLeader(s.quorumRead(s.handleUpgradeStatus)))
 	mux.HandleFunc("GET /v1/canary/{name}/{uid}/{generation}", s.onLeader(s.quorumRead(s.handleCanaryCheck)))

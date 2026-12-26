@@ -47,6 +47,10 @@ func cluster(t testing.TB, n int) (map[string]*Server, *mem) {
 }
 
 func clusterWithScheme(t testing.TB, n int, scheme string) (map[string]*Server, *mem) {
+	return testServers(t, n, scheme, false)
+}
+
+func testServers(t testing.TB, n int, scheme string, raftEvents bool) (map[string]*Server, *mem) {
 	m := &mem{h: map[string]http.Handler{}}
 	var peers []string
 	for i := 1; i <= n; i++ {
@@ -56,8 +60,8 @@ func clusterWithScheme(t testing.TB, n int, scheme string) (map[string]*Server, 
 	out := map[string]*Server{}
 	for _, id := range peers {
 		s, err := New(Config{ID: id, Peers: peers, Dir: filepath.Join(dir, id), Token: tok, HTTP: &http.Client{Transport: m},
-			Scheme: scheme,
-			Tick:   50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
+			Scheme: scheme, RaftEvents: raftEvents,
+			Tick: 50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}

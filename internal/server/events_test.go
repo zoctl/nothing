@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,9 @@ import (
 func TestEventsAccess(t *testing.T) {
 	ss, _ := cluster(t, 1)
 	s, _ := leader(t, ss)
+	if got, _ := s.store.ClusterEvents(); len(got) != 0 {
+		t.Fatal("recorded election without opt-in")
+	}
 	results(t, call(t, s, "POST", "/v1/apply", tok, svc))
 	for _, bearer := range []string{"", ScrapeToken(tok), RunToken(tok, "build"), workerPrefix + strings.Repeat("a", 64)} {
 		if rec := call(t, s, "GET", "/v1/events", bearer, nil); rec.Code != 401 {
@@ -51,6 +57,97 @@ func TestEventsAccess(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatal("tokenless cluster exposed events")
 	}
+}
+
+func TestEventsRaftWithoutQuorum(t *testing.T) {
+	ss, m := testServers(t, 3, "https", true)
+	s, peer := leader(t, ss)
+	// Cut off the leader. The proposed removal changes its local voter
+	// list immediately, but must not change the committed event history.
+	m.mu.Lock()
+	clear(m.h)
+	m.mu.Unlock()
+	before, _ := s.store.ClusterEvents()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+	defer cancel()
+	if err := s.RemoveServer(ctx, peer.cfg.ID); err == nil || slices.Contains(s.raft.Peers(), peer.cfg.ID) {
+		t.Fatal("expected a pending membership change")
+	}
+	after, _ := s.store.ClusterEvents()
+	if !slices.Equal(before, after) {
+		t.Fatal("recorded an uncommitted change")
+	}
+}
+
+func TestEventsRaft(t *testing.T) {
+	ss, _ := testServers(t, 3, "https", true)
+	s, peer := leader(t, ss)
+	term := s.raft.ReadyTerm()
+	id := peer.cfg.ID
+	observer, err := ObserverToken(tok, "events", time.Minute, "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(s *Server) []store.ClusterEvent {
+		t.Helper()
+		rec := call(t, s, "GET", "https://example.com/v1/events?object=Raft%2Fcluster", observer, nil)
+		var list []store.ClusterEvent
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), ":4650") || json.Unmarshal(rec.Body.Bytes(), &list) != nil {
+			t.Fatalf("bad Raft event response: %d", rec.Code)
+		}
+		return list
+	}
+	check := func(e store.ClusterEvent, typ, id string, term uint64) {
+		t.Helper()
+		if e.Type != typ || e.MemberID != memberID(id) || e.Term != term || e.Index == 0 || e.Time.IsZero() || e.Object != store.RaftObject {
+			t.Fatalf("unexpected %s event: %+v", typ, e)
+		}
+	}
+	initial := read(s)
+	if len(initial) == 0 {
+		t.Fatal("no election recorded")
+	}
+	check(initial[len(initial)-1], "leaderElected", s.cfg.ID, term)
+	var status struct{ MemberIDs map[string]string }
+	if json.Unmarshal(call(t, s, "GET", "/v1/status", tok, nil).Body.Bytes(), &status) != nil || status.MemberIDs[id] != strconv.FormatInt(memberID(id), 10) {
+		t.Fatal("missing member ID in Raft status")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.AddServer(ctx, "offline:4650"); err == nil {
+		t.Fatal("added an unreachable learner")
+	}
+	// A retry after commit must not add another event. An ordinary quorum
+	// read also commits a no-op, not another election.
+	for range 2 {
+		if err := s.RemoveServer(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.raft.Apply(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.AddServer(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := read(s)
+	if len(before) != len(initial)+2 {
+		t.Fatalf("unexpected history: %+v", before)
+	}
+	check(before[len(initial)], "voterRemoved", id, term)
+	check(before[len(initial)+1], "voterAdded", id, term)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	delete(ss, s.cfg.ID)
+	next, _ := leader(t, ss)
+	after := read(next)
+	if len(after) <= len(before) || !slices.Equal(after[:len(before)], before) || next.raft.ReadyTerm() <= term {
+		t.Fatal("history not preserved by new leader")
+	}
+	check(after[len(after)-1], "leaderElected", next.cfg.ID, next.raft.ReadyTerm())
 }
 
 func TestEventsFilter(t *testing.T) {

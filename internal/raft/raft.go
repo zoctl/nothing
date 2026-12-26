@@ -28,9 +28,9 @@ var (
 	ErrChanging = errors.New("raft: a membership change is in progress")
 )
 
-// Entry is one log entry. Data empty is a leader's no-op, or with Conf a
-// configuration: every voting member from then on. A configuration takes
-// effect as soon as it's in a log, committed or not.
+// Entry is one log entry. Conf sets the voting members as soon as it's
+// in a log, committed or not. Data (including optional transition metadata)
+// reaches the FSM only on commit.
 type Entry struct {
 	Index uint64   `json:"i"`
 	Term  uint64   `json:"t"`
@@ -122,6 +122,10 @@ type Config struct {
 	Dir       string
 	Transport Transport
 	FSM       FSM
+	// Transition optionally supplies FSM data for the first entry of a
+	// leader's term and for voter changes. Runs under the leader's lock:
+	// encode only, no side effects or calls back into Raft.
+	Transition func(term uint64, change, id string) []byte
 	// Heartbeat is how often the leader sends to idle followers (150ms).
 	Heartbeat time.Duration
 	// ElectionTimeout is the base; each wait is between it and twice it (1.5s).
@@ -897,6 +901,9 @@ func (n *Node) becomeLeader() {
 		n.again[p] = false
 	}
 	noop := Entry{Index: n.lastIndex() + 1, Term: n.term}
+	if n.cfg.Transition != nil {
+		noop.Data = n.cfg.Transition(n.term, "leaderElected", n.cfg.ID)
+	}
 	n.noopIndex = noop.Index
 	n.publish()
 	n.appendLocal([]Entry{noop})
@@ -1227,15 +1234,13 @@ func (n *Node) AddVoter(ctx context.Context, id string) error {
 		case <-time.After(n.cfg.Heartbeat):
 		}
 	}
-	return n.changeConf(ctx, func(peers []string) []string { return append(peers, id) })
+	return n.changeConf(ctx, id, true)
 }
 
 // RemoveVoter takes id out of the configuration. A leader removing itself
 // steps down once that commits.
 func (n *Node) RemoveVoter(ctx context.Context, id string) error {
-	return n.changeConf(ctx, func(peers []string) []string {
-		return slices.DeleteFunc(peers, func(p string) bool { return p == id })
-	})
+	return n.changeConf(ctx, id, false)
 }
 
 // canChange is nil when the leader may start a membership change: it has
@@ -1252,13 +1257,20 @@ func (n *Node) canChange() error {
 	return nil
 }
 
-func (n *Node) changeConf(ctx context.Context, change func([]string) []string) error {
+func (n *Node) changeConf(ctx context.Context, id string, add bool) error {
 	n.mu.Lock()
 	if err := n.canChange(); err != nil {
 		n.mu.Unlock()
 		return err
 	}
-	peers := change(slices.Clone(n.peers))
+	peers := slices.Clone(n.peers)
+	change := "voterRemoved"
+	if add {
+		peers = append(peers, id)
+		change = "voterAdded"
+	} else {
+		peers = slices.DeleteFunc(peers, func(p string) bool { return p == id })
+	}
 	slices.Sort(peers)
 	peers = slices.Compact(peers)
 	cur := slices.Sorted(slices.Values(n.peers))
@@ -1271,6 +1283,9 @@ func (n *Node) changeConf(ctx context.Context, change func([]string) []string) e
 		return errors.New("raft: can't remove the last server")
 	}
 	e := Entry{Index: n.lastIndex() + 1, Term: n.term, Conf: peers}
+	if n.cfg.Transition != nil {
+		e.Data = n.cfg.Transition(n.term, change, id)
+	}
 	n.appendLocal([]Entry{e})
 	ch := make(chan result, 1)
 	n.waiters[e.Index] = waiter{term: e.Term, ch: ch}

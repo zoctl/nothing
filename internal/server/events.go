@@ -9,7 +9,15 @@ import (
 	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
 )
+
+// Stamp the transition once on the proposing server, never during replay.
+func raftEvent(term uint64, change, id string) []byte {
+	return store.Encode(&store.Batch{Time: time.Now().UTC(), Raft: &store.RaftEvent{
+		Term: term, Type: change, MemberID: memberID(id),
+	}})
+}
 
 // Only Auth sets this after verifying an observer's events permission.
 // Never trust the caller's X-Nothing-By header for authorization.
@@ -29,7 +37,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var object string
-	if q.Has("object") {
+	if q.Get("object") == store.RaftObject {
+		object = store.RaftObject
+	} else if q.Has("object") {
 		kind, name, _ := strings.Cut(q.Get("object"), "/")
 		kind, ok := spec.KnownKind(kind)
 		if !ok || spec.ValidName(name, 63) != nil {

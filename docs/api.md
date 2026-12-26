@@ -28,7 +28,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/nodes/{name}/spec` | cordon and drain |
 | `POST /v1/nodes/{name}/gc` (`?dry=1&older=24h`) | the node's gc now, through the server (`/v1/agent/gc`): `{"images":["containerd docker.io/library/nginx:latest"],"instances":[...],"workspaces":[...],"bytes":N,"errors":[...]}` |
 | `GET /v1/top` | each node's CPU, memory, load and per-instance use, asked of every ready agent at once (`/v1/agent/top`); a node that doesn't answer in 3s has `error`. For a managed single run, `cgroupCPU` gives `id`, `time` and `usageUsec`; optional `cgroupMemory` is `memory.current` in bytes, not the process RSS in `memory`. See [sizing](cli.md#size-a-service). |
-| `GET /v1/status` | Raft |
+| `GET /v1/status` | Raft, including a `memberIDs` map from peer addresses to decimal strings when [Raft events](#cluster-events) are enabled on this server. The local peer list can include an uncommitted change. |
 | `GET /v1/upgrade/status` | [Upgrade status](cli.md#upgrade-status) with the cluster token or an [upgrade observer](#named-observers). The leader commits a Raft no-op and returns an array of `{node, fresh}`. `fresh` means a recent heartbeat for this Node revision and term. Expiring workers must have used their current key. No object changes. |
 | `GET /v1/events` | [Recent cluster events](#cluster-events), optionally filtered by `object` and `since` |
 | `GET /v1/metrics` | Prometheus text: `nothing_raft_*` (leader, peers, failure tolerance on the leader), `nothing_node_ready`, `nothing_instances` by owner and phase, `nothing_instance_restarts` per instance, `nothing_service_replicas`, `nothing_unplaced`, `nothing_job_phase` and `nothing_job_finished_timestamp_seconds` (by `name`, `schedule` and `phase`, and `workflow` and `run` for a run's), `nothing_run_phase` and `nothing_run_duration_seconds` (by `workflow`, `run` and `phase`), `nothing_workflow_last_success_timestamp_seconds`, `nothing_schedule_last_run_timestamp_seconds`, `nothing_pool_machines`, `nothing_pool_estimated_hourly_milliusd` and `nothing_pool_budget_hourly_milliusd` for [budgeted Pools](pools.md#growth-limits) by `pool`, and with `tls` `nothing_tls_certificate_not_after_seconds`; scrape with the scrape token (`nothing token -scrape`) as a bearer token |
@@ -175,7 +175,8 @@ Apart from checking permissions, each listed read permits `GET /v1/READ`
 with a literal path and no body. Only `events` accepts a query: `since`
 and `object` at most once each. These are filters, not access controls.
 An events observer can see the whole retained history, including Secret
-names and approver names. No object reads, Secret values, logs, watches or writes.
+names, approver names and any recorded Raft member IDs and terms.
+No object reads, Secret values, logs, watches or writes.
 
 An `upgrade/status` observer can see every Node's name, kind, revision,
 drain flag, readiness, three version labels, idle upgrade report and
@@ -219,8 +220,8 @@ a JSON array in apply order, oldest first. A record looks like this:
 - Combine both filters, for example
   `nothing events --since 30m --object Service/web -o json`.
 
-The last 1024 events across all objects survive snapshots. Older snapshots
-start with an empty history. This is a recent window, not an audit log:
+The last 1024 events across objects and Raft survive snapshots.
+Older snapshots start with an empty history. This isn't an audit log:
 older entries drop off even if a reader hasn't seen them.
 
 `created`, `deleted` and `spec` mark object and generation changes. Other
@@ -236,6 +237,18 @@ new generation. A manual rollback that changes the spec records `spec`
 and `manualRollback` at the same index. Upgrade all servers to see the
 latter consistently. Events use the batch timestamp and contain no specs,
 labels, Secret values, outputs or status messages.
+
+With [Raft events](cluster.md#servers) enabled, `?object=Raft/cluster`
+selects `leaderElected`, `voterAdded` and `voterRemoved`. These use the
+first committed entry of a leader's term or the configuration entry itself,
+not a separate write. `time` is proposal time, not commit time. A timeout
+can still result in a committed change. Uncommitted proposals, retries that
+change nothing, learners and initial seed lists don't create events.
+
+`term` is the entry's term. `memberID` is the decimal string used by the
+etcd gateway for the elected leader or changed voter. It's derived from
+the advertised address, so reusing an address reuses the ID. `uid` and
+`generation` are zero. `Raft/cluster` is a filter, not a writable object.
 
 ## Online snapshot
 

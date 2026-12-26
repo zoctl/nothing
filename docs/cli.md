@@ -235,6 +235,19 @@ Use HTTPS for all servers. `observer mint`, `events`, `upgrade status`
 and [`canary check`](#check-a-canary) reject an empty `NOTHING_TOKEN`
 override and an unreadable or invalid configured CA.
 
+## Raft history
+
+```sh
+nothing events --object Raft/cluster --since 1h
+nothing raft
+```
+
+With [recording enabled](cluster.md#servers), compare the election and
+voter change IDs with `memberIDs` in the current status. An `events`
+observer can read the history but also needs `status` for that mapping.
+An empty list doesn't prove the leader stayed the same: recording defaults
+to off and the [event window](api.md#cluster-events) is bounded.
+
 ## Manual preemption
 
 ```sh

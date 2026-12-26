@@ -1261,7 +1261,7 @@ function eventView(rows) {
         (e) =>
           `<div class="row item"><strong>${reportLink(e.object)}</strong>` +
           `<span>${esc(e.type)}${e.approver ? " by " + esc(e.approver) : ""}</span><small>${esc(date(e.time))}</small>` +
-          `<small class="sub">Index ${esc(e.index)} · UID ${esc(e.uid)} · g${esc(e.generation)}</small></div>`,
+          `<small class="sub">Index ${esc(e.index)} · ${e.object === "Raft/cluster" ? `Term ${esc(e.term)} · Member ${esc(e.memberID)}` : `UID ${esc(e.uid)} · g${esc(e.generation)}`}</small></div>`,
       )
       .join("") || "No matching events retained.")
   );

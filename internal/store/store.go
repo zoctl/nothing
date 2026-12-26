@@ -76,6 +76,8 @@ type Batch struct {
 	Approver string `json:"approver,omitempty"`
 	// Event annotation only. Guarded rollbacks have their own status.
 	ManualRollback bool `json:"manualRollback,omitempty"`
+	// Raft is set only on election and configuration entries, without Ops.
+	Raft *RaftEvent `json:"raft,omitempty"`
 	// KV, when set, is a write to the KV space instead of objects.
 	KV *KVOp `json:"kv,omitempty"`
 	// BeforeAppend runs only on the leader against the applied prefix.
@@ -173,6 +175,9 @@ func (s *Store) Apply(index uint64, data []byte) any {
 		return s.applyKV(index, b.KV)
 	}
 	res := &Result{Objects: make([]*spec.Object, len(b.Ops)), Errors: make([]string, len(b.Ops))}
+	if e := b.Raft; e != nil && len(b.Ops) == 0 {
+		s.events.add(ClusterEvent{Index: index, Time: b.Time, Object: RaftObject, Type: e.Type, Term: e.Term, MemberID: e.MemberID})
+	}
 	if b.Atomic {
 		for i := range b.Ops {
 			if err := s.check(&b.Ops[i]); err != nil {

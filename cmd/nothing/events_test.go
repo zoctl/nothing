@@ -34,6 +34,23 @@ func TestEventsPromoter(t *testing.T) {
 	}
 }
 
+func TestEventsRaft(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("object") != "Raft/cluster" {
+			t.Fatal(r.URL)
+		}
+		fmt.Fprint(w, `[{"object":"Raft/cluster","type":"voterAdded","term":4,"memberID":"9007199254740993"}]`)
+	})
+	c := &api.Client{Addrs: []string{"https://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	if err := events(t.Context(), &out, c, []string{"--object", "Raft/cluster"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Raft/cluster - voterAdded term=4 memberID=9007199254740993") {
+		t.Fatal(out.String())
+	}
+}
+
 func TestEventsCLI(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/v1/events" || r.URL.Query().Get("since") != "30m" || r.URL.Query().Get("object") != "Job/build" {

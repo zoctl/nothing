@@ -41,7 +41,7 @@ ingress: {listen: ":8080"}
 | `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, independent of `ingress`; not on scoped workers |
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
-| `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off): a server silent this long leaves Raft, as long as three stay |
+| `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off, remove silent servers down to three), [`raftEvents`](#servers) (off, record elections and voter changes) |
 | `gc` | `every` (1h), `images` (72h), `files` (24h), each a duration or `off`: what runs here left and no longer use goes ([below](#gc)) |
 
 Ship it with zgap, once per node (`deploy/zgap.yaml` lists the vars),
@@ -387,6 +387,14 @@ then votes. `nothing raft` lists them, `nothing raft add HOST:PORT` and
 `nothing raft remove HOST:PORT` change them by hand (one change at a
 time), and `tuning.serverGC` drops a server that stopped answering, never
 going below three.
+
+To retain [Raft events](api.md#cluster-events), upgrade all servers first,
+then add `raftEvents: true` under `tuning` on each server. The leader decides what
+to record. A server with the setting off still replays recorded events,
+but won't record new ones while leading. There's no backfill. Use
+`nothing events --object Raft/cluster` and match `memberID` to the
+`memberIDs` map in `nothing raft` on an enabled server. Keep the previous
+mapping if you need to identify a removed voter.
 
 A server that has just started holds the objects of its last snapshot
 until a leader tells it how far its log is committed. It answers reads

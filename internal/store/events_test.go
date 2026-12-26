@@ -147,6 +147,40 @@ func TestEventsApprover(t *testing.T) {
 	}
 }
 
+func TestEventsRaftRestore(t *testing.T) {
+	s := New()
+	for i, typ := range []string{"leaderElected", "voterRemoved", "voterAdded", "private", "created"} {
+		s.Apply(uint64(i+1), Encode(&Batch{Time: t0, Raft: &RaftEvent{Type: typ, Term: 42, MemberID: 9007199254740993}}))
+	}
+	before, index := s.ClusterEvents()
+	if len(before) != 3 || index != 5 {
+		t.Fatal(before, index)
+	}
+	data, err := s.Snapshot()
+	if err != nil || !bytes.Contains(data, []byte(`"memberID":"9007199254740993"`)) {
+		t.Fatal("lost member ID")
+	}
+	restored := New()
+	if err := restored.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	if got, idx := restored.ClusterEvents(); idx != index || !slices.Equal(got, before) {
+		t.Fatal("changed history on restore")
+	}
+	if err := restored.Restore([]byte(`{"index":5,"events":[
+		{"object":"Raft/cluster","type":"leaderElected","term":1,"approver":"bad","uid":1,"generation":1},
+		{"object":"Raft/other","type":"voterAdded","term":1},
+		{"object":"Node/a","type":"voterRemoved","term":1},
+		{"object":"Node/b","type":"created","term":1,"memberID":"123"}
+	]}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := restored.ClusterEvents()
+	if len(got) != 2 || got[0].Approver != "" || got[0].UID != 0 || got[0].Generation != 0 || got[1].Term != 0 || got[1].MemberID != 0 {
+		t.Fatal("mixed Raft and object fields", got)
+	}
+}
+
 func TestEventsRingReplay(t *testing.T) {
 	a, b := New(), New()
 	// Give the two rings different physical layouts by restoring just one.

@@ -157,8 +157,9 @@ whether each worker has sent a heartbeat with its current key.
   [promotion](cli.md#delegate-one-promotion), [rollback](cli.md#delegate-one-rollback)
   or [Workflow start](workflows.md#delegate-one-start) shows the credential
   name next to `canaryApproved`, `manualRollback` or the Run's `created` event.
-  The console needs the cluster token for this read.
-  This isn't an audit log.
+  With [Raft events](cluster.md#servers) enabled, elections and voter
+  changes show the term and member ID instead of an object lifetime.
+  The console needs the cluster token for this read. This isn't an audit log.
 
 ## Backup drill report
 

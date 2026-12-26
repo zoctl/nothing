@@ -54,7 +54,8 @@ type Config struct {
 	Tick         time.Duration // controllers run at least this often (1s)
 	// ServerGC takes a server that hasn't answered the leader for this
 	// long out of Raft, as long as three stay; off when 0.
-	ServerGC time.Duration
+	ServerGC   time.Duration
+	RaftEvents bool // include elections and voter changes in the cluster history
 	// PoolEvery is how often the leader makes the clouds match the pools
 	// (15s); Groups makes a pool's cloud client (the real clouds when nil).
 	PoolEvery time.Duration
@@ -127,12 +128,16 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, store: store.New(), seal: newSealer(cfg.Token), beats: map[string]time.Time{}, leases: map[int64]time.Time{}, gone: map[string]time.Time{}, stop: make(chan struct{})}
 	rand.Read(s.preemptKey[:])
-	n, err := raft.New(raft.Config{
+	rc := raft.Config{
 		ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, FSM: s.store,
 		Transport: &raft.HTTPTransport{Client: cfg.HTTP, Scheme: cfg.Scheme, Token: cfg.Token},
 		Heartbeat: cfg.RaftHeartbeat, ElectionTimeout: cfg.RaftElection, Logf: cfg.Logf,
 		SnapshotEvery: cfg.SnapshotEvery,
-	})
+	}
+	if cfg.RaftEvents {
+		rc.Transition = raftEvent
+	}
+	n, err := raft.New(rc)
 	if err != nil {
 		return nil, err
 	}

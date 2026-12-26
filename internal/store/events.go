@@ -11,6 +11,15 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+const RaftObject = "Raft/cluster"
+
+// Use the same numeric member ID as the etcd gateway, not a peer address.
+type RaftEvent struct {
+	Type     string `json:"type"`
+	Term     uint64 `json:"term"`
+	MemberID int64  `json:"memberID,string"`
+}
+
 // ClusterEvent records a transition without either object's contents.
 // A rollback and its new generation, for example, share a Raft index.
 type ClusterEvent struct {
@@ -21,6 +30,8 @@ type ClusterEvent struct {
 	Generation uint64    `json:"generation"`
 	Type       string    `json:"type"`
 	Approver   string    `json:"approver,omitempty"`
+	Term       uint64    `json:"term,omitempty"`
+	MemberID   int64     `json:"memberID,string,omitempty"`
 }
 
 const keepClusterEvents = 1024
@@ -33,25 +44,33 @@ type eventRing struct {
 func (r *eventRing) add(e ClusterEvent) {
 	// Allowlist even on restore. In particular a phase comes from an agent,
 	// not necessarily from one of our own constants.
-	switch e.Type {
-	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
-		"preemptionRequested",
-		"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
-		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack", "manualRollback",
-		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
-		spec.PhaseStopped, spec.PhaseLost, spec.JobCancelled:
-	default:
-		return
-	}
-	kind, name, ok := strings.Cut(e.Object, "/")
-	if !ok || !slices.Contains(spec.Kinds, kind) || len(name) > 63 || spec.ValidName(name, 63) != nil {
-		return
-	}
-	delegated := kind == spec.KindRoute && e.Type == "canaryApproved" ||
-		(kind == spec.KindService || kind == spec.KindRoute) && e.Type == "manualRollback" ||
-		kind == spec.KindRun && e.Type == "created"
-	if !delegated || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
-		e.Approver = ""
+	if e.Object == RaftObject {
+		if e.Term == 0 || e.MemberID < 0 || (e.Type != "leaderElected" && e.Type != "voterAdded" && e.Type != "voterRemoved") {
+			return
+		}
+		e.UID, e.Generation, e.Approver = 0, 0, ""
+	} else {
+		e.Term, e.MemberID = 0, 0
+		switch e.Type {
+		case "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
+			"preemptionRequested",
+			"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
+			"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack", "manualRollback",
+			spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
+			spec.PhaseStopped, spec.PhaseLost, spec.JobCancelled:
+		default:
+			return
+		}
+		kind, name, ok := strings.Cut(e.Object, "/")
+		if !ok || !slices.Contains(spec.Kinds, kind) || len(name) > 63 || spec.ValidName(name, 63) != nil {
+			return
+		}
+		delegated := kind == spec.KindRoute && e.Type == "canaryApproved" ||
+			(kind == spec.KindService || kind == spec.KindRoute) && e.Type == "manualRollback" ||
+			kind == spec.KindRun && e.Type == "created"
+		if !delegated || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
+			e.Approver = ""
+		}
 	}
 	e.Time = e.Time.UTC()
 	if len(r.items) < keepClusterEvents {

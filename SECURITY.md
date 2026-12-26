@@ -25,9 +25,10 @@ one before anything is made public. Only the latest release is fixed.
   those defaults and can grant cluster events, upgrade status or the
   [promotion result](docs/cli.md#check-a-canary) for one Route revision.
   These reads can expose workload names, network addresses and Node
-  versions. Events include object names (even Secrets) and named
-  approvers, not Secret values. Anyone with the token can use that name
-  until expiry. There's no per-token revocation.
+  versions. Events include object names (even Secrets), named approvers
+  and, when recorded, Raft terms and address-derived member IDs, not
+  Secret values. Anyone with the token can use that name until expiry.
+  There's no per-token revocation.
 - A [named promoter](docs/api.md#named-promoters) can approve one Route
   step, [roll back](docs/cli.md#delegate-one-rollback) one Service or Route
   to a specific generation, or [start one Workflow](docs/workflows.md#delegate-one-start)
