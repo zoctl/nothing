@@ -24,6 +24,19 @@ commits without contacting GitHub or deploying anything.
 NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow$' -count=1
 ```
 
+`go test -race ./cmd/nothing -run '^TestSnapshotMachineLoss$' -count=1`
+runs the recovery test from `make check`. Five voters lose two successive
+leaders. The three survivors run a synthetic Service and take an online
+backup. Two survivors can't take another. The test stops every server and
+agent, discards their directories and recovers the archive onto three new
+voters. A new agent must start the Service with its Config and resealed
+Secret. The old token must fail and a later write must be absent.
+
+The test runs real exec processes but uses in-memory HTTP with simulated
+TLS metadata. It doesn't test disks failing mid-write, volumes or fencing.
+Unlike this test, [snapshot drill and recover](cli.md#isolated-recovery)
+never start workloads from a backup.
+
 Nightly CI repeats the Raft, supervisor, scheduler and end-to-end suites
 five times with `-race -shuffle=on`. Use the seed printed by `go test` in
 `-shuffle=SEED` to repeat a test order. No live cluster is involved.
