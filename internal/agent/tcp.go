@@ -62,6 +62,7 @@ type tcpTarget struct {
 
 type tcpProxy struct {
 	route   TCPRoute
+	traffic *upgradeTraffic
 	dial    func(context.Context, string, string) (net.Conn, error)
 	mu      sync.Mutex
 	targets []tcpTarget
@@ -191,7 +192,15 @@ func (p *tcpProxy) serve(ctx context.Context, ln net.Listener) error {
 		delay = 0
 		select {
 		case slots <- struct{}{}:
+			if p.traffic != nil && !p.traffic.enter() {
+				<-slots
+				client.Close()
+				continue
+			}
 			sessions.Go(func() {
+				if p.traffic != nil {
+					defer p.traffic.leave()
+				}
 				defer func() { <-slots }()
 				defer client.Close()
 				p.forward(ctx, client)

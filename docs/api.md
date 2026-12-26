@@ -104,6 +104,8 @@ A supervisor considering an [idle upgrade](cluster.md#upgrade-an-idle-supervisor
 adds `?idle=1` to its own heartbeat. The leader commits a Raft no-op before
 returning `idle` and the store `index` alongside `ok`. This is a point-in-time
 check, not a reservation. Older servers omit the fields, which defers the exit.
+A supervisor can still defer after `idle: true`, for example if proxy traffic
+arrived during the check. `idleUpgrade: traffic` reports that local wait.
 
 With [fleet mode](cluster.md#upgrade-idle-supervisors-in-sequence) the
 heartbeat reports `fleetOnly: true` and the request adds `&fleet=VERSION`.

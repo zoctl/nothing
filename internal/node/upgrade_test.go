@@ -194,6 +194,41 @@ func TestFleetReply(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeIdleTraffic(t *testing.T) {
+	busy, approved, sealed := true, false, false
+	calls := 0
+	a := upgradeAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 2 { // a session arrived during the quorum read
+			busy = true
+		}
+		fmt.Fprintf(w, `{"idle":%t,"index":10,"fleet":"v2"}`, approved)
+	}))
+	a.cfg.FleetOnly = true
+	a.cfg.TrafficIdle = func(final bool) bool {
+		if busy {
+			return false
+		}
+		sealed = final
+		return true
+	}
+	a.sync(t.Context(), nil)
+	check := func(exit bool, wantCalls int, reason spec.IdleUpgrade) {
+		t.Helper()
+		if got := a.upgradeIdle(t.Context(), 10); got != exit || sealed != exit || calls != wantCalls || a.upgradeState() != reason {
+			t.Fatalf("exit=%v sealed=%v calls=%d wait=%s", got, sealed, calls, a.upgradeState())
+		}
+	}
+	check(false, 0, spec.UpgradeTraffic)
+	busy = false
+	check(false, 1, spec.UpgradeCheck)
+	approved = true
+	check(false, 2, spec.UpgradeTraffic)
+	busy = false
+	check(true, 3, spec.UpgradeCheck)
+}
+
 func TestUpgradeIdleCgroup(t *testing.T) {
 	mount := fakeCgroups(t, "cpu")
 	cg, err := newCgroups(mount, "/nothing", "n1")

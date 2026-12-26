@@ -113,8 +113,9 @@ Scoped workers can't serve these routes.
 - `maxConnections` limits sessions per listener including pending dials
   (default 64, up to 1024). Excess connections close. `maxAge` limits
   total lifetime including dial (default 1h, 1s to 24h). Both default on
-  zero. A half-close still allows a reply. Supervisor restarts, including
-  idle upgrades, close all sessions and listeners.
+  zero. A half-close still allows a reply. A manual restart closes all
+  sessions and listeners. [Idle upgrades](cluster.md#upgrade-an-idle-supervisor)
+  wait for sessions and dials to finish before closing the listeners.
 - By default, sessions stay on their original backend across watch expiry,
   role changes and drain. With `singleRole`, set `closeOnRoleLoss: true`
   to cancel pending dials and close both ends of existing sessions when

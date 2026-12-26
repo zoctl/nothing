@@ -184,6 +184,50 @@ func TestTCPSessions(t *testing.T) {
 	})
 }
 
+func TestTCPUpgradeTraffic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var traffic upgradeTraffic
+		ln := newPipes()
+		backend, server := net.Pipe()
+		dial := make(chan struct{})
+		p := &tcpProxy{route: TCPRoute{Service: "pg", Port: "sql"}, traffic: &traffic, dial: func(context.Context, string, string) (net.Conn, error) {
+			<-dial
+			return backend, nil
+		}}
+		nodes, ins := tcpView()
+		tcpProxies{p}.update(nodes, ins, time.Now())
+		go p.serve(ctx, ln)
+		connect := func() net.Conn {
+			client, front := net.Pipe()
+			ln.Conns <- front
+			synctest.Wait()
+			return client
+		}
+		client := connect()
+		if traffic.idle(false) || traffic.idle(true) {
+			t.Fatal("idle during dial")
+		}
+		close(dial)
+		synctest.Wait()
+		if traffic.idle(true) {
+			t.Fatal("idle during session")
+		}
+		client.Close()
+		synctest.Wait()
+		server.Close()
+		if !traffic.idle(true) {
+			t.Fatal("not idle after session")
+		}
+		late := connect()
+		defer late.Close()
+		if _, err := late.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatal("late connection not refused", err)
+		}
+	})
+}
+
 func TestTCPRoleLoss(t *testing.T) {
 	for _, tc := range []string{"expiry", "switch", "conflict", "restart", "unconfirmed", "return", "default"} {
 		t.Run(tc, func(t *testing.T) {

@@ -26,6 +26,7 @@ const (
 	UpgradePlan        IdleUpgrade = "offline-plan"
 	UpgradeCgroup      IdleUpgrade = "cgroup"
 	UpgradeCheck       IdleUpgrade = "cluster-check"
+	UpgradeTraffic     IdleUpgrade = "traffic"
 )
 
 // UpgradeStatus is the same read-only summary in the CLI and web UI.
@@ -69,6 +70,8 @@ func UpgradeStatus(n *Node) string {
 		return "waiting: offline plan"
 	case UpgradeCgroup:
 		return "waiting: cannot confirm empty node cgroup"
+	case UpgradeTraffic:
+		return "waiting: ingress or TCP traffic"
 	case UpgradeCheck:
 		return "waiting: cluster check"
 	case UpgradeEnabled:

@@ -17,6 +17,8 @@ func TestUpgradeStatus(t *testing.T) {
 	check("manual handoff configured")
 	n.Status.IdleUpgrade = UpgradeCgroup
 	check("waiting: cannot confirm empty node cgroup")
+	n.Status.IdleUpgrade = UpgradeTraffic
+	check("waiting: ingress or TCP traffic")
 	n.Status.IdleUpgrade = UpgradeCheck
 	check("waiting: cluster check")
 	n.Spec.Drain = true

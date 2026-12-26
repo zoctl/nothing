@@ -54,6 +54,9 @@ type Config struct {
 	// UpgradeIdle is set only on a split supervisor managed by a restarter.
 	// It confirms that the local control process runs the installed file.
 	UpgradeIdle func() bool
+	// TrafficIdle checks for active proxy traffic. On final success it must
+	// also stop new admissions until the supervisor exits.
+	TrafficIdle func(final bool) bool
 	FleetOnly   bool     // require an explicit maintenance cursor for the installed version
 	Handoff     *Handoff // planned supervisor replacement with one attached child
 	// AcceptTrial commits the supervisor slot before any work starts.

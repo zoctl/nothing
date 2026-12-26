@@ -138,12 +138,19 @@ to restart only when:
   start work on reboot.
 - The leader confirms with a quorum that the node is ready, isn't draining
   or reserved for maintenance and has no unfinished or lost assignments.
+- No ingress request (including streaming gRPC), local TCP session or
+  pending TCP dial is active. The supervisor checks before asking the
+  leader and again just before exit. If traffic is still active, it keeps
+  serving and retries on a later watch. The running supervisor must already
+  support this check. Staging a new binary alone doesn't add it.
 
-This never drains the node or adopts running processes. Even an `every`
-Service can defer the restart indefinitely. Later assignments wait for
-the new supervisor. DNS and ingress can still be interrupted, even on a
-node with no workloads. Leave this off where that's not acceptable. A
-settings-only change still needs a manual restart.
+This never drains the node or adopts running processes. An `every`
+Service or continuous traffic can defer the restart indefinitely. After
+passing the final check, the old supervisor stops forwarding new traffic:
+requests can get HTTP 503 and new TCP connections can close. DNS and idle
+HTTP connections don't block the restart. Later assignments wait for the
+new supervisor. Allow for interruptions while it starts. A settings-only
+change still needs a manual restart.
 
 See [`nothing upgrade status`](cli.md#upgrade-status) for the versions and
 last reported wait on each node. Use `nothing upgrade status -target VERSION`

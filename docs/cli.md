@@ -1146,8 +1146,11 @@ For a supervisor still on the old version, `STATUS` explains the wait.
 For unfinished or lost assignments, check the node's instances, including
 `every` Services. `waiting: cannot confirm empty node cgroup` means
 [the cgroup check](cluster.md#check-for-leftover-processes) found processes
-or couldn't read a reliable result. `waiting: cluster check` means the
-local checks passed, not that the leader authorized a restart. Check
+or couldn't read a reliable result. `waiting: ingress or TCP traffic`
+(`idleUpgrade: traffic`) means a request, stream, local TCP connection or
+pending dial blocked the restart. Move traffic off the node and let clients
+finish. `waiting: cluster check` means the initial local checks passed,
+not that the leader authorized a restart. Check
 quorum, maintenance and server versions. Reports can lag, especially
 during a partition.
 

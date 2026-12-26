@@ -114,7 +114,8 @@ spec: {host: rpc.example.com, path: /example.Echo, grpc: true, service: echo, po
 	router := ingress.New(ingress.Config{DialContext: backend.dial})
 	router.Update(append(routes, node.Object(), in.Object()))
 	front := newPipes()
-	proxy := listener.ingressServer(router)
+	var traffic upgradeTraffic
+	proxy := listener.ingressServer(traffic.ingress(router))
 	if proxy.Addr != ":8090" || listener.H2C && (!proxy.Protocols.HTTP1() || !proxy.Protocols.UnencryptedHTTP2()) {
 		t.Fatal("missing listener or protocol")
 	}
@@ -163,6 +164,9 @@ spec: {host: rpc.example.com, path: /example.Echo, grpc: true, service: echo, po
 	buf := make([]byte, len(frame))
 	if _, err := io.ReadFull(res.Body, buf); err != nil || string(buf) != frame {
 		t.Fatalf("first reply %x: %v", buf, err)
+	}
+	if traffic.idle(true) {
+		t.Fatal("upgrade allowed mid-stream")
 	}
 	if _, err := io.WriteString(writer, frame); err != nil {
 		t.Fatal(err)

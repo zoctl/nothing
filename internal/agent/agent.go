@@ -691,6 +691,17 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 			ncfg.GCImages, _ = gcAge(g.Images)
 			ncfg.GCFiles, _ = gcAge(g.Files)
 		}
+		exe, _ := os.Executable()
+		var traffic *upgradeTraffic
+		if mode := os.Getenv("NOTHING_UPGRADE_IDLE"); part == "supervisor" && (mode == "1" || mode == "fleet") {
+			ncfg.FleetOnly = mode == "fleet"
+			ncfg.UpgradeIdle = func() bool { return liveControl(exe, controlVersion) }
+			traffic = &upgradeTraffic{}
+			ncfg.TrafficIdle = traffic.idle
+			if ingressSrv != nil {
+				ingressSrv.Handler = traffic.ingress(ingressSrv.Handler)
+			}
+		}
 		if len(c.TCPRoutes) > 0 {
 			var proxies tcpProxies
 			for _, r := range c.TCPRoutes {
@@ -698,7 +709,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 				if err != nil {
 					return fmt.Errorf("tcpRoutes: %w", err)
 				}
-				p := &tcpProxy{route: r, dial: (&net.Dialer{}).DialContext}
+				p := &tcpProxy{route: r, dial: (&net.Dialer{}).DialContext, traffic: traffic}
 				proxies = append(proxies, p)
 				tcpServers.Go(func() { errc <- p.serve(ctx, ln) })
 				logf("TCP %s to Service/%s port %s", r.Listen, r.Service, r.Port)
@@ -726,12 +737,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		if part == "supervisor" {
 			ncfg.ControlVersion = controlVersion
 		}
-		exe, _ := os.Executable()
 		ncfg.InstalledVersion = installedProbe(exe, runningBinary(), version, ncfg.ControlVersion)
-		if mode := os.Getenv("NOTHING_UPGRADE_IDLE"); part == "supervisor" && (mode == "1" || mode == "fleet") {
-			ncfg.FleetOnly = mode == "fleet"
-			ncfg.UpgradeIdle = func() bool { return liveControl(exe, controlVersion) }
-		}
 		ag = node.New(ncfg)
 	}
 	var handler http.Handler
