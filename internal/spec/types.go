@@ -511,16 +511,17 @@ const (
 )
 
 type InstanceStatus struct {
-	Phase      string                `json:"phase,omitempty"`
-	Ready      bool                  `json:"ready"`
-	ReadySince time.Time             `json:"readySince,omitzero"`
-	Roles      []string              `json:"roles,omitempty"` // the roles whose probes pass, sorted
-	Restarts   int                   `json:"restarts,omitempty"`
-	ExitCode   int                   `json:"exitCode,omitempty"`
-	Message    string                `json:"message,omitempty"`
-	Started    time.Time             `json:"started,omitzero"`
-	Finished   time.Time             `json:"finished,omitzero"`
-	Tasks      map[string]TaskStatus `json:"tasks,omitempty"`
+	Phase        string                `json:"phase,omitempty"`
+	Ready        bool                  `json:"ready"`
+	ReadySince   time.Time             `json:"readySince,omitzero"`
+	Roles        []string              `json:"roles,omitempty"` // the roles whose probes pass, sorted
+	Restarts     int                   `json:"restarts,omitempty"`
+	RestartCause string                `json:"restartCause,omitempty"` // last counted task restart, not the current message
+	ExitCode     int                   `json:"exitCode,omitempty"`
+	Message      string                `json:"message,omitempty"`
+	Started      time.Time             `json:"started,omitzero"`
+	Finished     time.Time             `json:"finished,omitzero"`
+	Tasks        map[string]TaskStatus `json:"tasks,omitempty"`
 	// Outputs are what a job's try wrote to $NOTHING_OUTPUT, key=value
 	// lines, when it succeeded.
 	Outputs StringMap `json:"outputs,omitempty"`

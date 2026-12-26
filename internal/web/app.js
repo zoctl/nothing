@@ -869,6 +869,10 @@ function logTime(line) {
   const ms = (m[3] || "").padEnd(3, "0").slice(0, 3);
   return Date.parse(`${m[1]}${m[2]}.${ms}${m[4]}`);
 }
+function eventText(e) {
+  return e.type + (e.approver ? " by " + e.approver : "") +
+    (e.decision ? " · " + e.decision : "") + (e.node ? " · Node/" + e.node : "");
+}
 function incidentView({ lines, recent, refs }, events) {
   const rows = [], other = [], samples = new Map();
   for (const text of lines) {
@@ -880,7 +884,7 @@ function incidentView({ lines, recent, refs }, events) {
     if (!e.uid || refs.get(e.object) !== e.uid) continue;
     const at = Date.parse(e.time);
     if (Number.isFinite(at)) rows.push({ at, source: "Event",
-      text: `${e.object} · ${e.type}${e.approver ? " by " + e.approver : ""} · g${e.generation} · index ${e.index}` });
+      text: `${e.object} · ${eventText(e)} · g${e.generation} · index ${e.index}` });
   }
   for (const k of ["CPU", "Memory", "Load"]) {
     for (const [t, v] of recent?.[k] || []) {
@@ -1260,7 +1264,7 @@ function eventView(rows) {
       .map(
         (e) =>
           `<div class="row item"><strong>${reportLink(e.object)}</strong>` +
-          `<span>${esc(e.type)}${e.approver ? " by " + esc(e.approver) : ""}</span><small>${esc(date(e.time))}</small>` +
+          `<span>${esc(eventText(e))}</span><small>${esc(date(e.time))}</small>` +
           `<small class="sub">Index ${esc(e.index)} · ${e.object === "Raft/cluster" ? `Term ${esc(e.term)} · Member ${esc(e.memberID)}` : `UID ${esc(e.uid)} · g${esc(e.generation)}`}</small></div>`,
       )
       .join("") || "No matching events retained.")

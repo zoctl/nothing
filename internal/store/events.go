@@ -32,6 +32,8 @@ type ClusterEvent struct {
 	Approver   string    `json:"approver,omitempty"`
 	Term       uint64    `json:"term,omitempty"`
 	MemberID   int64     `json:"memberID,string,omitempty"`
+	Decision   string    `json:"decision,omitempty"`
+	Node       string    `json:"node,omitempty"`
 }
 
 const keepClusterEvents = 1024
@@ -49,10 +51,11 @@ func (r *eventRing) add(e ClusterEvent) {
 			return
 		}
 		e.UID, e.Generation, e.Approver = 0, 0, ""
+		e.Decision, e.Node = "", ""
 	} else {
 		e.Term, e.MemberID = 0, 0
 		switch e.Type {
-		case "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
+		case "maintenance", "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
 			"preemptionRequested",
 			"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
 			"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack", "manualRollback",
@@ -70,6 +73,12 @@ func (r *eventRing) add(e ClusterEvent) {
 			kind == spec.KindRun && e.Type == "created"
 		if !delegated || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
 			e.Approver = ""
+		}
+		if e.Decision != "" || e.Node != "" {
+			e.filterDecision(kind)
+		}
+		if e.Type == "maintenance" && e.Decision == "" {
+			return
 		}
 	}
 	e.Time = e.Time.UTC()
@@ -100,7 +109,11 @@ func (r *eventRing) record(index uint64, b *Batch, before, after *spec.Object) {
 		o = before
 	}
 	emit := func(typ string) {
-		r.add(ClusterEvent{Index: index, Time: b.Time, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ, Approver: b.Approver})
+		e := ClusterEvent{Index: index, Time: b.Time, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ, Approver: b.Approver}
+		if b.DecisionEvents {
+			e.decision(before, o)
+		}
+		r.add(e)
 	}
 	switch {
 	case before == nil:
@@ -127,7 +140,10 @@ func (r *eventRing) record(index uint64, b *Batch, before, after *spec.Object) {
 	// Compare only the parts that mark progress. Heartbeats, timestamps,
 	// task output and changes to a message shouldn't evict real transitions.
 	switch o.Kind {
-	case spec.KindInstance, spec.KindNode, spec.KindJob, spec.KindRun:
+	case spec.KindJob, spec.KindRun, spec.KindInstance, spec.KindNode:
+		if b.DecisionEvents && o.Kind == spec.KindJob {
+			emit("maintenance")
+		}
 		type state struct {
 			Phase              string
 			Ready              bool

@@ -13,7 +13,7 @@ import (
 
 func TestEventsPromoter(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"object":"Route/web","type":"canaryApproved","approver":"release"}]`)
+		fmt.Fprint(w, `[{"object":"Route/web","type":"canaryApproved","approver":"release"},{"object":"Instance/web-1","type":"restarted","decision":"exit","node":"a"}]`)
 	})
 	c := &api.Client{Addrs: []string{"https://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
 	for _, args := range [][]string{nil, {"-o", "json"}} {
@@ -22,13 +22,13 @@ func TestEventsPromoter(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(args) == 0 {
-			if !strings.Contains(out.String(), "canaryApproved by release") {
+			if !strings.Contains(out.String(), "canaryApproved by release") || !strings.Contains(out.String(), "restarted decision=exit node=a") {
 				t.Fatal(out.String())
 			}
 			continue
 		}
-		var rows []struct{ Approver string }
-		if json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].Approver != "release" {
+		var rows []struct{ Approver, Decision, Node string }
+		if json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 2 || rows[0].Approver != "release" || rows[1].Decision != "exit" || rows[1].Node != "a" {
 			t.Fatal(out.String())
 		}
 	}

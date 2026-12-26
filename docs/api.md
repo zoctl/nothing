@@ -175,7 +175,8 @@ Apart from checking permissions, each listed read permits `GET /v1/READ`
 with a literal path and no body. Only `events` accepts a query: `since`
 and `object` at most once each. These are filters, not access controls.
 An events observer can see the whole retained history, including Secret
-names, approver names and any recorded Raft member IDs and terms.
+names, approver names, recorded scheduling decisions and Raft terms
+and member IDs.
 No object reads, Secret values, logs, watches or writes.
 
 An `upgrade/status` observer can see every Node's name, kind, revision,
@@ -238,6 +239,22 @@ and `manualRollback` at the same index. Upgrade all servers to see the
 latter consistently. Events use the batch timestamp and contain no specs,
 labels, Secret values, outputs or status messages.
 
+With [`decisionEvents`](cluster.md#servers) enabled, the leader also
+records `decision` and, for Instances and maintenance Jobs, `node`:
+
+- Instance `created` or `spec`: `placed` when assigned to run. A stop
+  request has a category such as `drain`, `nodeDown`, `preempt`, `move`,
+  `replace` or `scaleDown` (`stop` when unknown). These are requests,
+  not proof that the process started or stopped.
+- Instance `restarted`: the supervisor reports `status.restartCause` on
+  the last counted restart, even if event recording is off. If the count
+  jumps, only that cause appears: `exit`, `inputsChanged` (file, env or
+  command), `liveness` or `oomObserved` (an OOM in the same cgroup, not
+  necessarily that task). Older supervisors don't report a cause.
+- Node `spec`: `drain`, `cordon` or `enable` when the flags change.
+- Job `maintenance`: the [step](objects.md#rolling-maintenance) assigned
+  and its target, not necessarily the node running the check. Waiting at a
+  health gate doesn't count as dispatch. Check the Job for the result.
 With [Raft events](cluster.md#servers) enabled, `?object=Raft/cluster`
 selects `leaderElected`, `voterAdded` and `voterRemoved`. These use the
 first committed entry of a leader's term or the configuration entry itself,

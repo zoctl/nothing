@@ -54,8 +54,9 @@ type Config struct {
 	Tick         time.Duration // controllers run at least this often (1s)
 	// ServerGC takes a server that hasn't answered the leader for this
 	// long out of Raft, as long as three stay; off when 0.
-	ServerGC   time.Duration
-	RaftEvents bool // include elections and voter changes in the cluster history
+	ServerGC       time.Duration
+	RaftEvents     bool // include elections and voter changes in the cluster history
+	DecisionEvents bool // retain placement and maintenance decisions
 	// PoolEvery is how often the leader makes the clouds match the pools
 	// (15s); Groups makes a pool's cloud client (the real clouds when nil).
 	PoolEvery time.Duration
@@ -338,6 +339,7 @@ func newID() string {
 // apply writes a batch through Raft, on the leader.
 func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, error) {
 	b.Time = time.Now().UTC()
+	b.DecisionEvents = s.cfg.DecisionEvents
 	s.armGuards(b)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

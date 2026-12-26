@@ -78,6 +78,8 @@ type Batch struct {
 	ManualRollback bool `json:"manualRollback,omitempty"`
 	// Raft is set only on election and configuration entries, without Ops.
 	Raft *RaftEvent `json:"raft,omitempty"`
+	// Persist the leader's choice so followers and log replay agree.
+	DecisionEvents bool `json:"decisionEvents,omitempty"`
 	// KV, when set, is a write to the KV space instead of objects.
 	KV *KVOp `json:"kv,omitempty"`
 	// BeforeAppend runs only on the leader against the applied prefix.

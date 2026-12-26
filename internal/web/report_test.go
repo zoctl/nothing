@@ -152,6 +152,9 @@ assert.match(dependenciesView({inputs:["Volume/<disk>"],primaryFor:[],canaryFor:
 const historyRows = [{object:"Service/web",type:"deleted",uid:"1"},{object:"Service/web",type:"created",uid:"9007199254740993"}];
 assert.match(eventView(historyRows),/created.*UID 9007199254740993.*deleted.*UID 1/);
 assert.match(eventView([{object:"Route/demo",type:"canaryApproved",approver:"<ci>"}]), /canaryApproved by &#60;ci&#62;/);
+const restart = {object:"Instance/web-1",uid:"5",time:"2026-03-02T00:00:00Z",type:"restarted",decision:"liveness",node:"<a>"};
+assert.match(eventView([restart]), /restarted · liveness · Node\/&#60;a&#62;/);
+assert.match(incidentView({lines:[],refs:new Map([[restart.object,restart.uid]])},[restart]), /restarted · liveness · Node\/&#60;a&#62;/);
 const election = eventView([{object:"Raft/cluster",type:"leaderElected",term:"4",memberID:"9007199254740995"}]);
 assert.match(election, /leaderElected.*Term 4 · Member 9007199254740995/);
 assert.doesNotMatch(election, /· UID |href=/);

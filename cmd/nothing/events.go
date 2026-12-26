@@ -51,6 +51,12 @@ func events(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 		if e.Approver != "" {
 			event += " by " + e.Approver
 		}
+		if e.Decision != "" {
+			event += " decision=" + e.Decision
+			if e.Node != "" {
+				event += " node=" + e.Node
+			}
+		}
 		rows = append(rows, []string{strconv.FormatUint(e.Index, 10), e.Time.UTC().Format(time.RFC3339), e.Object, generation, event})
 	}
 	return writeRows(out, rows)

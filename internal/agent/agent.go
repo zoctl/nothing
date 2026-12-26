@@ -137,11 +137,12 @@ type Listen struct {
 }
 
 type Tuning struct {
-	HeartbeatTTL string `json:"heartbeatTTL,omitempty"` // 30s
-	GCAge        string `json:"gcAge,omitempty"`        // 15m
-	NodeGC       string `json:"nodeGC,omitempty"`       // 24h
-	ServerGC     string `json:"serverGC,omitempty"`     // off; a silent server leaves Raft after this
-	RaftEvents   bool   `json:"raftEvents,omitempty"`
+	HeartbeatTTL   string `json:"heartbeatTTL,omitempty"` // 30s
+	GCAge          string `json:"gcAge,omitempty"`        // 15m
+	NodeGC         string `json:"nodeGC,omitempty"`       // 24h
+	ServerGC       string `json:"serverGC,omitempty"`     // off; a silent server leaves Raft after this
+	RaftEvents     bool   `json:"raftEvents,omitempty"`
+	DecisionEvents bool   `json:"decisionEvents,omitempty"`
 }
 
 func Load(path string) (*Config, error) {
@@ -539,6 +540,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			cfg.NodeGC = duration(t.NodeGC, 0)
 			cfg.ServerGC = duration(t.ServerGC, 0)
 			cfg.RaftEvents = t.RaftEvents
+			cfg.DecisionEvents = t.DecisionEvents
 		}
 		if srv, err = server.New(cfg); err != nil {
 			return err

@@ -235,6 +235,17 @@ Use HTTPS for all servers. `observer mint`, `events`, `upgrade status`
 and [`canary check`](#check-a-canary) reject an empty `NOTHING_TOKEN`
 override and an unreadable or invalid configured CA.
 
+## Scheduling history
+
+```sh
+nothing events --object Instance/web-1 --since 1h
+nothing events --object Job/patch --since 1h -o json
+```
+
+With [`decisionEvents`](cluster.md#servers) enabled, look for `decision`
+for the assignment, stop or restart cause, or maintenance step. `node`
+is the assigned node or maintenance target. Use `explain` for current
+placement constraints, not the conditions at the time of the event.
 ## Raft history
 
 ```sh

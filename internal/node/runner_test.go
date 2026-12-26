@@ -43,7 +43,7 @@ func TestSecretLaunchVersions(t *testing.T) {
 	}
 	check(first)
 	check(put("fixture-two"))
-	if f.get("svc-1").Tasks["main"].Restarts == 0 {
+	if st := f.get("svc-1"); st.Tasks["main"].Restarts == 0 || st.RestartCause != "inputsChanged" {
 		t.Fatal("version changed without restart")
 	}
 }
@@ -184,7 +184,7 @@ func TestRestartSaysWhy(t *testing.T) {
 	up.Store(false)
 	waitFor(t, "the restart, and why", func() bool {
 		st := f.get("web-0")
-		return st.Restarts > 0 && st.Message == "main restarted: not alive: connection refused"
+		return st.Restarts > 0 && st.RestartCause == "liveness" && st.Message == "main restarted: not alive: connection refused"
 	})
 	up.Store(true)
 }

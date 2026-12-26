@@ -60,13 +60,14 @@ type task struct {
 	rt   Runtime
 	log  *rotator
 
-	mu         sync.Mutex
-	h          *handle
-	started    time.Time // ties the handle to the reported start across handoff
-	restarting bool
-	why        string // what the restart under way is for
-	ended      bool   // stopAll has been: a run started after it is stopped at once
-	sig        string // env and args of the running start
+	mu           sync.Mutex
+	h            *handle
+	started      time.Time // ties the handle to the reported start across handoff
+	restarting   bool
+	why          string // what the restart under way is for
+	probeRestart bool   // requested by a failed liveness check
+	ended        bool   // stopAll has been: a run started after it is stopped at once
+	sig          string // env and args of the running start
 }
 
 // signature is what a secret or config change can alter in a start.
@@ -925,7 +926,7 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 			return // stopAll ends it
 		}
 		tk.mu.Lock()
-		restarting, ended, why := tk.restarting, tk.ended, tk.why
+		restarting, ended, why, probe := tk.restarting, tk.ended, tk.why, tk.probeRestart
 		tk.h = nil
 		tk.mu.Unlock()
 		code := h.code
@@ -966,6 +967,16 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 		r.setTask(tk.name, func(ts *spec.TaskStatus) { ts.Restarts++ })
 		r.set(func(s *spec.InstanceStatus) {
 			s.Restarts++
+			switch {
+			case restarting && probe:
+				s.RestartCause = "liveness"
+			case restarting:
+				s.RestartCause = "inputsChanged"
+			case oom != "":
+				s.RestartCause = "oomObserved"
+			default:
+				s.RestartCause = "exit"
+			}
 			s.Message = fmt.Sprintf("%s exited %d", tk.name, code)
 			if oom != "" {
 				s.Message += ", " + oom
@@ -991,10 +1002,10 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 // loop starts it again. A run already on its way out is left to it: a
 // second stop would only count its timeout twice.
 func (r *runner) restart(tk *task, in *spec.Instance, why string) {
-	r.restartLaunch(tk, in, why, time.Time{})
+	r.restartLaunch(tk, in, why, time.Time{}, false)
 }
 
-func (r *runner) restartLaunch(tk *task, in *spec.Instance, why string, start time.Time) {
+func (r *runner) restartLaunch(tk *task, in *spec.Instance, why string, start time.Time, probe bool) {
 	tk.mu.Lock()
 	h := tk.h
 	// A probe or render can finish after withdrawal. Check under the
@@ -1004,6 +1015,7 @@ func (r *runner) restartLaunch(tk *task, in *spec.Instance, why string, start ti
 		return
 	}
 	tk.restarting, tk.why = true, why
+	tk.probeRestart = probe
 	tk.mu.Unlock()
 	sig, timeout := stopPolicy(in)
 	go h.stop(sig, timeout)
@@ -1146,7 +1158,7 @@ func (r *runner) probe(ctx context.Context, in *spec.Instance, p *spec.Probe, re
 				break
 			}
 			for _, tk := range r.tasks {
-				r.restartLaunch(tk, in, "not alive: "+err.Error(), start)
+				r.restartLaunch(tk, in, "not alive: "+err.Error(), start, true)
 			}
 			fails = 0
 			// Give it its grace again.

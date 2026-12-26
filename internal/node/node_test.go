@@ -397,7 +397,7 @@ func TestServiceRestartsStopsAndReloads(t *testing.T) {
 
 	f.put(instance("crash-1", "  run: {exec: sh -c 'echo once; exit 1'}\n  # service\n"))
 	waitFor(t, "a restart", func() bool { return f.get("crash-1").Restarts >= 1 })
-	if st := f.get("crash-1"); st.Phase != spec.PhaseRunning || !strings.Contains(st.Message, "main exited 1") {
+	if st := f.get("crash-1"); st.Phase != spec.PhaseRunning || st.RestartCause != "exit" || !strings.Contains(st.Message, "main exited 1") {
 		t.Errorf("status %+v", st)
 	}
 	// Deleted: the agent stops it and forgets it.

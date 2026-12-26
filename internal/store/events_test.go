@@ -49,6 +49,81 @@ func TestEventsTransitions(t *testing.T) {
 	}
 }
 
+func TestEventsDecisions(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		s := New()
+		var index uint64
+		commit := func(ops ...Op) {
+			index++
+			if r := apply(t, s, index, &Batch{DecisionEvents: enabled, Ops: ops}); r.Errors != nil {
+				t.Fatal(r.Errors)
+			}
+		}
+		in := obj(spec.KindInstance, "web-1", `{"node":"worker","desired":"run"}`)
+		job := obj(spec.KindJob, "update", `{}`)
+		node := obj(spec.KindNode, "worker", `{}`)
+		commit(Put(in), Put(job), Put(node))
+		commit(Status(in.Kind, in.Name, json.RawMessage(`{"restarts":1,"restartCause":"liveness","message":"private"}`)))
+		commit(Status(in.Kind, in.Name, json.RawMessage(`{"restarts":2,"restartCause":"private"}`)))
+		node.Spec = json.RawMessage(`{"drain":true}`)
+		in.Spec = json.RawMessage(`{"node":"worker","desired":"stop","reason":"node draining"}`)
+		commit(Put(node), Put(in))
+		stage := func(raw string) { commit(Status(job.Kind, job.Name, json.RawMessage(raw))) }
+		stage(`{"maintenance":{"stage":"verify","target":"worker"}}`)
+		stage(`{"maintenance":{"stage":"verify","target":"worker","instance":"step-1"}}`)
+		stage(`{"maintenance":{"stage":"verify","target":"worker","instance":"step-1"},"message":"private"}`)
+		stage(`{"maintenance":{"stage":"private","target":"worker","instance":"step-2"}}`)
+		commit(Delete(in.Kind, in.Name), Delete(job.Kind, job.Name), Delete(node.Kind, node.Name))
+		got, _ := s.ClusterEvents()
+		var decisions []string
+		for _, e := range got {
+			if e.Decision != "" || e.Node != "" || e.Type == "maintenance" {
+				decisions = append(decisions, e.Type+":"+e.Decision+":"+e.Node)
+			}
+		}
+		var want []string
+		if enabled {
+			want = []string{"created:placed:worker", "restarted:liveness:worker", "spec:drain:", "spec:drain:worker", "maintenance:verify:worker"}
+		}
+		if !slices.Equal(decisions, want) {
+			t.Fatal(enabled, decisions)
+		}
+		data, err := s.Snapshot()
+		if err != nil || bytes.Contains(data, []byte("private")) {
+			t.Fatal("snapshot failed or retained private status")
+		}
+		restored := New()
+		if err := restored.Restore(data); err != nil {
+			t.Fatal(err)
+		}
+		if after, _ := restored.ClusterEvents(); !slices.Equal(after, got) {
+			t.Fatal("history changed on restore")
+		}
+	}
+}
+
+func TestEventsFilterDecisionOnRestore(t *testing.T) {
+	s := New()
+	if err := s.Restore([]byte(`{"index":5,"events":[
+		{"object":"Instance/web-1","type":"restarted","decision":"private","node":"worker"},
+		{"object":"Instance/web-1","type":"spec","decision":"move","node":"bad name"},
+		{"object":"Job/patch","type":"maintenance","decision":"private","node":"worker"},
+		{"object":"Secret/db","type":"created","decision":"placed","node":"worker"},
+		{"object":"Raft/cluster","type":"leaderElected","term":1,"decision":"move","node":"worker"}
+	]}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.ClusterEvents()
+	if len(got) != 4 {
+		t.Fatal(got)
+	}
+	for _, e := range got {
+		if e.Node != "" || e.Decision != "" {
+			t.Fatal(e)
+		}
+	}
+}
+
 func TestEventsRollout(t *testing.T) {
 	s := New()
 	svc := obj(spec.KindService, "web", `{"replicas":1}`)

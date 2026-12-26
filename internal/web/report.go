@@ -35,6 +35,8 @@ type eventRow struct {
 	Approver   string    `json:"approver,omitempty"`
 	Term       uint64    `json:"term,string,omitempty"`
 	MemberID   int64     `json:"memberID,string,omitempty"`
+	Decision   string    `json:"decision,omitempty"`
+	Node       string    `json:"node,omitempty"`
 }
 
 func events(c *api.Client) http.HandlerFunc {
