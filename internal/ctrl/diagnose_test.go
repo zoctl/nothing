@@ -70,6 +70,27 @@ func TestExplainPlacement(t *testing.T) {
 	}
 }
 
+func TestExplainWorkspaceBlockers(t *testing.T) {
+	n := &spec.Node{}
+	n.Name, n.Status.Ready = "builder", true
+	v := View{Nodes: map[string]*spec.Node{n.Name: n}}
+	tmpl := &spec.Template{Workspace: "build", WorkspaceUID: 7, DedicatedWorker: true}
+	check := func(reason string) {
+		t.Helper()
+		got := v.ExplainPlacement("Job/compile", tmpl, false)
+		if len(got) != 1 || got[0].Rejected != reason || got[0].Hint == "" {
+			t.Fatalf("want %q with a hint, got %+v", reason, got)
+		}
+	}
+	check("requires a dedicated worker")
+	n.Status.WorkspaceRun = "build/6"
+	check("reserved for workspace build/6")
+	n.Status.WorkspaceRun = tmpl.WorkspaceKey()
+	check("workspace grant not checked in this report")
+	v.Runs = map[string]*spec.WorkflowRun{}
+	check("workspace run not active here")
+}
+
 func TestCapacityClaims(t *testing.T) {
 	v := View{Nodes: map[string]*spec.Node{"a": {}, "b": {}}, Instances: map[string]*spec.Instance{}}
 	v.Nodes["a"].Status.Ready = true

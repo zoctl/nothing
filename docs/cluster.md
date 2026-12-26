@@ -690,7 +690,8 @@ replays recorded events but won't record new ones while leading. There's
 no backfill.
 
 `decisionEvents: true` records placement, stops, Node scheduling changes,
-restart causes and maintenance dispatches. Upgrade the supervisors too
+restart causes, maintenance dispatches and fleet restart and settle
+transitions. Upgrade the supervisors too
 for restart causes. Anyone who can read events can see these details
 even after the object is gone.
 

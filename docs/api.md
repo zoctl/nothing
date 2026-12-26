@@ -371,7 +371,11 @@ records `decision` and, for Instances and maintenance Jobs, `node`:
 - Node `spec`: `drain`, `cordon` or `enable` when the flags change.
 - Job `maintenance`: the [step](objects.md#rolling-maintenance) assigned
   and its target, not necessarily the node running the check. Waiting at a
-  health gate doesn't count as dispatch. Check the Job for the result.
+  health gate doesn't count as dispatch. Fleet upgrades don't assign an
+  Instance. They record `restart` or `settle` when the committed target
+  or stage changes. `node` is the target. These mark progress through the
+  checks, not proof of a restart. Check the Job for the result.
+
 With [Raft events](cluster.md#servers) enabled, `?object=Raft/cluster`
 selects `leaderElected`, `voterAdded` and `voterRemoved`. These use the
 first committed entry of a leader's term or the configuration entry itself,

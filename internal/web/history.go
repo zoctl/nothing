@@ -97,6 +97,7 @@ func metricsHandler(base string, client *http.Client) http.HandlerFunc {
 			respond(w, map[string]any{"end": end, "step": step, "window": window, "series": out}, nil)
 			return
 		}
+		w.Header().Set("X-Nothing-History-End", strconv.FormatInt(end, 10))
 		respond(w, out, nil)
 	}
 }

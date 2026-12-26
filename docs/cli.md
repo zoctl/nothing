@@ -410,8 +410,12 @@ nothing events --object Job/patch --since 1h -o json
 
 With [`decisionEvents`](cluster.md#servers) enabled, look for `decision`
 for the assignment, stop or restart cause, or maintenance step. `node`
-is the assigned node or maintenance target. Use `explain` for current
-placement constraints, not the conditions at the time of the event.
+is the assigned node or maintenance target. Fleet upgrades record `restart`
+while waiting for the target supervisor to switch versions and `settle`
+when checking the new version. A target already on that version can go
+straight to `settle`. Neither event proves a process restarted.
+Use `explain` for current placement constraints, not the conditions at the
+time of the event.
 
 ## Export the audit trail
 
@@ -1339,11 +1343,17 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
 
 - `why-pending` lists reported placement and startup waits, including
   pending retries, changes awaiting controller status and stable instances
-  waiting to restart in place. Check `doctor` for running but unready copies.
+  waiting to restart in place. A Job can still say `running` during retry
+  backoff. Once the next try is assigned, look for the Instance's startup
+  wait instead. The report omits command output and status messages.
+  Check `doctor` for running but unready copies.
 - `explain service` and `explain job` use this CLI's scheduler to try one
   more copy against current claims. Rank 1 would win among those offers.
   The CLI can't check the leader's [worker keys](cluster.md#expiring-worker-credentials)
-  or prove which key a worker used for its last heartbeat. If the spec sets
+  or prove which key a worker used for its last heartbeat. For workspace
+  blockers, compare the Run's name and UID with the node's `workspaceRun`.
+  A `dedicatedWorker` Run needs its own [worker claim](#provision-a-disposable-worker).
+  A matching reservation alone doesn't verify the grant. If the spec sets
   [Service affinity](objects.md#placement), each ranked node shows whether
   it meets that preference. A rejected node shows
   the first blocker and a hint, including any CPU, memory, disk or IOPS shortfall.

@@ -75,6 +75,29 @@ func TestDiagnosePendingTry(t *testing.T) {
 	}
 }
 
+func TestDiagnoseRunningRetry(t *testing.T) {
+	r := doctorCluster()
+	r["/v1/objects/Job"] = `[{"kind":"Job","name":"build","generation":2,"status":{"generation":2,"phase":"running","attempts":1,"message":"try 1 failed (private-data), next at 2026-03-01T12:00:00Z"}},
+ {"kind":"Job","name":"other","status":{"phase":"running","attempts":1,"message":"private-data"}}]`
+	r["/v1/objects/Instance"] = `[{"kind":"Instance","name":"old","owner":"Job/build","spec":{"generation":1,"desired":"run"},"status":{"phase":"running"}},
+ {"kind":"Instance","name":"try1","owner":"Job/build","spec":{"generation":2,"desired":"run"},"status":{"phase":"failed","message":"private-data"}}]`
+	out, err := runDiagnostic(t, r, "why-pending")
+	if err != nil || out != "Job/build: awaiting retry; see nothing explain job build\n" {
+		t.Fatal(err, out)
+	}
+	// The Instance read can be newer than the Job's backoff message.
+	for _, tt := range []struct{ desired, phase string }{
+		{"run", "running"}, {"stop", "running"}, {"run", "succeeded"},
+	} {
+		r["/v1/objects/Instance"] = `[{"kind":"Instance","name":"try2","owner":"Job/build",
+ "spec":{"generation":2,"node":"a","desired":"` + tt.desired + `"},"status":{"phase":"` + tt.phase + `"}}]`
+		out, err = runDiagnostic(t, r, "why-pending", "-o", "json")
+		if err != nil || strings.TrimSpace(out) != "[]" {
+			t.Fatal(tt, err, out)
+		}
+	}
+}
+
 func TestDiagnoseFailures(t *testing.T) {
 	for _, args := range [][]string{{"capacity", "-o", "yaml"}, {"explain", "node", "a"}, {"dependencies", "job", "build"}, {"why-pending", "other"}, {"explain", "service", ".."}} {
 		if out, err := runDiagnostic(t, nil, args[0], args[1:]...); out != "" || err == nil {

@@ -89,6 +89,10 @@ func TestRotationReport(t *testing.T) {
 			return answer(200, secret)
 		case "/v1/objects/Instance":
 			return answer(200, instances)
+		case "/v1/rotation/db/9007199254740993":
+			return answer(200, `{"name":"db","version":"9007199254740993","current":0,"earlier":1,"unknown":3,"files":1}`)
+		case "/v1/rotation/db/1":
+			return answer(200, `{"name":"db","version":"1","current":0,"earlier":0,"unknown":4,"files":1}`)
 		default:
 			t.Fatalf("unexpected rotation read %s", r.URL)
 		}
@@ -104,7 +108,7 @@ func TestRotationReport(t *testing.T) {
 		return text
 	}
 	text := check(path, 200)
-	for _, want := range []string{`"version":"9007199254740993"`, `"launch":"9007199254740992"`, "Same version", "Earlier version", "Launch version unknown", "Not reported running", "File reference"} {
+	for _, want := range []string{`"unknown":3`, `"launch":"9007199254740992"`, "Same version", "Earlier version", "Launch version unknown", "Not reported running", "File reference"} {
 		if strings.Count(text, want) != 1 {
 			t.Errorf("expected one %s", want)
 		}

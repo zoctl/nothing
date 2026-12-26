@@ -122,6 +122,14 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = "reduce pressure or add a node below its threshold"
 	case reason == waitingForPlacement:
 		f.Hint = "wait for this leader to hear from the node"
+	case strings.HasPrefix(reason, "reserved for workspace "):
+		f.Hint = "check the reservation; only the matching Run name and UID can use this worker"
+	case reason == "workspace grant not checked in this report":
+		f.Hint = "check the Run and its worker grant on the leader"
+	case reason == "workspace run not active here":
+		f.Hint = "check the Run's UID, phase and assigned node"
+	case reason == "requires a dedicated worker":
+		f.Hint = "check the Run's worker claim and provision a worker if unclaimed"
 	case reason == "worker credential unavailable":
 		f.Hint = "check the worker's enrollment and expiry on the leader"
 	case reason == "one per node":

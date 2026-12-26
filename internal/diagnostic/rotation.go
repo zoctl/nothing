@@ -13,9 +13,10 @@ import (
 
 // Rotation compares object versions, not values. Keep Raft indexes exact in JS.
 type Rotation struct {
-	Version   uint64     `json:"version,string"`
-	Updated   time.Time  `json:"updated,omitzero"`
-	Consumers []Consumer `json:"consumers"`
+	Version   uint64              `json:"version,string"`
+	Updated   time.Time           `json:"updated,omitzero"`
+	Consumers []Consumer          `json:"consumers"`
+	Counts    *api.RotationResult `json:"counts,omitempty"`
 }
 
 type Consumer struct {
@@ -42,6 +43,18 @@ func rotation(ctx context.Context, c *api.Client, name string) (Rotation, error)
 	r := Rotation{Version: secret.Version, Updated: secret.Updated, Consumers: []Consumer{}}
 	for _, id := range slices.Sorted(maps.Keys(instances)) {
 		r.Consumers = append(r.Consumers, SecretConsumers(instances[id], name, r.Version)...)
+	}
+	// Aggregate counts are a separate quorum read. Never infer freshness of
+	// an individual task from counts, even if the totals happen to match.
+	pin := api.SecretRevision{Name: name, Version: r.Version}
+	counts := api.RotationResult{Current: -1, Earlier: -1, Unknown: -1, Files: -1}
+	if err := c.DoWithin(ctx, 5*time.Second, "GET", "/v1/"+pin.Read(), nil, &counts); err == nil && counts.SecretRevision == pin && counts.Current >= 0 && counts.Earlier >= 0 && counts.Unknown >= 0 && counts.Files >= 0 {
+		r.Counts = &counts
+	}
+	for i, consumer := range r.Consumers {
+		if consumer.Task != "" {
+			r.Consumers[i].Detail = "Last report: " + consumer.Detail
+		}
 	}
 	return r, nil
 }

@@ -33,6 +33,7 @@ import (
 func TestSnapshotMachineLoss(t *testing.T) {
 	key, _, archive, _ := snapshotFixture(t)
 	old, next := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	var rehearsal recoveryRehearsal
 	var original uint64
 	var oldRoots *x509.CertPool
 	if !t.Run("source", func(t *testing.T) {
@@ -54,17 +55,28 @@ kind: Service
 name: consumer
 spec:
   run:
-    exec: sh -c 'test -n "$INPUT" && test "$INPUT" = "$CHECK" && echo "$NOTHING_NODE" > started && exec sleep 60'
+    exec: >-
+      sh -c 'while :; do
+      if test -f request; then
+      read -r query < request && rm request &&
+      test "$CHECK" = sample && test "$INPUT" = "$CHECK" &&
+      echo "$NOTHING_NODE:$query" > response || exit 1;
+      fi; sleep 0.05; done'
     env: {INPUT: '${secret.app.input}', CHECK: '${config.before.check}'}
 `)
 		original = c.runConsumer("original", "10.2.0.1")
+		rehearsal.write(c, "before-one")
+		rehearsal.write(c, "before-two")
+		rehearsal.cut = len(rehearsal.writes)
 		if err := c.save(c.ctx, backup, key, archive); err != nil {
 			t.Fatal(err)
 		}
-		c.apply("kind: Config\nname: after\nspec: {data: {lost: later}}\n")
+		rehearsal.write(c, "after-one")
+		rehearsal.write(c, "after-two")
 		leader := c.leader().Raft().Leader()
 		for id := range c.servers {
 			if id != leader {
+				rehearsal.quorumLoss = time.Now()
 				c.lose(id)
 				break
 			}
@@ -87,6 +99,7 @@ spec:
 		return
 	}
 
+	recoveryStart := time.Now()
 	dir := t.TempDir()
 	oldFile, newFile := filepath.Join(dir, "old"), filepath.Join(dir, "new")
 	snapshotWrite(t, oldFile, []byte(old))
@@ -102,8 +115,8 @@ spec:
 	}
 	c := startRecoveryCluster(t, peers, next, "", seed)
 	s := c.leader()
-	if !slices.Equal(s.Raft().Peers(), peers) || s.Store().Get(spec.KindConfig, "after") != nil {
-		t.Fatal("wrong membership or recovery point")
+	if !slices.Equal(s.Raft().Peers(), peers) {
+		t.Fatal("wrong replacement membership")
 	}
 	stale := c.transport(oldRoots)
 	defer stale.CloseIdleConnections()
@@ -137,6 +150,7 @@ spec:
 	if fresh := c.runConsumer("replacement", "10.3.0.1"); fresh <= original {
 		t.Fatal("reused a pre-loss assignment")
 	}
+	rehearsal.report(c, recoveryStart, time.Now())
 }
 
 type recoveryCluster struct {
@@ -338,6 +352,7 @@ func (c *recoveryCluster) runConsumer(name, ip string) uint64 {
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
+	var probed uint64
 	for {
 		instances, _ := c.leader().Store().List(spec.KindInstance, nil)
 		for _, o := range instances {
@@ -351,14 +366,25 @@ func (c *recoveryCluster) runConsumer(name, ip string) uint64 {
 			if in.Spec.Node != name {
 				t.Fatal("stale ready instance")
 			}
-			b, err := os.ReadFile(filepath.Join(dir, "instances", in.Name, "started"))
-			if err == nil && string(b) == name+"\n" {
+			work := filepath.Join(dir, "instances", in.Name)
+			query := fmt.Sprintf("probe-%d", in.UID)
+			if probed != in.UID {
+				// Publish a complete request only after the agent reports Ready.
+				pending := filepath.Join(work, "pending")
+				snapshotWrite(t, pending, []byte(query+"\n"))
+				if err := os.Rename(pending, filepath.Join(work, "request")); err != nil {
+					t.Fatal(err)
+				}
+				probed = in.UID
+			}
+			b, err := os.ReadFile(filepath.Join(work, "response"))
+			if err == nil && string(b) == name+":"+query+"\n" {
 				return in.UID
 			}
 		}
 		select {
 		case <-c.ctx.Done():
-			t.Fatal("consumer did not verify its inputs on " + name)
+			t.Fatal("consumer did not answer the probe on " + name)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

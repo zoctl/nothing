@@ -229,6 +229,85 @@ const fetch = () => new Promise(() => {}), setInterval = () => {};
 	}
 }
 
+func TestIncidentSamplesAcrossTopFailures(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const reading = (t, used) => ({node:"a",usage:{time:new Date(t*1000).toISOString(),
+  cpuTotal:t, cpuBusy:t/2, memUsed:used, memTotal:100, load:[1],
+  instances:[{name:"web",uid:1,cpu:t}]}});
+sample([reading(6,95)]);
+sample([reading(12,96)]);
+sample([{node:"a",error:"offline"}]);
+assert.equal(usage.get("a").error,"offline");
+sample();
+const saved = usage.get("a");
+assert.equal(value("a","CPU"),null);
+assert.equal(value("a","Memory"),null);
+assert.equal(saved.instances,undefined);
+assert.match(graphs("a"),/Memory .*<strong>n\/a<\/strong>.*Peak 96%/);
+const snapshotHTML = () => incidentView({lines:[],refs:new Map(),recent:saved.recent},[]);
+assert.match(snapshotHTML(),/Node \(2\).*CPU 50% · Memory 96% · Load 1\.00/);
+sample([reading(30,20)]);
+assert.equal(value("a","CPU"),null);
+assert.equal(usage.get("a").instances[0].rate,undefined);
+assert.deepEqual(usage.get("a").recent.Memory.map(v=>v[1]),[95,96,null,null,20]);
+assert.doesNotMatch(snapshotHTML(),/Memory 20%/);
+for(let j=0;j<120;j++) sample([]);
+assert.equal(usage.has("a"),false);
+`)
+}
+
+func TestVitalsGapsAndDiskAlerts(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+state.history = true;
+draw = () => {};
+const host = {kind:"Node",name:"a",status:{ready:true}};
+const mount = (mountpoint,values) => ({metric:{instance:"a:9100",mountpoint},values});
+let disk = [mount("/old",[[3630,"0"],[3660,"NaN"],[3690,"33"],[3750,"99"],[7170,"98"]])];
+fetchOK = async () => ({headers:{get:key=>key === "X-Nothing-History-End" ? "7200" : null},json:async()=>({Disk:disk})});
+(async () => {
+  await loadHistory();
+  assert.equal(value("a","Disk"),null);
+  assert.doesNotMatch(issue(host) || "",/Disk/);
+  const graph = graphs("a");
+  assert.match(graph,/Disk \/old.*<strong>n\/a<\/strong>.*Peak 99%/);
+  assert.match(graph,/M2\.5,.*M7\.5,.*M12\.5,.*M297\.5,/);
+  assert.doesNotMatch(graph,/NaN|Infinity/);
+  disk = [mount("/old",[[7170,"98"]]),mount("/new",[[7200,"0"]])];
+  await loadHistory();
+  assert.equal(value("a","Disk"),0);
+  assert.match(tile(host),/title="\/new"/);
+  disk = [mount("/new",[[7200,"91"]])];
+  await loadHistory();
+  assert.equal(issue(host),"Disk at 91%");
+})();
+`)
+}
+
+func TestRotationWithoutHeartbeatEvidence(t *testing.T) {
+	h := testHandler(func(r *http.Request) *http.Response {
+		switch r.URL.RequestURI() {
+		case "/v1/status":
+			return answer(200, `{"caught_up":true}`)
+		case "/v1/objects/Secret/db":
+			return answer(200, `{"kind":"Secret","name":"db","version":3,"spec":{"data":{"private":"private"}}}`)
+		case "/v1/objects/Instance":
+			return answer(200, `[{"kind":"Instance","name":"web","spec":{"node":"a","template":{"env":{"X":"${secret.db.private}"}}},
+				"status":{"tasks":{"main":{"state":"running","secretVersions":{"db":3}}}}}]`)
+		case "/v1/rotation/db/3":
+			return answer(200, `{"name":"db","version":"2","current":1,"earlier":0,"unknown":0,"files":0}`)
+		default:
+			t.Fatalf("unexpected read %s", r.URL)
+			return nil
+		}
+	})
+	w := get(h, "/report/rotation/Secret/db")
+	if w.Code != 200 || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), `"counts"`) || !strings.Contains(w.Body.String(), "Last report: Same version") {
+		t.Fatal("expected a redacted launch report without a claim of current use")
+	}
+}
+
 func TestRepositoryView(t *testing.T) {
 	testViews(t, `
 const assert = require("node:assert/strict");
@@ -517,7 +596,7 @@ func TestHistory(t *testing.T) {
 		t.Fatal("unbounded range")
 	}
 	w := get(h, "/history?hours=6&query=arbitrary")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"CPU"`) || strings.Contains(w.Body.String(), `"Disk"`) {
+	if w.Code != 200 || w.Header().Get("X-Nothing-History-End") == "" || !strings.Contains(w.Body.String(), `"CPU"`) || strings.Contains(w.Body.String(), `"Disk"`) {
 		t.Fatal(w.Body)
 	}
 }

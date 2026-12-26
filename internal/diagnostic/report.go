@@ -141,6 +141,14 @@ type Wait struct {
 	Detail string `json:"detail"`
 }
 
+// jobOnce leaves the phase running during backoff. Match only its retry
+// notice, never report the failed command's output inside the parentheses.
+func runningRetry(j *spec.Job) bool {
+	st := &j.Status
+	return !j.Spec.Every && st.Phase == spec.JobRunning && st.Attempts > 0 &&
+		strings.HasPrefix(st.Message, fmt.Sprintf("try %d failed (", st.Attempts))
+}
+
 func pending(v *ctrl.View) []Wait {
 	rows := []Wait{}
 	for _, s := range v.Services {
@@ -154,16 +162,16 @@ func pending(v *ctrl.View) []Wait {
 			rows = append(rows, Wait{s.Ref(), "missing per-node copy; see nothing explain service " + s.Name})
 		}
 	}
-	// A try can still have the old placement message until the agent
-	// reports it running. Show its startup wait instead of a second wait.
-	assigned := map[string]bool{}
+	// The Job can still have an old placement or retry message. jobOnce
+	// won't place a new try while one is unfinished or after a success.
+	covered := map[string]bool{}
 	for _, in := range v.Instances {
 		name, ok := strings.CutPrefix(in.Owner, spec.KindJob+"/")
-		if !ok || in.Status.Terminal() || in.Spec.Desired != spec.DesiredRun {
+		if !ok || (in.Status.Terminal() && in.Status.Phase != spec.PhaseSucceeded) {
 			continue
 		}
 		if j := v.Jobs[name]; j != nil && j.Generation == in.Spec.Generation {
-			assigned[name] = true
+			covered[name] = true
 		}
 	}
 	for _, j := range v.Jobs {
@@ -174,7 +182,7 @@ func pending(v *ctrl.View) []Wait {
 		switch {
 		case j.Status.Generation != j.Generation:
 			why = "waiting for controller status"
-		case j.Status.Done() || (!j.Spec.Every && assigned[j.Name]):
+		case j.Status.Done() || (!j.Spec.Every && covered[j.Name]):
 			continue
 		case j.Spec.Maintenance != nil:
 			if j.Status.Phase == spec.JobPending {
@@ -182,6 +190,8 @@ func pending(v *ctrl.View) []Wait {
 			}
 		case Unplaced(j.Status.Message):
 			why = "no node fits; see nothing explain job " + j.Name
+		case runningRetry(j):
+			why = "awaiting retry; see nothing explain job " + j.Name
 		case j.Spec.Every && j.Status.Phase == spec.JobRunning && j.Status.Attempts == 0:
 			why = "awaiting per-node assignment; see nothing explain job " + j.Name
 		case j.Status.Phase == spec.JobPending:

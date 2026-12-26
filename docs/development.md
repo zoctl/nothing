@@ -36,13 +36,37 @@ previews GitHub statuses for passing and failing commits without contacting GitH
 NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow$' -count=1
 ```
 
-`go test -race ./cmd/nothing -run '^TestSnapshotMachineLoss$' -count=1`
-runs the recovery test from `make check`. Five voters lose two successive
-leaders. The three survivors run a synthetic Service and take an online
-backup. Two survivors can't take another. The test stops every server and
-agent, discards their directories and recovers the archive onto three new
-voters. A new agent must start the Service with its Config and resealed
-Secret. The old token must fail and a later write must be absent.
+Run the isolated machine loss rehearsal from `make check` with `-v` to
+print the measurements and `-count=1` to skip the test cache:
+
+```sh
+go test -race ./cmd/nothing -run '^TestSnapshotMachineLoss$' -count=1 -v
+```
+
+Five voters lose two successive leaders. The three survivors run a
+synthetic Service and take an online backup. Two survivors can't take
+another. The test stops every server and agent, discards their directories
+and recovers the archive onto three new voters. The old token must fail.
+On both the original and replacement agents the test waits for a Ready
+assignment, then sends a request through a file in the instance directory.
+The Service checks its Config and Secret before replying with the node name
+and the probe for that assignment. The replacement must have a new assignment.
+
+Read the `synthetic recovery` line as follows:
+
+- `restore_to_usable` starts after source teardown, before preparing the
+  recovery seed, and ends at the verified replacement reply. It includes
+  election, credential checks, signer setup and scheduling.
+- `quorum_loss_to_usable` starts when the third voter is taken down. It
+  also includes the failed minority backup attempt and source teardown.
+- `acknowledged`, `restored` and `lost` count only synthetic Config writes
+  acknowledged by the API and checked on the source. The test checks each
+  value on the replacement. Both writes before the save must survive and
+  both after it must be absent. No marker writes race the save.
+- `ack_gap` runs from the last restored write's acknowledgement to the
+  final source write's acknowledgement. `point_age_at_loss` runs from that
+  same restored acknowledgement to quorum loss. These are client-observed
+  intervals, not timestamps of the internal Raft snapshot.
 
 Raft, agents and the CLI use HTTPS over in-memory connections. Each cluster
 has its own CA and each voter has a certificate for its IP. A client that
@@ -51,8 +75,12 @@ certificate issuance before backup, checks that omitting the old signer
 leaves issuance disabled, then installs the new signer and verifies a
 worker certificate against the new CA.
 
-The test runs real exec processes but doesn't open ports or test disks
-failing mid-write, volumes or fencing.
+The test runs real exec processes with synthetic data only. It opens no
+TCP ports and uses no live cluster or external network. It doesn't measure
+host provisioning, archive transfer, traffic failover, disks failing
+mid-write, volumes or fencing. Timings are observations from this run,
+not pass thresholds or production recovery guarantees.
+
 Unlike this test, [snapshot drill and recover](cli.md#isolated-recovery)
 never start workloads from a backup. `go test -race ./cmd/nothing -run
 '^TestSnapshotReplacementDrill$'` tests the final seed on three and five

@@ -49,10 +49,14 @@ membership. Press `/` to search across kinds, owners, labels and status.
 - Node cards show live CPU and memory and the fullest monitored filesystem.
   Open a node for each mount, traffic and disk rates, temperature, load,
   uptime, capacity and the instances placed there. Vitals graphs refresh
-  each minute. Without exporter data, CPU, memory and load use recent agent
-  samples in this tab. Missing measurements aren't zero. The Nodes list
-  shows [upgrade status](cli.md#upgrade-status). Open a node for the control,
-  supervisor and installed versions and the last idle upgrade check.
+  each minute. Gaps mark missing readings. A mount without a reading at
+  the end of the selected range shows `n/a` and doesn't trigger a disk
+  alert, even if its peak was above 90%. The server supplies the exact
+  range end so a slow query doesn't shift the graph.
+  Without exporter data, CPU, memory and load use recent agent samples
+  in this tab. The Nodes list shows [upgrade status](cli.md#upgrade-status).
+  Open a node for the control, supervisor and installed versions and the
+  last idle upgrade check.
   `traffic` means ingress requests or local TCP sessions or dials delayed
   the restart.
   Node details and Maintenance also show the last [rescue report](cluster.md#survive-one-supervisor-crash)
@@ -114,8 +118,10 @@ log, then open Incident timeline. It combines these sources, newest first:
   Run's `create` record to see which credential started it. A Workflow
   `put` at the same index can be the run counter, not a spec change.
   The report warns if the audit read fails or history is incomplete.
-- Up to 120 live node CPU, memory and load samples from this tab. No
-  `-metrics` server is needed.
+- Node CPU, memory and load samples from the last 120 dashboard polls in
+  this tab. A missing or failed `top` read leaves a gap. Earlier samples
+  stay in the timeline but don't count as live usage or a baseline for
+  CPU rates after recovery. No `-metrics` server is needed.
 
 Events and audit records must match both the object name and UID in the tab
 when you opened the report. Unknown UIDs don't match. The owner chain stops
@@ -234,18 +240,22 @@ off the console host.
 
 ## Check Secret rotation
 
-Open a Secret and choose Check rotation. The report compares its current
-object version to the version each task last reported expanding at launch.
-It lists references in nonterminal Instances, including sidecars and tasks
-still waiting to start. Choose Refresh to read again. The reads can span
-changes. The report omits key names, values, templates and status messages.
+Open a Secret and choose Check rotation. The leader checks worker heartbeats
+before counting launch versions. Missing or stale reports count as unknown.
+If the leader can't confirm the requested version, the console omits the
+counts. Individual rows are a separate read without heartbeat verification.
+The console compares the
+Secret object version with the last reported launch version for each task
+in nonterminal Instances, including sidecars and tasks still waiting to
+start. Choose Refresh to read again. The reads can span changes. The report
+omits key names, values, templates and status messages.
 
 Set `reportSecretVersions: true` in the [agent config](cluster.md) on the
 nodes running those tasks to see launch versions. Upgrade servers and both
 agent parts first. Older agents reject unknown config keys and older servers
 can drop the field. Without a report, a running task's version is unknown.
 
-- Same version means the supervisor expanded that version in the command
+- Same version means the last report matched that version for the command
   or environment, including shared env before task overrides. It doesn't
   prove that the application used it. Node reports can lag or be wrong.
 - Earlier version needn't mean a failed restart. Changing another key can
@@ -255,9 +265,9 @@ can drop the field. Without a report, a running task's version is unknown.
   or whether the application reloaded. Check the file's
   [`onChange`](objects.md) policy and the application before retiring a credential.
 
-To share only counts for a single version, delegate a [CLI rotation
-check](cli.md#check-secret-rotation). Unlike the console, it counts task
-reports from nodes without a fresh heartbeat as unknown.
+For counts verified by the leader, use the [CLI rotation
+check](cli.md#check-secret-rotation). It counts task reports from nodes
+without a fresh heartbeat as unknown.
 
 ## Simulate node loss
 

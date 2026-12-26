@@ -35,7 +35,7 @@ func (e *ClusterEvent) filterDecision(kind string) {
 		}
 	case kind == spec.KindJob && e.Type == "maintenance":
 		switch decision {
-		case "preflight", "update", "pre-reboot", "reboot", "verify", "postflight":
+		case "preflight", "update", "pre-reboot", "reboot", "verify", "postflight", "restart", "settle":
 			e.Decision = decision
 		}
 	}
@@ -89,10 +89,24 @@ func (e *ClusterEvent) decision(before, o *spec.Object) {
 			Maintenance struct{ Target, Stage, Instance string }
 		}
 		a, b := eventStates[status](before, o)
-		// A stage can be waiting on a health gate. Only an assignment
-		// proves the controller dispatched a step.
-		p := b.Maintenance
-		if p.Instance != "" && a.Maintenance.Instance != p.Instance {
+		prev, p := a.Maintenance, b.Maintenance
+		if p.Stage == "restart" || p.Stage == "settle" {
+			// Fleet upgrades have no Instance. Record changes to the committed
+			// target or stage, not repeated health checks or timer resets.
+			if p.Instance != "" || p.Target == "" || (p.Target == prev.Target && p.Stage == prev.Stage) {
+				return
+			}
+			var job struct {
+				Maintenance struct{ SupervisorVersion string }
+			}
+			if json.Unmarshal(o.Spec, &job) == nil && spec.ValidVersionLabel(job.Maintenance.SupervisorVersion) {
+				e.Decision, e.Node = p.Stage, p.Target
+			}
+			return
+		}
+		// Ordinary steps can wait at a health gate. Only a new assignment
+		// proves the controller dispatched a command.
+		if p.Instance != "" && prev.Instance != p.Instance {
 			e.Decision, e.Node = p.Stage, p.Target
 		}
 	}

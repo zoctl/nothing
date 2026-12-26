@@ -79,10 +79,11 @@ async function api(path, body) {
     )
   ).json();
 }
+const pollSeconds = 6, sampleLimit = 120;
 function sample(top) {
   const next = new Map();
   for (const { node, usage: u, error } of top || []) {
-    if (!u) {
+    if (error || !u) {
       next.set(node, { error });
       continue;
     }
@@ -105,7 +106,7 @@ function sample(top) {
       recent[k] = [
         ...(old?.recent?.[k] || []),
         [Date.parse(u.time) / 1000, v],
-      ].slice(-120);
+      ].slice(-sampleLimit);
     }
     for (const i of u.instances || []) {
       const prev = old?.instances?.find(
@@ -115,6 +116,16 @@ function sample(top) {
         i.rate = ((i.cpu - prev.cpu) / dt) * 100;
     }
     next.set(node, { ...u, cpu, mem, recent });
+  }
+  // Retain only the timeline across failed or missing reads, never counters
+  // or instance usage. Each missed poll ages one slot out of the window.
+  for (const [node, old] of usage) {
+    const misses = (old.misses || 0) + 1;
+    if (!old.recent || next.get(node)?.recent || misses >= sampleLimit) continue;
+    const recent = {};
+    for (const [k, points] of Object.entries(old.recent))
+      recent[k] = [...points, [points.at(-1)[0] + pollSeconds, null]].slice(-sampleLimit);
+    next.set(node, { ...next.get(node), recent, misses });
   }
   usage = next;
 }
@@ -142,8 +153,14 @@ async function loadHistory() {
   if (!state.history) return;
   const id = ++historyID;
   try {
-    const data = await api("history?hours=" + hours);
+    const response = await fetchOK("history?hours=" + hours);
+    const data = await response.json();
     if (id !== historyID) return;
+    const step = hours * 30, end = Number(response.headers.get("X-Nothing-History-End"));
+    if (!Number.isSafeInteger(end) || end <= 0 || end % step) throw Error("Missing history range");
+    for (const rows of Object.values(data))
+      for (const row of rows || [])
+        row.values = slots(row.values, end, step).map((v, i) => [end + (i - 120) * step, v]);
     series = data;
     historyError =
       Object.keys(data).length < 9 ? "Some metric queries failed." : "";
@@ -153,6 +170,16 @@ async function loadHistory() {
     series = {};
   }
   draw();
+}
+function slots(values, end, step) {
+  const result = Array(121).fill(null);
+  for (const point of values || []) {
+    if (!Array.isArray(point)) continue;
+    const [t, raw] = point, i = 120 + (t - end) / step;
+    if (Number.isFinite(t) && Number.isInteger(i) && i >= 0 && i <= 120 &&
+        typeof raw === "string" && raw.trim() && valid(raw)) result[i] = +raw;
+  }
+  return result;
 }
 const traces = (name, key, data = series) =>
   (data[key] || []).filter(
@@ -183,20 +210,25 @@ function plot(values = [], pct = true) {
   const points = values.filter((v) => valid(v[1]));
   if (!points.length) return "<small>No samples</small>";
   const high = Math.max(pct ? 100 : 0.01, ...points.map((v) => Number(v[1]))),
-    start = points[0][0],
-    width = points.at(-1)[0] - start || 1;
-  const xy = points
-    .map(
-      ([t, n]) =>
-        `${(((t - start) / width) * 300).toFixed(1)},${(98 - (n / high) * 96).toFixed(1)}`,
-    )
-    .join(" ");
-  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true"><polygon points="0,100 ${xy} 300,100" fill="currentColor" opacity=".09"/><polyline points="${xy}" fill="none" stroke="currentColor" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg>`;
+    start = values[0][0],
+    width = values.at(-1)[0] - start || 1;
+  let path = "", move = true;
+  for (const [t, n] of values) {
+    if (!valid(n)) {
+      move = true;
+      continue;
+    }
+    const x = (((t - start) / width) * 300).toFixed(1), y = (98 - (n / high) * 96).toFixed(1);
+    // A round cap on a zero-length segment keeps isolated readings visible.
+    path += move ? `M${x},${y}h0` : `L${x},${y}`;
+    move = false;
+  }
+  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg>`;
 }
 const range = () =>
   state.history
     ? `<div class="row">${[1, 6, 24].map((h) => `<button data-hours="${h}" class="${h === hours ? "primary" : ""}">${h}h</button>`).join("")}</div>`
-    : "<small>Last 120 live samples</small>";
+    : `<small>Last ${sampleLimit} polls</small>`;
 function graphs(n) {
   return (
     `<section><div class="between"><h2>Vitals</h2>${range()}</div><div class="grid">` +
@@ -218,7 +250,7 @@ function graphs(n) {
         return a
           .map(
             ({ metric, values, live }) =>
-              `<div class="tile graph ${k.toLowerCase()}"><div class="between"><span>${k} ${esc(metric.mountpoint)}</span><strong>${units(k, last(values))}</strong></div>${plot(values, ["CPU", "Memory", "Disk"].includes(k))}<div class="between"><small>${live ? "Live" : esc(date(values[0]?.[0] * 1000))}</small><small>Peak ${units(k, Math.max(...values.map((v) => v[1]).filter(valid)))}</small></div></div>`,
+              `<div class="tile graph ${k.toLowerCase()}"><div class="between"><span>${k} ${esc(metric.mountpoint)}</span><strong>${units(k, last(values))}</strong></div>${plot(values, ["CPU", "Memory", "Disk"].includes(k))}<div class="between"><small>${live ? "Recent agent samples" : esc(date(values[0]?.[0] * 1000))}</small><small>Peak ${units(k, Math.max(...values.map((v) => v[1]).filter(valid)))}</small></div></div>`,
           )
           .join("");
       })
@@ -238,24 +270,18 @@ function pressureView(name, { end, step, window, series: data }) {
     if (rows.length !== 1) return absent("Multiple exporter series for this node");
     // Keep holes in the time axis. In particular the last observed sample
     // isn't necessarily a reading at the end of the selected range.
-    const slots = Array(121).fill(null);
-    for (const point of rows[0].values || []) {
-      if (!Array.isArray(point)) continue;
-      const [t, raw] = point, i = (t - start) / step;
-      if (!Number.isInteger(i) || i < 0 || i >= slots.length) continue;
-      if (typeof raw === "string" && raw.trim() && valid(raw) && +raw >= 0) slots[i] = +raw;
-    }
-    const samples = slots.filter(valid);
+    const readings = slots(rows[0].values, end, step).map(n => n >= 0 ? n : null);
+    const samples = readings.filter(valid);
     if (!samples.length) return absent("No samples");
     const peak = Math.max(...samples),
-      bars = slots.map((n, i) => {
+      bars = readings.map((n, i) => {
         if (n == null) return "";
         const h = Math.max(1, Math.min(100, n));
         return `<rect x="${i * 3}" y="${100 - h}" width="2" height="${h}" fill="currentColor"><title>${when(start + i * step)}: ${pct(n)}</title></rect>`;
       }).join("");
-    return `<section class="tile graph"><div class="between"><span>${label}</span><strong>At end ${pct(slots.at(-1))}</strong></div>` +
+    return `<section class="tile graph"><div class="between"><span>${label}</span><strong>At end ${pct(readings.at(-1))}</strong></div>` +
       `<svg viewBox="0 0 363 100" preserveAspectRatio="none">${bars}</svg>` +
-      `<div class="between"><small>Peak ${pct(peak)} at ${when(start + slots.indexOf(peak) * step)}</small><small>${samples.length}/121 samples</small></div></section>`;
+      `<div class="between"><small>Peak ${pct(peak)} at ${when(start + readings.indexOf(peak) * step)}</small><small>${samples.length}/121 samples</small></div></section>`;
   }
   return `<p>${when(start)} to ${when(end)}</p>` +
     `<p>Estimated time with at least one task stalled, over ${window / 60} minutes per sample. Not the agent's 10-second placement reading. Gaps mean no data.</p>` +
@@ -397,10 +423,10 @@ function tile(o) {
     ["CPU", "Memory", "Disk"]
       .map((k) => {
         const line = traces(n, k).sort(
-            (a, b) => last(b.values) - last(a.values),
+            (a, b) => (last(b.values) ?? -Infinity) - (last(a.values) ?? -Infinity),
           )[0],
           v = value(n, k);
-        return `<div class="meter ${k.toLowerCase()}" title="${esc(line?.metric.mountpoint || (!line ? "Live samples" : hours + "h"))}"><span>${k}</span>${plot(line?.values || u?.recent?.[k])}<span>${units(k, v)}</span></div>`;
+        return `<div class="meter ${k.toLowerCase()}" title="${esc(line?.metric.mountpoint || (!line ? "Recent agent samples" : hours + "h"))}"><span>${k}</span>${plot(line?.values || u?.recent?.[k])}<span>${units(k, v)}</span></div>`;
       })
       .join("") +
     `<div class="sub ${bad ? "warn" : ""}">${esc(bad || `${bytes(u?.memUsed)} / ${bytes(u?.memTotal)} · load ${u?.load?.[0] ?? "n/a"}`)}</div></a>`
@@ -471,7 +497,7 @@ function sampleServices() {
       CPU: total("rate"),
       RSS: total("memory"),
     }))
-      values[k] = [...(values[k] || []), [Date.now() / 1000, v]].slice(-120);
+      values[k] = [...(values[k] || []), [Date.now() / 1000, v]].slice(-sampleLimit);
     health.set(serviceKey(o), values);
   }
   for (const id of health.keys()) if (!live.has(id)) health.delete(id);
@@ -1317,14 +1343,15 @@ function driftView(r) {
 function rotationView(r) {
   return (
     `<p>Secret version ${esc(r.version)} · Updated ${esc(date(r.updated))}</p>` +
-    "<p>Last reported command and environment expansion on nonterminal Instances. " +
-    "A write can change the version without changing the value. Reports can lag and don't prove application reload.</p>" +
+    (r.counts ? `<p>Leader check: ${esc(r.counts.current)} current, ${esc(r.counts.earlier)} earlier, ${esc(r.counts.unknown)} unknown, ${esc(r.counts.files)} files.</p>` : '<p class="warn">Leader check unavailable. Current use unknown.</p>') +
+    "<p>Only the counts check worker heartbeats. Task details are a separate read. " +
+    "Launch versions are the last reports for command and environment expansion, not proof of application reload.</p>" +
     (r.consumers
       .map(
         (c) =>
           `<div class="row item"><strong>${reportLink(c.instance)}</strong>` +
           `<small>${reportLink("Node/" + c.node)}</small>` +
-          `<span>${esc(c.task || "Files")}${c.launch ? " · v" + esc(c.launch) : ""}</span>` +
+          `<span>${esc(c.task || "Files")}${c.launch ? " · reported launch v" + esc(c.launch) : ""}</span>` +
           `<small class="sub">${esc(c.detail)}</small></div>`,
       )
       .join("") || "No references in nonterminal Instances.")
@@ -1607,5 +1634,5 @@ document.addEventListener("keydown", (e) => {
   }
 });
 refresh();
-setInterval(refresh, 6000);
+setInterval(refresh, pollSeconds * 1000);
 setInterval(loadHistory, 60000);
