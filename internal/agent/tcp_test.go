@@ -141,7 +141,7 @@ func TestTCPSessions(t *testing.T) {
 		nodes, ins := tcpView()
 		done := make(chan error, 1)
 		go func() { done <- p.serve(ctx, ln) }()
-		connect := func() halfPipe { a, b := halfPair(); ln.conns <- b; return a }
+		connect := func() halfPipe { a, b := halfPair(); ln.Conns <- b; return a }
 		closed := func(c halfPipe) {
 			t.Helper()
 			if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {

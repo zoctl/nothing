@@ -42,11 +42,17 @@ leaders. The three survivors run a synthetic Service and take an online
 backup. Two survivors can't take another. The test stops every server and
 agent, discards their directories and recovers the archive onto three new
 voters. A new agent must start the Service with its Config and resealed
-Secret. The old token must fail, the omitted signer must be unavailable
-at the certificate endpoint and a later write must be absent.
+Secret. The old token must fail and a later write must be absent.
 
-The test runs real exec processes but uses in-memory HTTP with simulated
-TLS metadata. It doesn't test disks failing mid-write, volumes or fencing.
+Raft, agents and the CLI use HTTPS over in-memory connections. Each cluster
+has its own CA and each voter has a certificate for its IP. A client that
+trusts only the old CA must reject the replacement cluster. The test checks
+certificate issuance before backup, checks that omitting the old signer
+leaves issuance disabled, then installs the new signer and verifies a
+worker certificate against the new CA.
+
+The test runs real exec processes but doesn't open ports or test disks
+failing mid-write, volumes or fencing.
 Unlike this test, [snapshot drill and recover](cli.md#isolated-recovery)
 never start workloads from a backup.
 
@@ -156,4 +162,5 @@ gh attestation verify "$file" --hostname github.com --repo zoctl/nothing \
 | `internal/ingress` | the HTTP router |
 | `internal/agent` | the config and wiring them into one process |
 | `internal/e2e` | whole clusters in one process over an in-memory network |
+| `internal/testpipe` | buffered in-memory connections for agent and recovery tests |
 | `deploy/` | the zgap package |

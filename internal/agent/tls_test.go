@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,74 +17,14 @@ import (
 
 	"github.com/zoctl/nothing/internal/pki"
 	"github.com/zoctl/nothing/internal/raft"
+	"github.com/zoctl/nothing/internal/testpipe"
 )
 
-// pipes is a listener in memory: no test opens a port.
-type pipes struct {
-	conns chan net.Conn
-	done  chan struct{}
-}
+type pipes struct{ *testpipe.Listener }
 
-func newPipes() *pipes { return &pipes{conns: make(chan net.Conn), done: make(chan struct{})} }
-
-func (p *pipes) Accept() (net.Conn, error) {
-	select {
-	case c := <-p.conns:
-		return c, nil
-	case <-p.done:
-		return nil, net.ErrClosed
-	}
-}
-func (p *pipes) Close() error   { close(p.done); return nil }
-func (p *pipes) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(10, 0, 0, 11), Port: 4650} }
-
-// buffered is a connection in memory whose writes don't wait for the
-// other side's reads, like TCP's: a handshake that fails has both sides
-// writing at once.
-func buffered() (net.Conn, net.Conn) {
-	a, am := net.Pipe()
-	bm, b := net.Pipe()
-	pump := func(from, to net.Conn) {
-		q := make(chan []byte, 4096)
-		go func() {
-			defer close(q)
-			for {
-				buf := make([]byte, 32<<10)
-				n, err := from.Read(buf)
-				if n > 0 {
-					q <- buf[:n]
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
-		go func() {
-			for b := range q {
-				if _, err := to.Write(b); err != nil {
-					break
-				}
-			}
-			to.Close()
-			for range q {
-			}
-		}()
-	}
-	pump(am, bm)
-	pump(bm, am)
-	return a, b
-}
-
-func (p *pipes) dial(ctx context.Context, _, _ string) (net.Conn, error) {
-	a, b := buffered()
-	select {
-	case p.conns <- b:
-		return a, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-p.done:
-		return nil, errors.New("connection refused")
-	}
+func newPipes() *pipes { return &pipes{testpipe.New()} }
+func (p *pipes) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	return p.DialContext(ctx, network, addr)
 }
 
 type testCA struct{ cert, key []byte }
@@ -455,7 +394,7 @@ func TestHandshakeIsGivenUp(t *testing.T) {
 		cfg.Plain = plain
 		closed := make(chan struct{})
 		silent := func(ctx context.Context, _, _ string) (net.Conn, error) {
-			a, b := buffered()
+			a, b := testpipe.Buffered()
 			go func() {
 				io.Copy(io.Discard, b)
 				close(closed)

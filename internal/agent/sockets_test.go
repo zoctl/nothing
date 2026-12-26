@@ -130,7 +130,7 @@ func TestSocketSet(t *testing.T) {
 	}
 	for _, ln := range []*socketListener{ingress, dns, dup} {
 		select {
-		case <-ln.done:
+		case <-ln.Done():
 		default:
 			t.Fatal("listener leaked")
 		}

@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +21,11 @@ import (
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/pki"
 	"github.com/zoctl/nothing/internal/raft"
 	"github.com/zoctl/nothing/internal/server"
 	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/testpipe"
 )
 
 // Only this synthetic fixture starts controllers and processes from a seed.
@@ -29,6 +34,7 @@ func TestSnapshotMachineLoss(t *testing.T) {
 	key, _, archive, _ := snapshotFixture(t)
 	old, next := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
 	var original uint64
+	var oldRoots *x509.CertPool
 	if !t.Run("source", func(t *testing.T) {
 		peers := []string{"10.0.0.1:4650", "10.0.0.2:4650", "10.0.0.3:4650", "10.0.0.4:4650", "10.0.0.5:4650"}
 		backup := server.BackupPrefix + strings.Repeat("ef", 32)
@@ -38,11 +44,9 @@ func TestSnapshotMachineLoss(t *testing.T) {
 		c.lose(c.leader().Raft().Leader())
 		c.apply("kind: Config\nname: before\nspec: {data: {check: sample}}\n")
 		c.lose(c.leader().Raft().Leader())
+		oldRoots = c.roots
+		c.installSigner()
 		c.apply(`kind: Secret
-name: cluster-ca
-spec: {data: {cert: sample, key: sample}}
----
-kind: Secret
 name: app
 spec: {data: {input: sample}}
 ---
@@ -101,12 +105,27 @@ spec:
 	if !slices.Equal(s.Raft().Peers(), peers) || s.Store().Get(spec.KindConfig, "after") != nil {
 		t.Fatal("wrong membership or recovery point")
 	}
+	stale := c.transport(oldRoots)
+	defer stale.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(c.ctx, "GET", c.addrs[0]+"/v1/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := stale.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("expected old trust roots to reject the replacement certificate: %v", err)
+	}
 	if c.request(s, "GET", "/v1/status", old, "") != http.StatusUnauthorized {
 		t.Fatal("old credential accepted")
 	}
 	if s.Store().Get(spec.KindSecret, server.CASecret) != nil || c.request(s, "POST", "/v1/certificates", next, `{"request":"sample"}`) != http.StatusNotFound {
 		t.Fatal("replacement inherited the original signer")
 	}
+	c.installSigner()
 	originalNode := s.Store().Get(spec.KindNode, "original")
 	if originalNode == nil {
 		t.Fatal("lost the original Node spec")
@@ -121,13 +140,15 @@ spec:
 }
 
 type recoveryCluster struct {
-	t        *testing.T
-	ctx      context.Context
-	token    string
-	handlers sync.Map
-	servers  map[string]*server.Server
-	client   *http.Client
-	addrs    []string
+	t         *testing.T
+	ctx       context.Context
+	token     string
+	ca, caKey []byte
+	roots     *x509.CertPool
+	endpoints sync.Map // voter ID to *recoveryEndpoint
+	servers   map[string]*server.Server
+	client    *http.Client
+	addrs     []string
 }
 
 func startRecoveryCluster(t *testing.T, peers []string, token, backup, seed string) *recoveryCluster {
@@ -135,18 +156,17 @@ func startRecoveryCluster(t *testing.T, peers []string, token, backup, seed stri
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	c := &recoveryCluster{t: t, ctx: ctx, token: token, servers: make(map[string]*server.Server)}
-	// Synthetic TLS metadata for the HTTPS-only API. No socket or fallback
-	// transport, including for Raft, even when a voter is unavailable.
-	c.client = &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h, ok := c.handlers.Load(r.URL.Host)
-		if !ok || r.URL.Scheme != "https" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		req := r.Clone(r.Context())
-		req.TLS = &tls.ConnectionState{}
-		h.(http.Handler).ServeHTTP(w, req)
-	})}}
+	var err error
+	c.ca, c.caKey, err = pki.NewCA("recovery", 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.roots = x509.NewCertPool()
+	if !c.roots.AppendCertsFromPEM(c.ca) {
+		t.Fatal("invalid recovery CA")
+	}
+	c.client = &http.Client{Transport: c.transport(c.roots)}
+	t.Cleanup(c.client.CloseIdleConnections)
 	for _, id := range peers {
 		dir := t.TempDir()
 		if seed != "" {
@@ -164,12 +184,12 @@ func startRecoveryCluster(t *testing.T, peers []string, token, backup, seed stri
 			t.Fatal(err)
 		}
 		c.servers[id] = s
-		c.handlers.Store(id, s.Authenticated(s.Handler()))
 		t.Cleanup(func() {
 			if c.servers[id] != nil {
 				c.lose(id)
 			}
 		})
+		c.serve(id, s.Authenticated(s.Handler()))
 		c.addrs = append(c.addrs, "https://"+id)
 	}
 	var voters []*raft.Node
@@ -183,7 +203,9 @@ func startRecoveryCluster(t *testing.T, peers []string, token, backup, seed stri
 }
 
 func (c *recoveryCluster) lose(id string) {
-	c.handlers.Delete(id)
+	if ep, ok := c.endpoints.LoadAndDelete(id); ok {
+		ep.(*recoveryEndpoint).srv.Close()
+	}
 	s := c.servers[id]
 	delete(c.servers, id)
 	// Stop Raft first so a lost leader cannot hand off to a successor.
@@ -212,11 +234,84 @@ func (c *recoveryCluster) leader() *server.Server {
 }
 
 func (c *recoveryCluster) request(s *server.Server, method, path, token, body string) int {
-	req := httptest.NewRequestWithContext(c.ctx, method, "https://cluster"+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(c.ctx, method, "https://"+s.Raft().Leader()+path, strings.NewReader(body))
+	if err != nil {
+		c.t.Fatal(err)
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	s.Authenticated(s.Handler()).ServeHTTP(rec, req)
-	return rec.Code
+	resp, err := c.client.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+type recoveryEndpoint struct {
+	ln  *testpipe.Listener
+	srv *http.Server
+}
+
+// No socket or fallback transport, even when a voter is unavailable.
+func (c *recoveryCluster) transport(roots *x509.CertPool) *http.Transport {
+	return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, TLSHandshakeTimeout: 3 * time.Second,
+		DialContext: func(ctx context.Context, network, id string) (net.Conn, error) {
+			ep, ok := c.endpoints.Load(id)
+			if !ok {
+				return nil, net.ErrClosed
+			}
+			return ep.(*recoveryEndpoint).ln.DialContext(ctx, network, id)
+		}}
+}
+
+func (c *recoveryCluster) serve(id string, h http.Handler) {
+	host, _, err := net.SplitHostPort(id)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	key, err := pki.NewKey()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req, err := pki.NewRequest(key, []string{host})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	cert, err := pki.Sign(c.ca, c.caKey, req, 5)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	ln := testpipe.New()
+	srv := &http.Server{Handler: h, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}}, ErrorLog: log.New(io.Discard, "", 0)}
+	c.endpoints.Store(id, &recoveryEndpoint{ln, srv})
+	go srv.ServeTLS(ln, "", "")
+}
+
+// Verify that the installed signer actually issues certificates under the
+// same CA the clients use, before backup and again after replacement.
+func (c *recoveryCluster) installSigner() {
+	c.apply(fmt.Sprintf("kind: Secret\nname: cluster-ca\nspec: {data: {cert: %q, key: %q}}\n", c.ca, c.caKey))
+	key, err := pki.NewKey()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	names := []string{"worker.example.com"}
+	csr, err := pki.NewRequest(key, names)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	client := api.Client{HTTP: c.client, Token: c.token, Addrs: []string{"https://" + c.leader().Raft().Leader()}}
+	var out struct{ Certificate string }
+	if err := client.Do(c.ctx, "POST", "/v1/certificates", map[string]string{"request": string(csr)}, &out); err != nil {
+		c.t.Fatal("active cluster signer failed")
+	}
+	if err := pki.Check(c.ca, []byte(out.Certificate), key, names, 1); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 func (c *recoveryCluster) apply(body string) {
