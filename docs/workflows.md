@@ -222,8 +222,9 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
 ```
 
 - Use a dedicated `ci: app` node with an unprivileged `builder` user,
-  read access to `/srv/git/app.git` and a private writable cache at
-  `/var/cache/app-build`. Install Git, `sha256sum`,
+  read access to `/srv/git/app.git`, a private writable cache at
+  `/var/cache/app-build` and a `0700` artifact store at `/var/lib/app-artifacts`
+  owned by `builder`. Install `nothing`, Git, `sha256sum`,
   [everything](https://github.com/zoctl/everything) and
   [zgap](https://github.com/zoctl/zgap) on the node's `PATH`.
   Protect `main` and trust its whole history. A run token can select
@@ -241,10 +242,45 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
   jobs. Use a dedicated `write` credential and trusted workers. See
   [everything's remote setup](https://github.com/zoctl/everything/blob/main/docs/remote.md).
 - `zgap create` and `zgap verify` leave `app.zgap` in the workspace.
-  A following job with `needs: [package]` can use `$NOTHING_WORKSPACE/app.zgap`
-  and `${jobs.package.outputs.sha256}`. Export it before the run ends
-  for durable storage. The digest checks the bytes, not who built them.
+  The `archive` job copies it out before the run ends. Keep the
+  `package` job's `sha256` output to retrieve it after run history expires.
   The example doesn't deploy or give builds access to deployment credentials.
+
+## Local artifacts
+
+`nothing artifact` stores regular files by SHA-256 outside the workspace
+and the action cache. It doesn't contact the cluster. Use a dedicated
+private directory on a trusted local disk with room for a temporary copy.
+For example, as `builder` on the build node, with the store already made:
+
+```sh
+store=/var/lib/app-artifacts
+sum=$(nothing artifact put -dir "$store" app.zgap)
+nothing artifact ls -dir "$store"
+nothing artifact get -dir "$store" "$sum" restored.zgap
+nothing artifact gc -dir "$store" -older 720h          # preview
+nothing artifact gc -dir "$store" -older 720h -apply   # delete
+```
+
+- `put` prints the digest. Add `-sha256 HEX` before the filename to
+  require a match before publishing, as the `archive` job does with
+  `${jobs.package.outputs.sha256}`. Another put of the same content
+  replaces the stored copy and restarts its retention period.
+- `get` checks the bytes against the full lowercase digest before
+  creating a private file at a new path. It won't overwrite a file or
+  restore permissions. Keep the expected digest somewhere you trust:
+  matching bytes don't establish who built them.
+- `ls` lists digest, bytes and modification time (UTC), not a verification.
+  `gc` shows only entries older than the positive duration. `-apply`
+  selects again at execution time and deletes those entries. A read
+  doesn't reset their age. There are no pins, even for runs waiting
+  for approval. Allow for that when choosing the cutoff. An interruption
+  can leave a partial deletion or a temporary `.artifact-*` file.
+- All four commands take an exclusive directory lock and fail if busy.
+  Keep the store and its parents under trusted control, separate from
+  credentials and backups. Anyone running as the builder can read,
+  change or delete the files. They're not replicated: losing the disk
+  loses them. Copy releases elsewhere before relying on them.
 
 ## Git post-receive hook
 

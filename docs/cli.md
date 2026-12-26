@@ -35,6 +35,8 @@ nothing delete runs -l workflow=thumbs           # every object of a kind with t
 To start a Workflow from a push, use [`nothing post-receive`](workflows.md#git-post-receive-hook)
 on a Git server or [`nothing hook`](workflows.md#github-push-hook) for
 signed GitHub events. Both use a Workflow run token, not agent credentials.
+[`nothing artifact`](workflows.md#local-artifacts) stores and retrieves build
+outputs by digest on the worker, without cluster access.
 
 `nothing edit service web` (or `nothing edit svc/web`) opens the live
 labels and spec as YAML. Set `NOTHING_EDITOR`, `VISUAL` or `EDITOR`, in

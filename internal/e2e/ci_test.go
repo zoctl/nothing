@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -82,6 +83,16 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
+	store := t.TempDir()
+	if err := os.Chmod(store, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(t.TempDir(), "nothing")
+	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", cli, "../../cmd/nothing")
+	build.Env = append(os.Environ(), "GOPROXY=off", "GOTOOLCHAIN=local")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build nothing: %v: %s", err, b)
+	}
 	cache, home := t.TempDir(), t.TempDir()
 	zgap, err := exec.LookPath("zgap")
 	if err != nil {
@@ -98,7 +109,16 @@ components:
 		case "checkout":
 			j.Run.Env["REPO"] = repo
 		case "test", "build":
+			if j.Run.Env["EVERYTHING_CACHE"] != "/var/cache/app-build" {
+				t.Fatal("missing shared action cache")
+			}
 			j.Run.Env["EVERYTHING_CACHE"] = cache
+		case "archive":
+			if j.Run.Exec != "nothing" || len(j.Run.Args) < 4 || j.Run.Args[3] != "/var/lib/app-artifacts" {
+				t.Fatal("unexpected archive job")
+			}
+			j.Run.Exec = cli
+			j.Run.Args[3] = store
 		}
 		w.Spec.Jobs[name] = j
 	}
@@ -142,11 +162,22 @@ components:
 			}
 		}
 		if tc.failed != "" {
+			if entries, err := os.ReadDir(store); err != nil || len(entries) != 0 {
+				t.Fatalf("unexpected artifacts after failure: %v %v", entries, err)
+			}
 			continue
 		}
 		pkg, err := os.ReadFile(filepath.Join(c.dir, "n1", "workspaces", name, "app.zgap"))
 		if err != nil || len(pkg) == 0 || r.Status.Jobs["package"].Outputs["sha256"] != fmt.Sprintf("%x", sha256.Sum256(pkg)) {
 			t.Fatalf("%s: package or digest missing: %v", name, err)
+		}
+		dst := filepath.Join(t.TempDir(), "download.zgap")
+		get := exec.CommandContext(t.Context(), cli, "artifact", "get", "-dir", store, r.Status.Jobs["package"].Outputs["sha256"], dst)
+		if b, err := get.CombinedOutput(); err != nil {
+			t.Fatalf("artifact get: %v: %s", err, b)
+		}
+		if b, err := os.ReadFile(dst); err != nil || !bytes.Equal(pkg, b) {
+			t.Fatalf("retrieved artifact differs: %v", err)
 		}
 	}
 }

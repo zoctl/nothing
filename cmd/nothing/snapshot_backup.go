@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/zoctl/nothing/internal/api"
@@ -135,29 +134,8 @@ func (b backupOptions) history(ctx context.Context, aead cipher.AEAD) ([]backupP
 	return points, nil
 }
 
-func backupDir(path string) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("backup needs an existing private directory")
-	}
-	return info, nil
-}
-
 func lockBackups(path string) (*os.File, error) {
-	info, err := backupDir(path)
-	if err != nil {
-		return nil, err
-	}
-	d, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	st, err := d.Stat()
-	if err != nil || !os.SameFile(info, st) || syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		d.Close()
-		return nil, errors.New("cannot exclusively lock backup directory")
-	}
-	return d, nil
+	return lockPrivateDir(path, "backup")
 }
 
 // A monitor must not take the writer's lock and make a scheduled run
@@ -173,7 +151,7 @@ func backupStatus(ctx context.Context, out io.Writer, args []string) error {
 	if fs.Parse(args) != nil || fs.NArg() != 0 || b.dir == "" || filepath.Clean(b.dir) != b.dir || b.keyFile == "" || *limit < 0 || (*format != "" && *format != "json") {
 		return errors.New(snapshotUsage)
 	}
-	if _, err := backupDir(b.dir); err != nil {
+	if _, err := privateDirInfo(b.dir, "backup"); err != nil {
 		return err
 	}
 	aead, err := snapshotCipher(b.keyFile)

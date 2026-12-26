@@ -63,3 +63,11 @@ spec:
             mv "$1" ../app.zgap
             digest=$(sha256sum < ../app.zgap)
             printf 'sha256=%s\n' "$${digest%% *}" >> "$NOTHING_OUTPUT"
+    archive:
+      needs: [package]
+      placement: *builder
+      retries: 0
+      run:
+        user: builder
+        exec: nothing
+        args: [artifact, put, -dir, /var/lib/app-artifacts, -sha256, "${jobs.package.outputs.sha256}", "${workspace}/app.zgap"]

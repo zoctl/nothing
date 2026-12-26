@@ -15,7 +15,9 @@ install `everything` and `zgap` on `PATH`. The test needs `sha256sum`
 and permission to start everything's OS sandbox. It uses a temporary
 Git repository, a private cache and the in-memory cluster. It checks a
 failed test, a passing commit behind the branch tip, reuse of cached
-results and the package digest. It doesn't deploy anything.
+results and the package digest. It builds a temporary `nothing` with
+`GOPROXY=off`, stores the package through the Workflow and reads it
+back by digest. It doesn't deploy anything.
 
 ```sh
 NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow$' -count=1
