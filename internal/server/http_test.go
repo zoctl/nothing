@@ -107,6 +107,39 @@ func TestDeleteMissingIsNotFound(t *testing.T) {
 	}
 }
 
+func TestApplyWorkflowVariants(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	const doc = `kind: Workflow
+variants: {build: {}, check: {mode: check}}
+spec:
+  inputs: {mode: build}
+  jobs: {run: {run: {exec: make, args: ["${inputs.mode}"]}}}
+`
+	for _, bad := range []struct{ query, body string }{
+		{"?generation=0", doc},
+		{"", doc + "---\n" + doc},
+		{"", strings.Replace(doc, "mode: check", "typo: check", 1)},
+	} {
+		if rec := call(t, s, "POST", "/v1/apply"+bad.query, tok, bad.body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid apply: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if rs := results(t, call(t, s, "POST", "/v1/apply?dry=1", tok, doc)); len(rs) != 2 {
+		t.Fatal(rs)
+	}
+	if s.Store().Get(spec.KindWorkflow, "build") != nil || s.Store().Get(spec.KindWorkflow, "check") != nil {
+		t.Fatal("invalid apply or preview wrote a Workflow")
+	}
+	results(t, call(t, s, "POST", "/v1/apply", tok, doc))
+	for _, name := range []string{"build", "check"} {
+		o := s.Store().Get(spec.KindWorkflow, name)
+		if o == nil || !bytes.Contains(o.Spec, []byte(`"mode":"`+name+`"`)) || bytes.Contains(o.Spec, []byte(`"variants"`)) {
+			t.Fatalf("expected an independent Workflow/%s", name)
+		}
+	}
+}
+
 // One apply can't hold the same object twice: the second would be based on
 // what the first replaced.
 func TestApplyRefusesDuplicates(t *testing.T) {

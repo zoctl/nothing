@@ -32,6 +32,17 @@ type document struct {
 // ParseYAML reads every document in data (separated by ---), checks each
 // strictly, and returns them with defaults filled in.
 func ParseYAML(data []byte) ([]*Object, error) {
+	var p YAMLParser
+	return p.Parse(data)
+}
+
+// YAMLParser shares the workflow expansion limit across files in one
+// invocation. Definitions themselves never cross document boundaries.
+type YAMLParser struct {
+	variantBytes int
+}
+
+func (p *YAMLParser) Parse(data []byte) ([]*Object, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var out []*Object
 	for n := 1; ; n++ {
@@ -45,6 +56,16 @@ func ParseYAML(data []byte) ([]*Object, error) {
 		}
 		if raw == nil {
 			continue // an empty document
+		}
+		if doc, ok := raw.(map[string]any); ok {
+			if variants, present := doc["variants"]; present {
+				workflows, err := p.workflowVariants(doc, variants)
+				if err != nil {
+					return nil, fmt.Errorf("document %d: %w", n, err)
+				}
+				out = append(out, workflows...)
+				continue
+			}
 		}
 		o, err := parseDoc(raw)
 		if err != nil {
@@ -746,6 +767,7 @@ func (r *RouteSpec) validate() error {
 // ReadFiles reads YAML from each path; a directory gives its *.yaml and
 // *.yml files, sorted, not recursing. "-" is standard input.
 func ReadFiles(paths []string) ([]*Object, error) {
+	var parser YAMLParser
 	var out []*Object
 	for _, p := range paths {
 		var files []string
@@ -778,7 +800,7 @@ func ReadFiles(paths []string) ([]*Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			objs, err := ParseYAML(data)
+			objs, err := parser.Parse(data)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", f, err)
 			}

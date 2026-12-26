@@ -137,6 +137,36 @@ spec:
 	})
 }
 
+func TestWorkflowVariants(t *testing.T) {
+	c := newCluster(t, 1, "n1")
+	const manifest = `
+kind: Workflow
+variants: {test-all: {}, test-ui: {suite: ui}}
+spec:
+  inputs: {suite: all}
+  jobs:
+    test:
+      run:
+        exec: sh -c 'echo suite=$SUITE >> "$NOTHING_OUTPUT"'
+        env: {SUITE: "${inputs.suite}"}
+`
+	c.apply(manifest)
+	a := c.startRun("test-all", nil)
+	b := c.startRun("test-ui", nil)
+	c.apply(strings.Replace(manifest, "suite: ui", "suite: smoke", 1))
+	check := func(name, want string) {
+		t.Helper()
+		r := c.runEnds(name, 15*time.Second)
+		if r.Status.Phase != spec.RunSucceeded || r.Status.Jobs["test"].Outputs["suite"] != want {
+			t.Fatalf("%s: want suite %s, got %+v", name, want, r.Status)
+		}
+	}
+	check(a, "all")
+	check(b, "ui")
+	check(c.startRun("test-ui", nil), "smoke")
+	check(c.startRun("test-all", map[string]string{"suite": "api"}), "api")
+}
+
 // Jobs of a run with a workspace share a directory on one node.
 func TestWorkflowWorkspace(t *testing.T) {
 	c := newCluster(t, 1, "n1", "n2")

@@ -45,6 +45,11 @@ adds `?idle=1` to its own heartbeat. The leader commits a Raft no-op before
 returning `idle` and the store `index` alongside `ok`. This is a point-in-time
 check, not a reservation. Older servers omit the fields, which defers the exit.
 
+YAML `POST /v1/apply` expands [Workflow variants](workflows.md#reuse-a-workflow)
+before checking names and generations. For JSON, including checked apply,
+send one ordinary Workflow per name. Each needs its own `expect` entry on
+checked apply.
+
 ## Checked apply
 
 Send an array of manifests and an `expect` entry for each `Kind/name`:

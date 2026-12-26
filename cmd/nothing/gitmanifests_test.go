@@ -100,6 +100,30 @@ spec: {cron: "0 2 * * *", workflow: backup}
 	}
 }
 
+func TestGitWorkflowVariants(t *testing.T) {
+	repo, git, write := manifestCheckout(t)
+	write("env/tests.yaml", `kind: Workflow
+labels: {gitset: tests}
+variants: {test-ui: {suite: ui}, test-all: {}}
+spec:
+  inputs: {suite: all}
+  jobs: {test: {run: {exec: check}}}
+`)
+	git("add", ".")
+	git("commit", "-qm", "two workflows")
+	write("env/tests.yaml", "invalid")
+	_, objs, err := gitManifests(t.Context(), repo, "env")
+	if err != nil || len(objs) != 2 || objs[0].Ref() != "Workflow/test-all" || objs[1].Ref() != "Workflow/test-ui" || objs[1].Labels["gitset"] != "tests" {
+		t.Fatalf("committed workflow variants: %v %v", objs, err)
+	}
+	write("env/other.yaml", "kind: Workflow\nname: test-ui\nspec: {jobs: {job: {run: {exec: check}}}}\n")
+	git("add", "env/other.yaml")
+	git("commit", "-qm", "duplicate workflow")
+	if _, objs, err := gitManifests(t.Context(), repo, "env"); err == nil || objs != nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("accepted duplicate Workflow from Git: %v %v", objs, err)
+	}
+}
+
 func TestGitManifestsReject(t *testing.T) {
 	repo, git, write := manifestCheckout(t)
 	const valid = "kind: Config\nname: private-value\n"

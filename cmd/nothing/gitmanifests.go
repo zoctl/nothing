@@ -51,6 +51,7 @@ func gitManifests(ctx context.Context, repo, dir string) (commit string, objs []
 	if err != nil {
 		return "", nil, err
 	}
+	var parser spec.YAMLParser
 	seen := make(map[string]bool)
 	for _, blob := range blobs {
 		data, err := manifestGit(ctx, repo, blob.size, "cat-file", "blob", blob.id)
@@ -60,7 +61,7 @@ func gitManifests(ctx context.Context, repo, dir string) (commit string, objs []
 		if len(data) != blob.size {
 			return "", nil, errors.New("incomplete Git manifest")
 		}
-		docs, err := spec.ParseYAML(data)
+		docs, err := parser.Parse(data)
 		if err != nil || len(docs) == 0 {
 			return "", nil, errors.New("invalid or empty Git manifest")
 		}

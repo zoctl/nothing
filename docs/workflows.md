@@ -73,6 +73,50 @@ before it ends. Deleting a workflow deletes its runs, and a run its jobs.
 one that long after it ended as well. Either takes its Jobs and logs
 with it.
 
+## Reuse a workflow
+
+For several independently named Workflows with the same jobs, replace
+`name` with `variants` in a YAML file. For example, `suites.yaml`:
+
+```yaml
+kind: Workflow
+variants:
+  test-all: {}
+  test-ui: {suite: ui}
+spec:
+  inputs: {suite: all}
+  jobs:
+    test:
+      run: {exec: ./check, args: ["${inputs.suite}"], dir: /srv/app}
+```
+
+```sh
+nothing check -f suites.yaml
+nothing apply -dry -f suites.yaml
+nothing apply -f suites.yaml
+nothing run test-ui -f
+```
+
+The CLI expands this into `Workflow/test-all` and `Workflow/test-ui`
+in name order. Each gets the same labels and spec except for the input
+defaults. `{}` keeps them all. Override only declared inputs, with
+strings, numbers or booleans. Run callers can still override them, so
+never use a default to restrict a run token to one deployment target.
+Use separate arguments or environment variables, not shell interpolation,
+for untrusted inputs.
+
+Each Workflow has its own concurrency limit, run tokens and history.
+Reapplying the file changes future runs, not runs already started.
+`delete -f` targets every name in the file. Removing one name from the
+file doesn't delete it on ordinary apply. [Git sync](cli.md#git-sync)
+sees each name separately and refuses to write with an orphan.
+
+Use 1 to 64 names per document. The shared spec and each expanded spec
+must fit in 256 KiB. Expanded variants together are limited to 8 MiB
+across the files read at once. The complete apply request must also fit
+in 8 MiB. Nothing fetches or stores a template. For the JSON API send
+the individual Workflows, not `variants`.
+
 ## A job queue
 
 A workflow with `concurrency: queue` is a queue: each run is an item,
