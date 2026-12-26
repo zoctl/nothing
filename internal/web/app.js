@@ -150,10 +150,12 @@ async function loadHistory() {
   }
   draw();
 }
-const traces = (name, key) =>
-  (series[key] || []).filter(
-    (s) =>
-      s.metric.instance === name || s.metric.instance?.split(":")[0] === name,
+const traces = (name, key, data = series) =>
+  (data[key] || []).filter(
+    (s) => {
+      const instance = s?.metric?.instance;
+      return instance === name || (typeof instance === "string" && instance.startsWith(name + ":") && /^\d+$/.test(instance.slice(name.length + 1)));
+    },
   );
 const last = (values) => values?.at(-1)?.[1],
   valid = (n) => n != null && Number.isFinite(Number(n));
@@ -219,6 +221,41 @@ function graphs(n) {
       .join("") +
     "</div></section>"
   );
+}
+function pressureView(name, { end, step, window, series: data }) {
+  const start = end - 120 * step,
+    when = (t) => esc(date(t * 1000)),
+    pct = (n) => n == null ? "n/a" : n.toFixed(2) + "%";
+  function graph(key, label) {
+    const absent = (reason) => `<p>${label}: ${reason}</p>`;
+    if (!Array.isArray(data[key])) return absent("Query failed");
+    const rows = traces(name, key, data);
+    if (!rows.length) return absent("No series");
+    if (rows.length !== 1) return absent("Multiple exporter series for this node");
+    // Keep holes in the time axis. In particular the last observed sample
+    // isn't necessarily a reading at the end of the selected range.
+    const slots = Array(121).fill(null);
+    for (const point of rows[0].values || []) {
+      if (!Array.isArray(point)) continue;
+      const [t, raw] = point, i = (t - start) / step;
+      if (!Number.isInteger(i) || i < 0 || i >= slots.length) continue;
+      if (typeof raw === "string" && raw.trim() && valid(raw) && +raw >= 0) slots[i] = +raw;
+    }
+    const samples = slots.filter(valid);
+    if (!samples.length) return absent("No samples");
+    const peak = Math.max(...samples),
+      bars = slots.map((n, i) => {
+        if (n == null) return "";
+        const h = Math.max(1, Math.min(100, n));
+        return `<rect x="${i * 3}" y="${100 - h}" width="2" height="${h}" fill="currentColor"><title>${when(start + i * step)}: ${pct(n)}</title></rect>`;
+      }).join("");
+    return `<section class="tile graph"><div class="between"><span>${label}</span><strong>At end ${pct(slots.at(-1))}</strong></div>` +
+      `<svg viewBox="0 0 363 100" preserveAspectRatio="none">${bars}</svg>` +
+      `<div class="between"><small>Peak ${pct(peak)} at ${when(start + slots.indexOf(peak) * step)}</small><small>${samples.length}/121 samples</small></div></section>`;
+  }
+  return `<p>${when(start)} to ${when(end)}</p>` +
+    `<p>Estimated time with at least one task stalled, over ${window / 60} minutes per sample. Not the agent's 10-second placement reading. Gaps mean no data.</p>` +
+    graph("cpu", "CPU") + graph("memory", "Memory") + graph("io", "I/O");
 }
 function issue(o) {
   const s = o.status || {},
@@ -455,6 +492,7 @@ function detail(o) {
     related = list("Instance").filter((i) => i.spec.node === n);
     actions =
       btn("node", "Edit scheduling") + btn("inspect", "Preview cleanup");
+    if (state.history) actions += btn("pressure", "Pressure history");
     extra =
       `<section class="row">${[
         s.ip,
@@ -1149,6 +1187,8 @@ async function action(a) {
   if (!o) return;
   const target = { kind: o.kind, name: o.name },
     name = ref(o);
+  if (a === "pressure" && o.kind === "Node" && state.history)
+    return showReport(`Pressure · ${name} · ${hours}h`, `history?group=pressure&hours=${hours}`, (r) => pressureView(o.name, r));
   if (a === "explain") return showReport("Placement · " + name, "report/explain/" + name, placementView);
   if (a === "dependencies") return showReport("Dependencies · " + name, "report/dependencies/" + name, dependenciesView);
   if (a === "rotation") return showReport("Rotation · " + name, "report/rotation/" + name, rotationView);

@@ -48,8 +48,8 @@ membership. Press `/` to search across kinds, owners, labels and status.
   lists refresh separately, so a missing object may turn up on the next read.
 - Node cards show live CPU and memory and the fullest monitored filesystem.
   Open a node for each mount, traffic and disk rates, temperature, load,
-  uptime, capacity and the instances placed there. History refreshes each
-  minute. Without exporter data, CPU, memory and load use recent agent
+  uptime, capacity and the instances placed there. Vitals graphs refresh
+  each minute. Without exporter data, CPU, memory and load use recent agent
   samples in this tab. Missing measurements aren't zero. The Nodes list
   shows [upgrade status](cli.md#upgrade-status). Open a node for the control,
   supervisor and installed versions and the last idle upgrade check.
@@ -68,6 +68,23 @@ membership. Press `/` to search across kinds, owners, labels and status.
   replica or sidecar, pause the display or filter locally. A tail keeps
   the latest 256,000 characters. Close it or navigate away to disconnect.
   Treat logs, configs, workflow inputs and workload specs as private.
+
+## Pressure history
+
+With `-metrics`, open a node, select 1h, 6h or 24h under Vitals and choose
+Pressure history. The report reads Linux pressure stall information (PSI)
+from node exporter's pressure collector on open and Refresh only. Each
+bar estimates the percentage of time at least one task was waiting on CPU,
+memory or I/O. Hover for the time and percentage. This isn't utilization.
+
+The report samples the rate of `node_pressure_*_waiting_seconds_total`
+over three minutes for 1h and 6h, or twelve minutes for 24h. Gaps aren't
+zero. At end shows `n/a` if the last sample is missing. If multiple series
+match a node for a resource, check the exporter's `instance` labels.
+
+These aren't the scheduler's [node pressure](objects.md#node-pressure)
+checks. The agent uses ten-second PSI averages and checks disk space
+separately. See Capacity for the last reported placement conditions.
 
 ## Placement and events
 

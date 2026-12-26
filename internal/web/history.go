@@ -25,13 +25,24 @@ var expressions = map[string]string{
 	"Write":       `sum by(instance)(rate(node_disk_written_bytes_total{job="node"}[3m]))`,
 }
 
+// PSI "some" counts wall time with at least one task stalled, not total
+// task-seconds. Keep the lookback at least as long as the sample spacing.
+func pressureQueries(window int64) map[string]string {
+	queries := make(map[string]string)
+	for _, resource := range []string{"cpu", "memory", "io"} {
+		queries[resource] = `100*rate(node_pressure_` + resource + `_waiting_seconds_total{job="node"}[` + strconv.FormatInt(window, 10) + `s])`
+	}
+	return queries
+}
+
 func history(base string) http.HandlerFunc {
 	return metricsHandler(base, &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect})
 }
 
 func metricsHandler(base string, client *http.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		hours := r.URL.Query().Get("hours")
+		params := r.URL.Query()
+		hours, view := params.Get("hours"), params.Get("group")
 		if base == "" || (hours != "1" && hours != "6" && hours != "24") {
 			http.NotFound(w, r)
 			return
@@ -40,10 +51,20 @@ func metricsHandler(base string, client *http.Client) http.HandlerFunc {
 		end := time.Now().Unix()
 		step := int64(h * 30)
 		end -= end % step
+		queries := expressions
+		window := max(180, step)
+		switch view {
+		case "":
+		case "pressure":
+			queries = pressureQueries(window)
+		default:
+			http.NotFound(w, r)
+			return
+		}
 		out := map[string]json.RawMessage{}
 		var group sync.WaitGroup
 		var mu sync.Mutex
-		for key, expr := range expressions {
+		for key, expr := range queries {
 			group.Go(func() {
 				q := url.Values{"query": {expr}, "start": {strconv.FormatInt(end-120*step, 10)}, "end": {strconv.FormatInt(end, 10)}, "step": {strconv.FormatInt(step, 10)}}
 				req, err := http.NewRequestWithContext(r.Context(), "GET", strings.TrimRight(base, "/")+"/api/v1/query_range?"+q.Encode(), nil)
@@ -69,6 +90,11 @@ func metricsHandler(base string, client *http.Client) http.HandlerFunc {
 		group.Wait()
 		if len(out) == 0 {
 			respond(w, nil, errors.New("metrics unavailable"))
+			return
+		}
+		if view == "pressure" {
+			// Keep gaps at either end visible even when no series spans the range.
+			respond(w, map[string]any{"end": end, "step": step, "window": window, "series": out}, nil)
 			return
 		}
 		respond(w, out, nil)
