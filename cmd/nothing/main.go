@@ -53,6 +53,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
   nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
+  nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] NAME   delegate one Workflow start
   nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
   nothing recommend [-interval 30s] [-count 20] [-o json] SERVICE   sample CPU and memory for sizing
@@ -93,6 +94,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          comes to the run going with the key, -p goes
                                          ahead in a queue, -f follows its logs and
                                          fails when it does
+  nothing run WORKFLOW -uid U -version V   start once with reviewed defaults, without cancelling other runs
   nothing run SCHEDULE                   run a schedule's job (or workflow) now
   nothing cancel RUN | cancel job JOB    stop a run, or a job's tries, keeping logs
   nothing approve RUN JOB                let a job that waits for an approval go on
@@ -331,7 +333,11 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	case "logs":
 		return logs(ctx, out, os.Stderr, cli(), args)
 	case "run":
-		return runCmd(ctx, out, cli(), args)
+		c, err := bearerClient("run")
+		if err != nil {
+			return err
+		}
+		return runCmd(ctx, out, c, args)
 	case "cancel", "approve", "rerun":
 		return runAction(ctx, out, cli(), cmd, args)
 	case "secret":

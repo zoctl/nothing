@@ -42,6 +42,14 @@ func RollbackToken(token, name, resource string, ttl time.Duration) (string, err
 	return mintPromoter(token, name, path, ttl)
 }
 
+func WorkflowStartToken(token, name, resource string, ttl time.Duration) (string, error) {
+	path := workflowStartTarget(resource)
+	if path == "" {
+		return "", errors.New("expected workflow start scope: workflow/name/uid/version")
+	}
+	return mintPromoter(token, name, path, ttl)
+}
+
 func mintPromoter(token, name, path string, ttl time.Duration) (string, error) {
 	if !clusterKey(token) {
 		return "", errors.New("promoter mint requires the cluster token")
@@ -88,6 +96,25 @@ func rollbackTarget(resource string) string {
 	return path
 }
 
+func workflowStartTarget(resource string) string {
+	f := strings.SplitN(resource, "/", 5)
+	if len(f) != 4 || f[0] != "workflow" {
+		return ""
+	}
+	path, _ := checkedWorkflowStart(f[1], f[2], f[3])
+	return path
+}
+
+func checkedWorkflowStart(name, uid, version string) (string, Match) {
+	u, err := strconv.ParseUint(uid, 10, 64)
+	v, verr := strconv.ParseUint(version, 10, 64)
+	if err != nil || verr != nil || strconv.FormatUint(u, 10) != uid || strconv.FormatUint(v, 10) != version {
+		return "", Match{}
+	}
+	path, _ := api.CheckedRunPath(name, u, v)
+	return path, Match{UID: u, Version: v}
+}
+
 // A TLS listener isn't enough: followers must never forward the bearer
 // through the temporary cleartext fallback used for cluster migrations.
 func (s *Server) promoterTLS() bool {
@@ -104,7 +131,11 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 	var path string
 	switch len(parts) {
 	case 7:
-		path = promotionTarget("route/" + parts[3] + "/" + parts[5] + "/" + parts[6])
+		if parts[2] == "workflows" {
+			path, _ = checkedWorkflowStart(parts[3], parts[5], parts[6])
+		} else {
+			path = promotionTarget("route/" + parts[3] + "/" + parts[5] + "/" + parts[6])
+		}
 	case 9:
 		path = rollbackTarget(strings.ToLower(parts[3]) + "/" + parts[4] + "/" + strings.Join(parts[6:], "/"))
 	}

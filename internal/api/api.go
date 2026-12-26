@@ -28,6 +28,15 @@ func RestorePath(kind, name string, uid, version, generation uint64) (string, er
 	return fmt.Sprintf("/v1/objects/%s/%s/restore/%d/%d/%d", kind, name, uid, version, generation), nil
 }
 
+// CheckedRunPath is separate from /run so an older server can't silently
+// ignore the pins and start the current Workflow by name.
+func CheckedRunPath(name string, uid, version uint64) (string, error) {
+	if spec.ValidName(name, spec.MaxWorkflowName) != nil || uid == 0 || version == 0 {
+		return "", errors.New("expected a Workflow name and positive UID and version")
+	}
+	return fmt.Sprintf("/v1/workflows/%s/run/%d/%d", name, uid, version), nil
+}
+
 // Error is a non-2xx answer.
 type Error struct {
 	Status  int

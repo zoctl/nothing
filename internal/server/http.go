@@ -38,6 +38,8 @@ import (
 //	                                         unchanged=1 for no objects when nothing is new,
 //	                                         delta=1 for only the ones written since index
 //	POST   /v1/schedules/{name}/run          a run now
+//	POST   /v1/workflows/{name}/run         start with caller inputs
+//	POST   /v1/workflows/{name}/run/{uid}/{version}  start once with reviewed defaults
 //	GET    /v1/instances/{name}/logs         ?run=&tail=&follow=1, from the node
 //	GET    /v1/top                           every node's CPU, memory and instances, from the agents
 //	GET    /v1/status                        Raft
@@ -92,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/schedules/{name}/run", write(s.handleRunSchedule))
 	mux.HandleFunc("POST /v1/workflows/{name}/run", write(s.handleRunWorkflow))
+	mux.HandleFunc("POST /v1/workflows/{name}/run/{uid}/{version}", write(s.handleCheckedRun))
 	mux.HandleFunc("POST /v1/runs/{name}/{action}", write(s.handleRunAction))
 	mux.HandleFunc("POST /v1/jobs/{name}/cancel", write(s.handleCancelJob))
 	mux.HandleFunc("GET /v1/instances/{name}/logs", s.read(s.handleLogs))
@@ -1117,7 +1120,7 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sc.Spec.Workflow != "" {
-		out, code, err := s.startRun(r.Context(), sc.Spec.Workflow, ctrl.StartRequest{Inputs: sc.Spec.Inputs, By: sc.Ref(), Labels: map[string]string{"schedule": sc.Name}})
+		out, code, err := s.startRun(r.Context(), sc.Spec.Workflow, ctrl.StartRequest{Inputs: sc.Spec.Inputs, By: sc.Ref(), Labels: map[string]string{"schedule": sc.Name}}, nil)
 		if err != nil {
 			writeErr(w, code, err)
 			return

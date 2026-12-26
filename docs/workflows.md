@@ -215,6 +215,41 @@ cluster token changes it.
 `nothing_workflow_last_success_timestamp_seconds{workflow}` is the metric
 to alert on; `docs/api.md` has the rest.
 
+### Delegate one start
+
+For a single release, use a [named promoter](api.md#named-promoters)
+instead of a permanent run token. Upgrade all servers and [finish switching
+to TLS](tls.md#switch-a-running-cluster) first. As an administrator, review
+`nothing get workflow release -o json`, including its jobs and default inputs.
+Use the `uid` and `version` you just read, not the spec generation or values
+supplied by the job. Mint locally with shell tracing off:
+
+```sh
+approval=$(nothing promoter mint -run workflow/release/7/20 -ttl 5m builder)
+```
+
+Minting doesn't contact a server. The [name and lifetime limits](cli.md#delegate-one-promotion)
+apply. Deliver the credential privately. On the receiving side set it as
+`NOTHING_TOKEN`, configure the CA and only HTTPS addresses, then run:
+
+```sh
+nothing auth can-i run workflow/release/7/20 &&
+  nothing run release -uid 7 -version 20
+```
+
+The permission check doesn't read the Workflow or tell you if the grant
+is spent. The start requires the exact UID and version, uses the defaults
+and takes no other flags. It won't cancel a Run for `concurrency: replace`,
+fall back to a Schedule or grant access to logs or approval jobs. It pins
+the Workflow, not a moving Git branch, image tag, Config or Secret.
+
+Creating the Run changes the Workflow version in the same write. Even two
+grants for the same version can start at most one Run. Any intervening write
+invalidates both. A lost reply followed by a retry can look like a conflict.
+Have the administrator check the Runs and [events](api.md#cluster-events)
+before issuing another grant. The Run's `created` event identifies the
+credential, not the person who used it.
+
 ## Build and package
 
 [examples/ci.yaml](../examples/ci.yaml) takes the `ref` from either

@@ -133,8 +133,9 @@ report. The six-second overview refresh doesn't replace your results. The
   across the cluster, newest first. Events on an object filters that window
   by name and kind, including earlier lifetimes. Compare UIDs: a link opens
   the current object, not the revision that generated the event. A delegated
-  [promotion](cli.md#delegate-one-promotion) or [rollback](cli.md#delegate-one-rollback)
-  shows the credential name next to `canaryApproved` or `manualRollback`.
+  [promotion](cli.md#delegate-one-promotion), [rollback](cli.md#delegate-one-rollback)
+  or [Workflow start](workflows.md#delegate-one-start) shows the credential
+  name next to `canaryApproved`, `manualRollback` or the Run's `created` event.
   The console needs the cluster token for this read.
   This isn't an audit log.
 

@@ -26,10 +26,12 @@ one before anything is made public. Only the latest release is fixed.
   workload names and network addresses. Events include object names (even
   Secrets) and named approvers, not Secret values. Anyone with the token
   can use that name until expiry. There's no per-token revocation.
-- A [named promoter](docs/cli.md#delegate-one-promotion) can approve one
-  exact Route version and weight or [roll back](docs/cli.md#delegate-one-rollback)
-  one Service or Route at a specific UID and version to a specific generation.
-  A rollback can run older code or change traffic. Review the spec first.
+- A [named promoter](docs/api.md#named-promoters) can approve one Route
+  step, [roll back](docs/cli.md#delegate-one-rollback) one Service or Route
+  to a specific generation, or [start one Workflow](docs/workflows.md#delegate-one-start)
+  with its defaults. Each grant names one action and version. Review the
+  spec first: a rollback can change traffic, and a Workflow can run code
+  or use Secrets. The grant doesn't pin what a job fetches at runtime.
   Anyone with the credential can try over TLS until the version changes
   or the token expires (at most 15 minutes).
   There's no per-token revocation. Use a different cluster token per cluster

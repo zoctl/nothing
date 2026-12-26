@@ -20,6 +20,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
 | `POST /v1/schedules/{name}/run` | |
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
+| `POST /v1/workflows/{name}/run/{uid}/{version}` | [Checked start](workflows.md#delegate-one-start). No query or body. Accepts the cluster token or a named promoter over HTTPS. Creates one Run with default inputs, no key and priority zero. Returns `{"run":"NAME"}`, 404 if missing or 409 for a stale review or a conflict with `forbid` or `replace`. |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
 | `POST /v1/jobs/{name}/cancel` | stops a Job's tries and keeps it |
 | `GET /v1/instances/{name}/logs` (`?run=&tail=BYTES&lines=N&follow=1`) | from the node, through the server. Each request resolves the name anew, then follows rotations within that log directory only. |
@@ -168,8 +169,8 @@ names and approver names. No objects, Secret values, logs, watches or writes.
 
 A `promoter-v1.` bearer credential signs a name, issue and expiry times
 and one exact path with HMAC-SHA256 under the cluster token. That path
-is either a Route promotion or a checked `Service` or `Route` restore,
-never both. Apart from checking permissions it permits only that HTTPS
+is a Route promotion, a checked `Service` or `Route` restore or a checked
+Workflow start. Apart from checking permissions it permits only that HTTPS
 POST. Use the literal path, including the case of the kind, with decimal
 numbers without leading zeros, no query or body.
 A follower forwards the credential over HTTPS. The leader verifies it again
@@ -207,8 +208,8 @@ entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
 `rolloutReady`, `rolloutIncomplete`, `rolledBack`), staged Route changes
 (`canaryStep`, `canaryApprovalNeeded`, `canaryApproved`, `canaryPromoted`,
 `canaryRolledBack`) and controller progress (`status`). Only delegated
-`canaryApproved` and `manualRollback` events include `approver`, the
-signed credential name.
+`canaryApproved`, `manualRollback` and Run `created` events include
+`approver`, the signed credential name.
 A leader's rollout guard records both `spec` and `rolledBack` at the
 new generation. A manual rollback that changes the spec records `spec`
 and `manualRollback` at the same index. Upgrade all servers to see the

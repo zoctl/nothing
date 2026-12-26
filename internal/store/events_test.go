@@ -128,6 +128,7 @@ func TestEventsApprover(t *testing.T) {
 	o.Status = json.RawMessage(`{"awaiting":25}`)
 	apply(t, s, 1, &Batch{Ops: []Op{Put(o)}, Approver: "ignored"})
 	apply(t, s, 2, &Batch{Ops: []Op{Status(o.Kind, o.Name, json.RawMessage(`{"phase":"observing","weight":25}`))}, Approver: "release"})
+	apply(t, s, 3, &Batch{Ops: []Op{Put(obj(spec.KindRun, "build-1", `{}`))}, Approver: "builder"})
 	data, err := s.Snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +138,8 @@ func TestEventsApprover(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := restored.ClusterEvents()
-	if len(got) != 3 || got[0].Approver != "" || got[1].Type != "canaryApproved" || got[1].Approver != "release" || got[2].Approver != "" {
+	if len(got) != 4 || got[0].Approver != "" || got[1].Type != "canaryApproved" || got[1].Approver != "release" || got[2].Approver != "" ||
+		got[3].Type != "created" || got[3].Approver != "builder" {
 		t.Fatal(got)
 	}
 }

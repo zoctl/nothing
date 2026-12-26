@@ -48,7 +48,8 @@ func (r *eventRing) add(e ClusterEvent) {
 		return
 	}
 	delegated := kind == spec.KindRoute && e.Type == "canaryApproved" ||
-		(kind == spec.KindService || kind == spec.KindRoute) && e.Type == "manualRollback"
+		(kind == spec.KindService || kind == spec.KindRoute) && e.Type == "manualRollback" ||
+		kind == spec.KindRun && e.Type == "created"
 	if !delegated || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
 		e.Approver = ""
 	}

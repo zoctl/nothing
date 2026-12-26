@@ -39,24 +39,27 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("promoter mint", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	scope := fs.String("rollback", "", "service or route: kind/name/uid/version/generation")
+	run := fs.String("run", "", "one Workflow start: workflow/name/uid/version")
 	route := fs.String("route", "", "Route name")
 	version := fs.Uint64("version", 0, "Route version")
 	weight := fs.Int("weight", 0, "awaiting weight")
 	ttl := fs.Duration("ttl", 5*time.Minute, "credential lifetime")
 	if len(args) == 0 || args[0] != "mint" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN) [-ttl 5m] NAME")
+		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN | -run workflow/NAME/UID/VERSION) [-ttl 5m] NAME")
 	}
-	var restore, promote bool
+	var restore, promote, start bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "run":
+			start = true
 		case "rollback":
 			restore = true
 		case "route", "version", "weight":
 			promote = true
 		}
 	})
-	if restore && promote {
-		return errors.New("cannot combine promotion and rollback scopes")
+	if restore && promote || start && (restore || promote) {
+		return errors.New("cannot combine promotion, rollback and Workflow start scopes")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -66,9 +69,12 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 		return err
 	}
 	var credential string
-	if restore {
+	switch {
+	case start:
+		credential, err = server.WorkflowStartToken(c.Token, fs.Arg(0), *run, *ttl)
+	case restore:
 		credential, err = server.RollbackToken(c.Token, fs.Arg(0), *scope, *ttl)
-	} else {
+	default:
 		credential, err = server.PromoterToken(c.Token, fs.Arg(0), *route, *version, *weight, *ttl)
 	}
 	if err != nil {

@@ -31,7 +31,7 @@ func (in inputs) Set(v string) error {
 	return nil
 }
 
-const runUsage = "usage: nothing run [-i key=value]... [-k KEY] [-p PRIORITY] [-f] WORKFLOW | nothing run SCHEDULE"
+const runUsage = "usage: nothing run [-i key=value]... [-k KEY] [-p PRIORITY] [-f] WORKFLOW | nothing run WORKFLOW -uid U -version V | nothing run SCHEDULE"
 
 // runCmd starts a workflow's run, or a schedule's job (or run) now: the
 // workflow when there's one by the name.
@@ -42,12 +42,42 @@ func runCmd(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	follow := fs.Bool("f", false, "follow the run's logs and fail when it does")
 	key := fs.String("k", "", "a key: the run with it still going instead of a new one")
 	prio := fs.Int("p", 0, "priority: higher goes first in a queue")
+	uid := fs.Uint64("uid", 0, "reviewed Workflow UID, requires -version")
+	version := fs.Uint64("version", 0, "reviewed Workflow version, requires -uid")
 	rest := parse(fs, args)
 	if len(rest) != 1 {
 		return errors.New(runUsage)
 	}
 	name := rest[0]
 	var started server.RunStarted
+	// An explicit zero or a missing pin must never fall back to a start by
+	// name, even on older servers or when a Schedule shares that name.
+	delegated := strings.HasPrefix(c.Token, server.PromoterPrefix)
+	checked := delegated
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "uid" || f.Name == "version" {
+			checked = true
+		}
+	})
+	if checked {
+		if fs.NFlag() != 2 || *uid == 0 || *version == 0 {
+			return errors.New("checked start requires only -uid and -version, both positive")
+		}
+		path, err := api.CheckedRunPath(name, *uid, *version)
+		if err != nil {
+			return err
+		}
+		if delegated {
+			if _, err := httpsRequests(ctx, c, http.MethodPost, path); err != nil {
+				return err
+			}
+		}
+		if err := c.Do(ctx, http.MethodPost, path, nil, &started); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Run/%s created\n", started.Run)
+		return nil
+	}
 	err := c.Do(ctx, http.MethodPost, "/v1/workflows/"+url.PathEscape(name)+"/run", server.RunRequest{Inputs: in, Key: *key, Priority: *prio}, &started)
 	if api.IsNotFound(err) && len(in) == 0 && *key == "" && *prio == 0 && c.Do(ctx, http.MethodGet, "/v1/objects/"+spec.KindWorkflow+"/"+url.PathEscape(name), nil, nil) != nil {
 		var r map[string]string

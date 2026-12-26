@@ -29,6 +29,10 @@ func TestAccessCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	start, err := WorkflowStartToken(tok, "builder", "workflow/build/7/20", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
 	keys := filepath.Join(t.TempDir(), "keys")
 	replaceWorkerKeys(t, keys, workerLines(worker, "other"))
 	// No store, agent or Raft node: all the answers must come from policy alone.
@@ -56,6 +60,7 @@ func TestAccessCheck(t *testing.T) {
 		"preempt instance/web-1",
 		"get status", "get targets", "get metrics", "get events", "get svc/web",
 		"get Secret/db", "reveal secret/db", "deploy service/web", "apply jobs/first",
+		"run workflow/build/7/20", "run workflow/build/7/21", "run workflow/build/8/20", "run workflow/other/7/20",
 		"run workflow/build", "run workflow/other", "heartbeat node/alice", "heartbeat node/bob",
 		"report node/alice", "report node/bob", "watch assignments", "export snapshot",
 	} {
@@ -67,6 +72,7 @@ func TestAccessCheck(t *testing.T) {
 		check(op, incident, op == "get events" || op == "get status")
 		check(op, promoter, op == "promote route/web/41/25")
 		check(op, restore, op == "rollback service/web/7/20/3")
+		check(op, start, op == "run workflow/build/7/20")
 		check(op, RunToken(tok, "build"), op == "run workflow/build")
 		check(op, backup, op == "export snapshot")
 		check(op, worker, op == "heartbeat node/alice" || op == "report node/alice" || op == "watch assignments")

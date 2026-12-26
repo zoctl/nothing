@@ -96,5 +96,6 @@ answers TLS and plain HTTP on the same ports, and falls back to plain
 for a server that doesn't answer a TLS handshake (never for one whose
 certificate is wrong). Once all have it, take `plain` out, again one at
 a time. Until then someone in the path can still make two nodes talk in
-the clear. Servers with `plain: true` refuse [delegated canary promotions](cli.md#delegate-one-promotion)
-so they can't forward the credential over a cleartext connection.
+the clear. Servers with `plain: true` refuse [named promoter](api.md#named-promoters)
+credentials for promotions, rollbacks and Workflow starts so they can't
+forward them over a cleartext connection.

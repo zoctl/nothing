@@ -36,6 +36,10 @@ func accessTarget(action, resource string) (string, string) {
 		if path := rollbackTarget(resource); path != "" {
 			return "POST", path
 		}
+	case "run":
+		if path := workflowStartTarget(resource); path != "" {
+			return "POST", path
+		}
 	case "watch":
 		if resource == "assignments" {
 			return "GET", "/v1/watch"

@@ -72,7 +72,7 @@ type Batch struct {
 	Ops    []Op      `json:"ops"`
 	Atomic bool      `json:"atomic,omitempty"`
 	Time   time.Time `json:"time"`
-	// Only delegated promotions and rollbacks populate this event field.
+	// Only delegated promotions, rollbacks and Workflow starts set this.
 	Approver string `json:"approver,omitempty"`
 	// Event annotation only. Guarded rollbacks have their own status.
 	ManualRollback bool `json:"manualRollback,omitempty"`

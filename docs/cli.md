@@ -32,6 +32,11 @@ nothing run thumbs -i image=a.png -k a.png -p 5   # a queue's item, by key and p
 nothing delete runs -l workflow=thumbs           # every object of a kind with the labels
 ```
 
+To [delegate one start](workflows.md#delegate-one-start) with default inputs,
+use `nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] ACTOR`
+and `nothing run NAME -uid UID -version VERSION`. Like `rollback`, `run`
+rejects an empty `NOTHING_TOKEN` override or an unreadable configured CA.
+
 To start a Workflow from a push, use [`nothing post-receive`](workflows.md#git-post-receive-hook)
 on a Git server or [`nothing hook`](workflows.md#github-push-hook) for
 signed GitHub events. Both use a Workflow run token, not agent credentials.
@@ -190,7 +195,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `preempt` | `instance/NAME` (check or request a stop) |
 | `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |
 | `rollback` | `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN` (one checked rollback) |
-| `run` | `workflow/NAME` |
+| `run` | `workflow/NAME` (regular start) or `workflow/NAME/UID/VERSION` (checked start) |
 | `reveal` | `secret/NAME` |
 | `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |
 | `watch` | `assignments` (a scoped worker sees only its own) |

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -119,6 +120,86 @@ func TestRollbackScope(t *testing.T) {
 	promotionGrant{"ops", time.Now().Unix()}.bind(b)
 	if b.BeforeAppend() != store.ErrConflict {
 		t.Fatal("expired rollback allowed at append")
+	}
+}
+
+func TestDelegatedWorkflowStart(t *testing.T) {
+	ss, _ := clusterWithScheme(t, 3, "https")
+	s, follower := leader(t, ss)
+	const wf = "kind: Workflow\nname: build\nspec:\n  concurrency: allow\n  inputs: {ref: main}\n  jobs:\n    test: {run: {exec: test}}\n"
+	results(t, call(t, s, "POST", "/v1/apply", tok, wf))
+	o := s.Store().Get("Workflow", "build")
+	scope := fmt.Sprintf("workflow/build/%d/%d", o.UID, o.Version)
+	credential, err := WorkflowStartToken(tok, "builder", scope, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "https://example.com/v1/workflows/build/run"
+	path := fmt.Sprintf("%s/%d/%d", base, o.UID, o.Version)
+	for _, target := range []string{base, path + "?input.ref=other", path + "?", strings.Replace(path, "https:", "http:", 1), path + "0", "https://example.com/v1/runs/build-1/cancel"} {
+		if r := call(t, s, "POST", target, credential, nil); r.Code != 401 {
+			t.Fatal(target, r.Code)
+		}
+	}
+	if r := call(t, s, "POST", path, credential, `{"priority":10}`); r.Code != 401 {
+		t.Fatal("accepted body", r.Code)
+	}
+	if r := call(t, s, "POST", fmt.Sprintf("%s/%d/%d", base, o.UID+1, o.Version), tok, nil); r.Code != 409 {
+		t.Fatal("wrong UID", r.Code)
+	}
+	// Model a request authenticated while valid but delayed past expiry.
+	ctx := context.WithValue(t.Context(), promotionKey{}, promotionGrant{"builder", time.Now().Unix()})
+	expired := httptest.NewRequestWithContext(ctx, "POST", path, nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, expired)
+	if rec.Code != 409 || s.Store().Get("Workflow", "build").Version != o.Version {
+		t.Fatal("expired grant reached Raft", rec.Code)
+	}
+	// Have a competing start win between planning and append. The loser
+	// must recheck the reviewed version even though concurrency allows both.
+	var first RunStarted
+	s.beforeWrite = func() {
+		s.beforeWrite = nil
+		first = started(t, call(t, follower, "POST", path, credential, nil))
+	}
+	for range 2 {
+		if r := call(t, s, "POST", path, credential, nil); r.Code != 409 {
+			t.Fatal("replay", r.Code)
+		}
+	}
+	r := getRun(t, s, first.Run)
+	if r.Spec.By != "promoter builder" || r.Spec.Inputs["ref"] != "main" || r.Spec.Priority != 0 || r.Spec.Key != "" {
+		t.Fatal("wrong actor or start parameters")
+	}
+	runs, _ := s.Store().List("Run", nil)
+	if len(runs) != 1 {
+		t.Fatal("runs", len(runs))
+	}
+	events, _ := s.Store().ClusterEvents()
+	count := 0
+	for _, e := range events {
+		if e.Object == r.Ref() && e.Type == "created" && e.Approver == "builder" {
+			count++
+		} else if e.Approver != "" {
+			t.Fatal("unexpected approver", e)
+		}
+	}
+	if count != 1 {
+		t.Fatal("delegated starts", count)
+	}
+}
+
+func TestCheckedStartNoReplace(t *testing.T) {
+	ss, _ := clusterWithScheme(t, 1, "https")
+	s, _ := leader(t, ss)
+	const wf = "kind: Workflow\nname: build\nspec:\n  concurrency: replace\n  jobs:\n    test: {run: {exec: test}}\n"
+	results(t, call(t, s, "POST", "/v1/apply", tok, wf))
+	first := started(t, call(t, s, "POST", "/v1/workflows/build/run", tok, nil))
+	o := s.Store().Get("Workflow", "build")
+	path := fmt.Sprintf("https://example.com/v1/workflows/build/run/%d/%d", o.UID, o.Version)
+	r := call(t, s, "POST", path, tok, nil)
+	if r.Code != 409 || !strings.Contains(r.Body.String(), "cannot change another Run") || getRun(t, s, first.Run).Spec.Cancel {
+		t.Fatal("checked replace", r.Code, r.Body)
 	}
 }
 

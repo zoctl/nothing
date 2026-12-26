@@ -57,6 +57,59 @@ func TestRollbackPromoterCLI(t *testing.T) {
 	}
 }
 
+func TestWorkflowStartPromoterCLI(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	const key = "local-test-key"
+	t.Setenv("NOTHING_TOKEN", key)
+	var out bytes.Buffer
+	for _, scope := range []string{"workflow/build/7/20 -route web", "workflow/build/7/20 -rollback=", "workflow/build/7", "workflow/build/0/20", "workflow/build/7/020", "workflow/../7/20"} {
+		if mintPromoter(t.Context(), &out, strings.Fields("mint -run "+scope+" ops")) == nil || out.Len() != 0 {
+			t.Fatal("accepted", scope)
+		}
+	}
+	if err := mintPromoter(t.Context(), &out, strings.Fields("mint -run workflow/build/7/20 ops")); err != nil {
+		t.Fatal(err)
+	}
+	cred := strings.TrimSpace(out.String())
+	out.Reset()
+	calls := 0
+	h := server.Auth(key, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workflows/build/run/7/20" || r.Header.Get("X-Nothing-By") != "promoter ops" {
+			t.Fatal("wrong start or actor")
+		}
+		if r.URL.Host == "old" {
+			w.WriteHeader(404)
+			return
+		}
+		w.Write([]byte(`{"run":"build-1"}`))
+	}))
+	tr := handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		r.TLS = &tls.ConnectionState{}
+		h.ServeHTTP(w, r)
+	})}
+	c := &api.Client{Token: cred, Addrs: []string{"https://cluster", "http://other"}, HTTP: &http.Client{Transport: tr}}
+	const args = "build -uid 7 -version 20"
+	run := func(args string) error { return runCmd(t.Context(), &out, c, strings.Fields(args)) }
+	if run(args) == nil || calls != 0 {
+		t.Fatal("accepted mixed schemes")
+	}
+	c.Addrs = []string{"https://old"}
+	for _, bad := range []string{"build", "build -uid 7", "build -version 20", args + " -i ref=other", args + " -p 0", args + " -k key", args + " -f"} {
+		if run(bad) == nil || calls != 0 {
+			t.Fatal("sent", bad)
+		}
+	}
+	if err := run(args); !api.IsNotFound(err) || calls != 1 || out.Len() != 0 {
+		t.Fatal("expected 404 without fallback", err, calls)
+	}
+	c.Addrs = []string{"https://cluster"}
+	if err := run(args); err != nil || calls != 2 || out.String() != "Run/build-1 created\n" {
+		t.Fatal("delegated start failed", err, calls)
+	}
+}
+
 func TestPromoterCLI(t *testing.T) {
 	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
 	t.Setenv("NOTHING_CACERT", "")

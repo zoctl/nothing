@@ -84,7 +84,29 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	if by == "" {
 		by = "api"
 	}
-	out, code, err := s.startRun(r.Context(), r.PathValue("name"), ctrl.StartRequest{Inputs: req.Inputs, Key: req.Key, Priority: req.Priority, By: by})
+	out, code, err := s.startRun(r.Context(), r.PathValue("name"), ctrl.StartRequest{Inputs: req.Inputs, Key: req.Key, Priority: req.Priority, By: by}, nil)
+	if err != nil {
+		writeErr(w, code, err)
+		return
+	}
+	writeJSON(w, s.store.Index(), out)
+}
+
+// A checked start has no caller-controlled inputs, dedup key or priority.
+// Don't share the unpinned handler's body and query parsing.
+func (s *Server) handleCheckedRun(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	path, review := checkedWorkflowStart(name, r.PathValue("uid"), r.PathValue("version"))
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		path == "" || path != r.URL.Path {
+		writeErr(w, http.StatusBadRequest, errors.New("expected a checked Workflow start with no body or query"))
+		return
+	}
+	by := "api"
+	if g, ok := r.Context().Value(promotionKey{}).(promotionGrant); ok {
+		by = "promoter " + g.name
+	}
+	out, code, err := s.startRun(r.Context(), name, ctrl.StartRequest{By: by}, &review)
 	if err != nil {
 		writeErr(w, code, err)
 		return
@@ -94,7 +116,7 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 
 // startRun starts a run of a workflow, held to its concurrency, or
 // comes to the one going with the same key.
-func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartRequest) (RunStarted, int, error) {
+func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartRequest, review *Match) (RunStarted, int, error) {
 	var out RunStarted
 	code := 0
 	err := s.applyFresh(ctx, func() (*store.Batch, error) {
@@ -103,6 +125,11 @@ func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartReques
 		if o == nil {
 			code = http.StatusNotFound
 			return nil, fmt.Errorf("no workflow %q", name)
+		}
+		// Recheck on every applyFresh retry. Creating a Run also updates the
+		// Workflow with IfVersion in the same atomic batch, consuming this review.
+		if review != nil && (o.UID != review.UID || o.Version != review.Version) {
+			return nil, fmt.Errorf("%w: review the Workflow again", store.ErrConflict)
 		}
 		wf, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](o)
 		if err != nil {
@@ -125,6 +152,9 @@ func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartReques
 			code = http.StatusBadRequest
 			return nil, err
 		}
+		if review != nil && (!st.New || len(st.Cancel) > 0) {
+			return nil, fmt.Errorf("%w: checked starts cannot change another Run", store.ErrConflict)
+		}
 		out.Run, out.Existing = st.Run.Name, !st.New
 		var ops []store.Op
 		switch {
@@ -140,7 +170,11 @@ func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartReques
 			ops = append(ops, store.Put(c.Object()).IfVersion(c.Version))
 			out.Cancelled = append(out.Cancelled, c.Name)
 		}
-		return &store.Batch{Ops: ops, Atomic: true}, nil
+		b := &store.Batch{Ops: ops, Atomic: true}
+		if g, ok := ctx.Value(promotionKey{}).(promotionGrant); ok {
+			g.bind(b)
+		}
+		return b, nil
 	})
 	if err != nil && code == 0 {
 		code = errCode(err)
