@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +22,10 @@ import (
 // GitSource reads one fixed local directory at a single commit per call.
 // The browser doesn't choose a repository, revision, path or set.
 type GitSource struct {
-	Set    string
-	GitHub *GitHubLinks
-	Read   func(context.Context) (string, []*spec.Object, error)
+	Set        string
+	ShowValues bool
+	GitHub     *GitHubLinks
+	Read       func(context.Context) (string, []*spec.Object, error)
 }
 
 // GitHubLinks contains only public URL components, never the local checkout path.
@@ -98,7 +100,7 @@ func (s *GitSource) compare(ctx context.Context, c *api.Client) (*gitComparison,
 	}
 	r := &gitComparison{Set: s.Set, GitHub: s.GitHub, Commit: commit, Time: time.Now().UTC(), Differences: []gitDifference{}}
 	// Read all names to distinguish a missing object from a collision with
-	// another set. No dry apply: Git content never leaves the console.
+	// another set. No dry apply: don't send Git manifests to the cluster.
 	for _, kind := range spec.GitKinds {
 		list, err := diagnostic.List[json.RawMessage, struct{}](ctx, reader, kind)
 		if err != nil {
@@ -121,7 +123,7 @@ func (s *GitSource) compare(ctx context.Context, c *api.Client) (*gitComparison,
 			case o == nil:
 				d.Result = "Orphan"
 			default:
-				d.Fields, err = gitFields(o, live.Spec, live.Labels)
+				d.Fields, err = gitFields(o, live.Spec, live.Labels, s.ShowValues)
 				if err != nil {
 					return nil, err
 				}
@@ -159,7 +161,7 @@ var gitTypes = map[string]reflect.Type{
 	spec.KindWorkflow: reflect.TypeFor[spec.WorkflowSpec](),
 }
 
-func gitFields(want *spec.Object, live json.RawMessage, labels map[string]string) ([]string, error) {
+func gitFields(want *spec.Object, live json.RawMessage, labels map[string]string, showValues bool) ([]string, error) {
 	var fields []string
 	if !maps.Equal(want.Labels, labels) {
 		fields = append(fields, "labels")
@@ -172,12 +174,12 @@ func gitFields(want *spec.Object, live json.RawMessage, labels map[string]string
 			return nil, errors.New("cannot compare Git and live specs")
 		}
 	}
-	return diffFields(fields, "spec", gitTypes[want.Kind], docs[0], docs[1]), nil
+	return diffFields(fields, "spec", gitTypes[want.Kind], docs[0], docs[1], showValues), nil
 }
 
 // Only emit paths from Go JSON tags, never names from the input. A map,
 // list or unknown schema is one opaque change, even when it contains objects.
-func diffFields(out []string, path string, typ reflect.Type, want, live map[string]any) []string {
+func diffFields(out []string, path string, typ reflect.Type, want, live map[string]any, showValues bool) []string {
 	if reflect.DeepEqual(want, live) {
 		return out
 	}
@@ -197,10 +199,18 @@ func diffFields(out []string, path string, typ reflect.Type, want, live map[stri
 		b, hasB := live[name]
 		delete(want, name)
 		delete(live, name)
-		if !hasA && !hasB {
+		if hasA == hasB && reflect.DeepEqual(a, b) {
 			continue
 		}
 		key := path + "." + name
+		if showValues && slices.Contains(policyFields[typ], name) {
+			before := policyValue(f.Type, b, hasB)
+			after := policyValue(f.Type, a, hasA)
+			if before != "" && after != "" {
+				out = append(out, key+" (live: "+before+", Git: "+after+")")
+				continue
+			}
+		}
 		x, xok := a.(map[string]any)
 		y, yok := b.(map[string]any)
 		switch {
@@ -209,8 +219,8 @@ func diffFields(out []string, path string, typ reflect.Type, want, live map[stri
 		case !hasB:
 			out = append(out, key+" (Git only)")
 		case xok && yok:
-			out = diffFields(out, key, f.Type, x, y)
-		case !reflect.DeepEqual(a, b):
+			out = diffFields(out, key, f.Type, x, y, showValues)
+		default:
 			out = append(out, key)
 		}
 	}
@@ -218,4 +228,47 @@ func diffFields(out []string, path string, typ reflect.Type, want, live map[stri
 		return append(out[:start], path)
 	}
 	return out
+}
+
+// Opt in by parent type and JSON tag. A numeric-looking env, Config or
+// Workflow input must never become visible just because it has the same name.
+var policyFields = map[reflect.Type][]string{
+	reflect.TypeFor[spec.ServiceSpec]():  {"replicas", "minAvailable", "every", "stable", "preemptible"},
+	reflect.TypeFor[spec.Resources]():    {"cpu", "memory", "disk", "iops"},
+	reflect.TypeFor[spec.Limit]():        {"cpu", "memory"},
+	reflect.TypeFor[spec.Rollout]():      {"surge", "unavailable", "minReady"},
+	reflect.TypeFor[spec.RolloutGuard](): {"timeout", "observe"},
+	reflect.TypeFor[spec.RouteSpec]():    {"canaryPercent", "grpc"},
+	reflect.TypeFor[spec.RouteLimits]():  {"requestsPerSecond", "burst", "maxInFlight", "backendTimeout", "failureThreshold", "openFor"},
+	reflect.TypeFor[spec.ScheduleSpec](): {"keep", "suspend"},
+	reflect.TypeFor[spec.WorkflowSpec](): {"parallel", "keep", "keepFor", "deadline", "workspace", "dedicatedWorker"},
+}
+
+// Format the declared type only. Empty means path only on both sides.
+func policyValue(typ reflect.Type, v any, present bool) string {
+	if !present {
+		return "unset"
+	}
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch typ {
+	case reflect.TypeFor[int](), reflect.TypeFor[int32]():
+		if n, ok := v.(json.Number); ok {
+			if i, err := strconv.ParseInt(n.String(), 10, typ.Bits()); err == nil && i >= 0 {
+				return strconv.FormatInt(i, 10)
+			}
+		}
+	case reflect.TypeFor[bool]():
+		if b, ok := v.(bool); ok {
+			return strconv.FormatBool(b)
+		}
+	case reflect.TypeFor[spec.Duration]():
+		if s, ok := v.(string); ok {
+			if d, err := time.ParseDuration(s); err == nil && d >= 0 && d.String() == s {
+				return d.String()
+			}
+		}
+	}
+	return ""
 }

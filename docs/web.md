@@ -297,13 +297,22 @@ Workflows on one server that reports startup catch-up. No periodic Git
 reads, fetches, working tree changes, dry applies or writes. The browser
 can't choose another source. Only one comparison runs at a time.
 
-- Changed lists field paths, not values. Labels, maps and lists each count
-  as a whole. Unknown fields show as a change to their enclosing object.
+- Changed lists field paths only by default. Labels, maps and lists each
+  count as a whole. Unknown fields show as a change to their enclosing object.
 - Source only means labels and spec match, but the recorded commit differs
   or is missing, or rollback paused sync. Check holds before resuming.
 - Missing from cluster means only Git has that name. An orphan is in the
   live set but not Git. Ownership conflict means the name belongs to
   another set, an unmanaged object, a preview or a controller.
+
+Add `-git-values` to show selected settings to everyone with console access,
+for example `spec.replicas (live: 3, Git: 2)`. `unset` means the field is
+absent, not that its default is zero. The comparison shows counts, switches
+and durations for Service placement and rollout, resource reservations and
+limits, Route canary percentage, gRPC and limits, Schedule retention and
+suspension, and Workflow concurrency, retention, deadline and workspace
+settings. It doesn't expand added or removed objects or show commands,
+environment variables, inputs, labels or Config data.
 
 The reads can lag or span changes. This isn't an approval or a check that
 an apply would succeed. Run [`nothing sync --preview`](cli.md#git-sync)

@@ -115,6 +115,10 @@ spec: {data: {private: desired}}
 	if got.GitHub != nil {
 		t.Fatal("GitHub links enabled by default")
 	}
+	source.ShowValues = true
+	if json.Unmarshal([]byte(check(path, 200)), &got) != nil || !slices.Equal(got.Differences[5].Fields, []string{"labels", "spec.run.env", "spec.replicas (live: 3, Git: 2)"}) {
+		t.Fatal("missing replica diff or exposed other values")
+	}
 	source.GitHub = &GitHubLinks{Repo: "org/project", Base: "main", Dir: "env/prod"}
 	if json.Unmarshal([]byte(check(path, 200)), &got) != nil || got.GitHub == nil || *got.GitHub != *source.GitHub {
 		t.Fatal("missing GitHub links")
@@ -180,13 +184,34 @@ func TestGitFields(t *testing.T) {
 		{"Config", `{}`, `{"private":"unexpected"}`, "spec"},
 	} {
 		o := &spec.Object{Meta: spec.Meta{Kind: tc.kind}, Spec: json.RawMessage(tc.git)}
-		fields, err := gitFields(o, json.RawMessage(tc.live), nil)
+		fields, err := gitFields(o, json.RawMessage(tc.live), nil, false)
 		if err != nil || strings.Join(fields, ",") != tc.fields {
 			t.Errorf("%s: %v, %v", tc.kind, fields, err)
 		}
 	}
 }
 
+func TestGitPolicyDiff(t *testing.T) {
+	for _, tc := range []struct{ kind, git, live, fields string }{
+		{"Service", `{"resources":{"cpu":500,"limit":{"memory":128}},"stable":true}`, `{"resources":{"cpu":250,"limit":{"memory":256}},"stable":false}`,
+			"spec.resources.cpu (live: 250, Git: 500);spec.resources.limit.memory (live: 256, Git: 128);spec.stable (live: false, Git: true)"},
+		{"Service", `{"rollout":{"guard":{"timeout":"1m0s"}}}`, `{"rollout":{"guard":{"timeout":"private"}}}`, "spec.rollout.guard.timeout"},
+		{"Route", `{"limits":{"backendTimeout":"5s","maxInFlight":20}}`, `{"limits":{"backendTimeout":"1s","maxInFlight":2147483648}}`,
+			"spec.limits.maxInFlight;spec.limits.backendTimeout (live: 1s, Git: 5s)"},
+		{"Schedule", `{"suspend":true}`, `{"keep":2}`, "spec.keep (live: 2, Git: unset);spec.suspend (live: unset, Git: true)"},
+		{"Workflow", `{"inputs":{"parallel":42},"parallel":3}`, `{"inputs":{"parallel":11},"parallel":1}`, "spec.inputs;spec.parallel (live: 1, Git: 3)"},
+		{"Config", `{"data":{"replicas":17}}`, `{"data":{"replicas":23}}`, "spec.data"},
+		{"Service", `{"run":{"exec":123},"replicas":2}`, `{"run":{"exec":456},"replicas":"private"}`, "spec.run.exec;spec.replicas"},
+		{"Service", `{"replicas":1}`, `{"replicas":3,"unknown":42}`, "spec"},
+		{"Service", `{"replicas":null}`, `{}`, "spec.replicas (Git only)"},
+	} {
+		o := &spec.Object{Meta: spec.Meta{Kind: tc.kind}, Spec: json.RawMessage(tc.git)}
+		fields, err := gitFields(o, json.RawMessage(tc.live), nil, true)
+		if err != nil || strings.Join(fields, ";") != tc.fields {
+			t.Errorf("%s: %v, %v", tc.kind, fields, err)
+		}
+	}
+}
 func TestGitDriftView(t *testing.T) {
 	testViews(t, `
 const assert = require("node:assert/strict");
@@ -197,7 +222,8 @@ state.gitset = "prod";
 assert.match(overview(), /Git drift/);
 assert.match(detail(web), /Git drift/);
 assert.doesNotMatch(detail({...web,labels:{gitset:"dev"}}), /Git drift/);
-const body = driftView({gitset:"<prod>", commit:"<sha>", matching:2, differences:[{object:"Service/web",result:"Changed",held:true,fields:["<field>"],recorded:"<old>"}]});
+const body = driftView({gitset:"<prod>", commit:"<sha>", matching:2, differences:[{object:"Service/web",result:"Changed",held:true,fields:["<field>","spec.replicas (live: 3, Git: 2)"],recorded:"<old>"}]});
+assert.match(body, /&#62;<\/small><small class="sub">spec\.replicas \(live: 3, Git: 2\)<\/small>/);
 assert.match(body,/&#60;prod&#62;.*HEAD &#60;sha&#62;.*2 matching.*href="#Service\/web".*Changed.*Rollback paused sync.*&#60;field&#62;.*Recorded &#60;old&#62;/);
 assert.doesNotMatch(body,/button/);
 showReport = (title, path, render) => [title, path, render];

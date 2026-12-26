@@ -79,7 +79,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL] [-audit]
-              [-git-repo PATH -git-dir DIR -git-set NAME [-git-github OWNER/REPO:BASE]]
+              [-git-repo PATH -git-dir DIR -git-set NAME [-git-values] [-git-github OWNER/REPO:BASE]]
               [` + monitorUsage + `]
                                          private browser UI
   ` + artifactUsage + `
@@ -344,6 +344,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		repo := fs.String("git-repo", "", "absolute path of a trusted local checkout")
 		dir := fs.String("git-dir", "", "manifest directory at HEAD")
 		set := fs.String("git-set", "", "gitset label to compare")
+		values := fs.Bool("git-values", false, "show live and Git values for selected policy fields")
 		github := fs.String("git-github", "", "offer GitHub PRs instead of live edits (OWNER/REPO:BASE)")
 		if len(parse(fs, args)) != 0 {
 			return errors.New("web takes flags only")
@@ -351,6 +352,12 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		git, err := webGit(*repo, *dir, *set, *github)
 		if err != nil {
 			return err
+		}
+		if *values {
+			if git == nil {
+				return errors.New("-git-values requires a Git comparison source")
+			}
+			git.ShowValues = true
 		}
 		backup, err := monitor.reader(fs)
 		if err != nil {

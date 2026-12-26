@@ -101,6 +101,9 @@ spec: {cron: "0 2 * * *", workflow: backup}
 }
 
 func TestWebGit(t *testing.T) {
+	if err := dispatch(t.Context(), os.Stdout, "web", []string{"-git-values"}); err == nil || !strings.Contains(err.Error(), "-git-values requires") {
+		t.Fatal("allowed policy values without Git source")
+	}
 	repo, git, write := manifestCheckout(t)
 	if source, err := webGit("", "", "", ""); source != nil || err != nil {
 		t.Fatal("Git must be off by default")
@@ -111,7 +114,7 @@ func TestWebGit(t *testing.T) {
 		}
 	}
 	source, err := webGit(repo, "env", "prod", "")
-	if err != nil || source.Set != "prod" || source.GitHub != nil {
+	if err != nil || source.Set != "prod" || source.GitHub != nil || source.ShowValues {
 		t.Fatal(err)
 	}
 	// The console can start before the first commit. Each refresh reads

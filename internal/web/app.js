@@ -1245,7 +1245,7 @@ function driftView(r) {
         (d) =>
           `<div class="row item"><strong>${reportLink(d.object)}</strong><span>${esc(d.result)}</span>` +
           (d.held ? '<span class="warn">Rollback paused sync</span>' : "") +
-          (d.fields?.length ? `<small class="sub">${esc(d.fields.join(", "))}</small>` : "") +
+          (d.fields || []).map((field) => `<small class="sub">${esc(field)}</small>`).join("") +
           (d.recorded ? `<small class="sub">Recorded ${esc(d.recorded)}</small>` : "") +
           "</div>",
       )
