@@ -28,6 +28,7 @@ ingress: {listen: ":8080"}
 | `volumes` | host volumes: name to path |
 | `cpu`, `memory` | millicores and MiB to offer; the whole machine when 0 |
 | `cgroup` | where instances' cgroups go on Linux, under `/sys/fs/cgroup`: `/nothing` (a cgroup for the node in it, one per instance in that), `off` for none and no limits ([objects.md](objects.md#resources)) |
+| `requireEmptyCgroup` | Linux only, default `false`: [check the node's cgroup](#check-for-leftover-processes) before starting work or exiting for an idle upgrade |
 | `runtimes` | limit to some of `exec`, `containerd`, `container`; every one found when empty |
 | `containerd` | `ctr` (found on `PATH`), `namespace` (`k8s.io`, where zgap imports images) |
 | `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
@@ -78,6 +79,27 @@ On boot the first watch asks the leader. If it fails or takes over four
 seconds, only [offline services](objects.md#offline-services) can start
 from local state. The first full view reconciles by UID and generation.
 
+## Check for leftover processes
+
+On Linux, set `requireEmptyCgroup: true` in `agent.yaml` to require a
+working cgroup v2 setup. Don't combine it with `cgroup: off`. Upgrade
+both parts before adding the key: older versions reject unknown fields.
+
+The supervisor still tries to stop leftover runs on startup. After that
+sweep it requires `populated 0` in the node's `cgroup.events` before the
+first heartbeat, assignment watch or offline start. If the subtree is
+still populated or the check fails, the supervisor exits with an error.
+The split control process can keep running. Check the supervisor log and
+`/sys/fs/cgroup/nothing/<node>/cgroup.events` (adjust for `cgroup`) before
+retrying. A persistent failure can trigger systemd's start limit.
+
+An [idle upgrade](#upgrade-an-idle-supervisor) checks the same file before
+and after asking the leader. It never kills processes to make the node
+idle. A failed check defers the upgrade until a later watch.
+
+Keep the node name and cgroup path stable. This checks only that subtree
+at the time of the read, not other paths, runtimes or hosts. It doesn't
+fence another supervisor or adopt a running workload.
 ## Upgrade an idle supervisor
 
 On Linux, to let an idle supervisor pick up the next installed version,

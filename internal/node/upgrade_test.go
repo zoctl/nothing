@@ -84,6 +84,47 @@ func TestUpgradeIdle(t *testing.T) {
 	})
 }
 
+func TestUpgradeIdleCgroup(t *testing.T) {
+	mount := fakeCgroups(t, "cpu")
+	cg, err := newCgroups(mount, "/nothing", "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(mount, cg.base)
+	set := func(value string) {
+		t.Helper()
+		if err := cgwrite(dir, "cgroup.events", "populated "+value+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	a := upgradeAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			set("1")
+		}
+		fmt.Fprint(w, `{"idle":true,"index":10}`)
+	}))
+	a.cfg.RequireEmptyCgroup = true
+	a.cg = cg
+	a.sync(t.Context(), nil)
+	blocked := func(wantCalls int) {
+		t.Helper()
+		if a.upgradeIdle(t.Context(), 10) || a.upgradeState() != spec.UpgradeCgroup || calls != wantCalls {
+			t.Fatalf("state=%s calls=%d", a.upgradeState(), calls)
+		}
+	}
+	blocked(0) // missing events
+	set("1")
+	blocked(0)
+	set("0")
+	blocked(1) // populated while the leader was checking
+	set("0")
+	if !a.upgradeIdle(t.Context(), 10) || calls != 2 {
+		t.Fatal("did not retry on empty cgroup")
+	}
+}
+
 func TestUpgradeIdleChecks(t *testing.T) {
 	var calls int
 	const yes = `{"idle":true,"index":10}`

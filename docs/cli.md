@@ -207,9 +207,12 @@ Older nodes and standalone agents don't report that field.
 
 For a supervisor still on the old version, `STATUS` explains the wait.
 For unfinished or lost assignments, check the node's instances, including
-`every` Services. `waiting: cluster check` means the local checks passed,
-not that the leader authorized a restart. Check quorum, maintenance and
-server versions. Reports can lag, especially during a partition.
+`every` Services. `waiting: cannot confirm empty node cgroup` means
+[the cgroup check](cluster.md#check-for-leftover-processes) found processes
+or couldn't read a reliable result. `waiting: cluster check` means the
+local checks passed, not that the leader authorized a restart. Check
+quorum, maintenance and server versions. Reports can lag, especially
+during a partition.
 
 `nothing upgrade status -o json` returns an array sorted by `node`, with
 `control`, `supervisor`, `installed`, `idleUpgrade` and `status`. Unknown

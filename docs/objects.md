@@ -339,7 +339,8 @@ take theirs through `ctr --cgroup`. A node whose kernel has no memory
 controller (Raspberry Pi OS turns it off unless `cgroup_enable=memory`
 is on the kernel's command line) holds instances to CPU alone; `nothing
 get nodes` shows which under `LIMITS`. An agent that can't make the
-cgroups (not root, cgroup v1) logs it and runs everything without limits.
+cgroups (not root, cgroup v1) logs it and runs everything without limits
+unless [requireEmptyCgroup](cluster.md#check-for-leftover-processes) is set.
 
 On macOS the exec runtime has no limits. Apple's `container` runs each
 container in a VM: it gets `limit.cpu` rounded up to whole CPUs and the

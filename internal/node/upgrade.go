@@ -36,6 +36,9 @@ func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
 		a.upgradeWait.Store(spec.UpgradePlan)
 		return false
 	}
+	if !a.upgradeCgroupEmpty() {
+		return false
+	}
 	a.upgradeWait.Store(spec.UpgradeCheck)
 	hb.Status.IdleUpgrade = spec.UpgradeCheck
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -55,10 +58,20 @@ func (a *Agent) upgradeIdle(ctx context.Context, floor uint64) bool {
 		return false
 	}
 	st := a.heartbeat().Status
-	if st.Version != target || st.InstalledVersion != target || !a.cfg.UpgradeIdle() || !a.idle() || ctx.Err() != nil {
+	if st.Version != target || st.InstalledVersion != target || !a.cfg.UpgradeIdle() ||
+		!a.idle() || !a.upgradeCgroupEmpty() || ctx.Err() != nil {
 		return false
 	}
 	a.cfg.Logf("idle supervisor: exiting for upgrade from %s to %s", a.cfg.Version, target)
+	return true
+}
+
+// Checking for an idle upgrade must never sweep a live node.
+func (a *Agent) upgradeCgroupEmpty() bool {
+	if a.cfg.RequireEmptyCgroup && a.cg.checkEmpty() != nil {
+		a.upgradeWait.Store(spec.UpgradeCgroup)
+		return false
+	}
 	return true
 }
 

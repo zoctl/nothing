@@ -26,6 +26,7 @@ servers: [10.0.0.3:4650]
 server: true
 tokenFile: `+tok+`
 runtimes: [exec, containerd]
+requireEmptyCgroup: true
 labels: {zone: a}
 `))
 	if err != nil {
@@ -33,6 +34,9 @@ labels: {zone: a}
 	}
 	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
 		t.Fatalf("%+v", c)
+	}
+	if !c.RequireEmptyCgroup {
+		t.Fatal("missing cgroup startup check")
 	}
 	for _, good := range []string{"off", "/nothing", "/srv.slice/nothing"} {
 		if _, err := Load(write(t, "c.yaml", "advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: "+good)); err != nil {
@@ -59,6 +63,7 @@ labels: {zone: a}
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: nothing", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /a/../b", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /", "cgroup"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: off\nrequireEmptyCgroup: true", "requireEmptyCgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {files: soon}", "gc.files"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {every: 0s}", "gc.every"},
 	} {

@@ -190,6 +190,36 @@ func (c *cgroups) sweep() {
 	}
 }
 
+// checkEmpty reads the kernel's recursive population flag, not just
+// cgroup.procs at the root (which usually has no direct members).
+func (c *cgroups) checkEmpty() error {
+	if c == nil {
+		return errors.New("Linux cgroup v2 unavailable")
+	}
+	data, err := os.ReadFile(filepath.Join(c.mount, c.base, "cgroup.events"))
+	if err != nil {
+		return err
+	}
+	seen := false
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "populated" {
+			continue
+		}
+		if seen || len(fields) != 2 || (fields[1] != "0" && fields[1] != "1") {
+			return fmt.Errorf("%s: invalid populated field in cgroup.events", c.base)
+		}
+		if fields[1] == "1" {
+			return fmt.Errorf("%s: node cgroup still populated", c.base)
+		}
+		seen = true
+	}
+	if !seen {
+		return fmt.Errorf("%s: no populated field in cgroup.events", c.base)
+	}
+	return nil
+}
+
 // cgroup is one instance's, with a cgroup inside it for each run, named
 // by the run's ID.
 type cgroup struct {

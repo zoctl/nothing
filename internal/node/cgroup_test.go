@@ -112,6 +112,40 @@ func TestCgroupLimits(t *testing.T) {
 	none.close()
 }
 
+func TestCgroupStartupCheck(t *testing.T) {
+	mount := fakeCgroups(t, "cpu memory")
+	cfg := Config{Name: "n1", DataDir: t.TempDir(), CgroupMount: mount, Cgroup: "/nothing", RequireEmptyCgroup: true, Runtimes: []Runtime{ExecRuntime()}}
+	// No API: failure must precede even the first heartbeat and watch.
+	blocked := func(want string) {
+		t.Helper()
+		if err := New(cfg).Run(t.Context()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("startup: %v, want %q", err, want)
+		}
+	}
+	blocked("cgroup.events")
+	dir := filepath.Join(mount, "nothing", "n1")
+	for _, data := range []string{"", "frozen 0\n", "populated", "populated 0 extra", "populated unknown", "populated 0\npopulated 0", "populated 1\nfrozen 0"} {
+		if err := cgwrite(dir, "cgroup.events", data); err != nil {
+			t.Fatal(err)
+		}
+		blocked("populated")
+	}
+	cfg.CgroupMount = t.TempDir()
+	blocked("unavailable")
+	if err := cgwrite(dir, "cgroup.events", "frozen 0\npopulated 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeAPI()
+	startAgentWith(t, f, func(c *Config) {
+		c.CgroupMount, c.Cgroup, c.RequireEmptyCgroup = mount, "/nothing", true
+	})
+	waitFor(t, "heartbeat after empty cgroup", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.beats > 0
+	})
+}
+
 // A run an agent that crashed left in its cgroup is ended by the next.
 func TestCgroupSweepEndsLeftovers(t *testing.T) {
 	mount := fakeCgroups(t, "cpu memory")

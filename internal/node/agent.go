@@ -54,6 +54,9 @@ type Config struct {
 	// cgroup for the node in it, one for each instance in that. Empty
 	// for none, and no limits.
 	Cgroup string
+	// RequireEmptyCgroup checks the whole subtree after the startup sweep
+	// and before exiting for an idle upgrade.
+	RequireEmptyCgroup bool
 	// CgroupMount is where cgroup v2 is (/sys/fs/cgroup); tests set it.
 	CgroupMount string
 
@@ -335,6 +338,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	// Nothing runs here yet: what's in the cgroups is an earlier agent's.
 	a.cg.sweep()
+	if a.cfg.RequireEmptyCgroup {
+		if err := a.cg.checkEmpty(); err != nil {
+			return fmt.Errorf("requireEmptyCgroup: startup sweep: %w", err)
+		}
+	}
 	beat, stopBeat := context.WithCancel(context.WithoutCancel(ctx))
 	beats := make(chan struct{})
 	go func() { defer close(beats); a.heartbeats(beat) }()

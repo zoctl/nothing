@@ -13,6 +13,7 @@ const (
 	UpgradeRunners     IdleUpgrade = "runners"
 	UpgradeControl     IdleUpgrade = "control"
 	UpgradePlan        IdleUpgrade = "offline-plan"
+	UpgradeCgroup      IdleUpgrade = "cgroup"
 	UpgradeCheck       IdleUpgrade = "cluster-check"
 )
 
@@ -53,6 +54,8 @@ func UpgradeStatus(n *Node) string {
 		return "waiting: live control check"
 	case UpgradePlan:
 		return "waiting: offline plan"
+	case UpgradeCgroup:
+		return "waiting: cannot confirm empty node cgroup"
 	case UpgradeCheck:
 		return "waiting: cluster check"
 	case UpgradeEnabled:
