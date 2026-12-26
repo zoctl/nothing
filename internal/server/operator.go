@@ -42,9 +42,9 @@ func ValidateOperatorRoles(path, token string, secureServer bool) error {
 
 func observerPermission(path string) string {
 	read := strings.TrimPrefix(path, "/v1/")
-	if name, ok := strings.CutPrefix(read, "canary/"); ok {
-		route, _, _ := strings.Cut(name, "/")
-		return "read/canary/" + route
+	if kind, rest, _ := strings.Cut(read, "/"); kind == "canary" || kind == "rotation" {
+		name, _, _ := strings.Cut(rest, "/")
+		return "read/" + kind + "/" + name
 	}
 	return "read/" + read
 }
@@ -53,8 +53,8 @@ func validPermission(p string) bool {
 	action, target, _ := strings.Cut(p, "/")
 	switch action {
 	case "read":
-		if route, ok := strings.CutPrefix(target, "canary/"); ok {
-			return spec.ValidName(route, 63) == nil
+		if kind, name, _ := strings.Cut(target, "/"); kind == "canary" || kind == "rotation" {
+			return spec.ValidName(name, 63) == nil
 		}
 		return validObserverReads([]string{target})
 	case "promote", "admin":

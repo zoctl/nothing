@@ -334,7 +334,7 @@ func (c *cluster) logs(instance string) string {
 }
 
 func TestSecretRotation(t *testing.T) {
-	c := newClusterWith(t, func(c *cluster) { c.reportSecretVersions = true }, 1, "n1")
+	c := newClusterWith(t, func(c *cluster) { c.reportSecretVersions = true; c.scheme = "https" }, 1, "n1")
 	const first = `kind: Secret
 name: db
 spec: {data: {used: one, other: old}}
@@ -366,6 +366,23 @@ spec:
 				initial = r.Version
 			} else if r.Version <= initial || r.Consumers[0].Launch != initial {
 				return errors.New("main must keep its original launch version")
+			}
+			pin := api.SecretRevision{Name: "db", Version: r.Version}
+			grant, err := server.ObserverToken(token, "ops", time.Minute, pin.Read())
+			if err != nil {
+				return err
+			}
+			client := &api.Client{Addrs: c.addrs(), HTTP: c.hc, Token: grant}
+			var got api.RotationResult
+			if _, err := client.Get(t.Context(), "/v1/"+pin.Read(), &got); err != nil {
+				return err
+			}
+			want := api.RotationResult{SecretRevision: pin, Current: 2}
+			if changed {
+				want.Current, want.Earlier = 1, 1
+			}
+			if got != want {
+				return fmt.Errorf("rotation counts: got %+v want %+v", got, want)
 			}
 			return nil
 		})

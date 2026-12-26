@@ -28,8 +28,10 @@ one before anything is made public. Only the latest release is fixed.
   not isolate tenants. Reservation quotas don't cap actual resource use.
 - A [named observer](docs/api.md#named-observers) can read Raft status,
   metrics and scrape targets over TLS for up to an hour. `-allow` replaces
-  those defaults and can grant cluster events, upgrade status or the
-  [promotion result](docs/cli.md#check-a-canary) for one Route revision.
+  those defaults and can grant cluster events, upgrade status and either
+  the [promotion result](docs/cli.md#check-a-canary) for one Route revision
+  or [launch counts](docs/cli.md#check-secret-rotation) for one Secret
+  version. The counts reveal usage, not which tasks use the Secret.
   These reads can expose workload names, network addresses and Node
   versions. Events include object names (even Secrets), named approvers
   and, when recorded, Node assignments, maintenance targets, restart and

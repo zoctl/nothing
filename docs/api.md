@@ -24,6 +24,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/scale/{namespace}/{name}/{uid}/{version}/{replicas}` | [Checked scale](cli.md#delegate-one-scale). No query or body. Requires HTTPS and the cluster token or a named promoter listed in the namespace. Returns `{"replicas":N}`, 400 for an invalid count or exceeded quota, 403 for a policy denial or 409 for a stale or managed target. |
 | `POST /v1/deploy/{namespace}/{name}/{uid}/{version}/{digest}` | [Checked update](cli.md#delegate-one-service-update). Requires HTTPS and the cluster token or a named promoter in `deployers`. Returns `{ref, action, generation}`, 400 for an invalid manifest, unchanged spec or quota violation, 403 for a policy denial or 409 for a stale or managed target. |
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
+| `GET /v1/rotation/{name}/{version}` | [Check Secret rotation](cli.md#check-secret-rotation) with the cluster token or a [named observer](#named-observers). After a Raft no-op the leader samples the Secret, Nodes and Instances at one index. Returns `{name, version, current, earlier, unknown, files}` with a decimal string version and numeric counts. A missing or changed Secret returns 409. |
 | `GET /v1/canary/{name}/{uid}/{generation}` | [Check a staged Route](cli.md#check-a-canary) with the cluster token or a [named observer](#named-observers). Returns `{name, uid, generation, phase, weight, confirmed}` after a Raft no-op. Check `confirmed`, not HTTP 200 or the weight. Returns 409 for a missing, replaced, changed or unstaged Route. |
 | `POST /v1/schedules/{name}/run` | |
 | `POST /v1/workflows/{name}/push` | [Push grant](workflows.md#push-grants) only, over HTTPS. No query. Send one JSON string (nonzero Git ID, 40 or 64 lowercase hex digits), known length up to 128 bytes. Returns `{"run":"NAME"}` with `existing:true` on deduplication, 404 if missing or 409 for a stale grant pin or conflicting build. |
@@ -218,13 +219,14 @@ scrape or run token can't sign a credential the server will accept.
 Send the token only in `Authorization: Bearer <token>` over HTTPS. Keep it
 out of logs and URLs. By default it can
 read `GET /v1/status`, `GET /v1/metrics` and `GET /v1/targets` but not
-cluster events, upgrade status or canary results. The name identifies
+cluster events, upgrade status, canary results or rotation counts. The name identifies
 the credential, not the person holding it.
 
 `-allow` replaces the defaults. List one or more of `status`, `metrics`,
-`targets`, `events`, `upgrade/status` and `canary/NAME/UID/GENERATION`,
-separated by commas without spaces. No duplicates and at most one
-canary revision. Use positive decimal numbers without leading zeros.
+`targets`, `events`, `upgrade/status`, `canary/NAME/UID/GENERATION` and
+`rotation/NAME/VERSION`, separated by commas without spaces. No duplicates.
+Include at most one pinned read (one canary or one rotation, not both).
+Use positive decimal numbers without leading zeros.
 The server verifies the exact list as part of the signature. Older
 servers reject tokens with a list. Upgrade all servers before using it.
 
@@ -243,9 +245,10 @@ drain flag, readiness, three version labels, idle upgrade report and
 heartbeat freshness. Only the cluster token gets full Node objects.
 A `canary/NAME/UID/GENERATION` observer gets just that revision's result,
 not the Route, the backend identities or the reason for a hold or rollback.
-For both reads a follower forwards the credential over HTTPS for the
-leader to verify again. Neither grant works during a migration with
-plain HTTP fallback.
+A `rotation/NAME/VERSION` observer gets just the Secret name, version and
+aggregate counts, not task names, templates, keys or values. For all three
+reads a follower forwards the credential over HTTPS for the leader to
+verify again. These grants don't work with plain HTTP fallback.
 
 ## Named promoters
 

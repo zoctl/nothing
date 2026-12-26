@@ -112,6 +112,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing approve RUN JOB                let a job that waits for an approval go on
   nothing rerun [-failed] [-f] RUN       the run again as a new one; -failed keeps
                                          the jobs that succeeded
+  nothing secret check [-o json] NAME/VERSION   compare task launches with a Secret version
   nothing secret reveal NAME             a secret's values
   nothing secret set NAME KEY < FILE     one value from stdin, the others kept; the
                                          secret is made when there's none
@@ -123,7 +124,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing audit [--since INDEX]  export committed mutations as JSON
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
-  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade or canary checks
+  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade, canary or Secret rotation checks
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
   nothing worker enroll -dir NEW [-ttl 24h] [-run NAME/UID] IP  make a fresh workerNetwork identity offline
   ` + workerProvisionUsage + `
@@ -402,6 +403,13 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	case "cancel", "approve", "rerun":
 		return runAction(ctx, out, cli(), cmd, args)
 	case "secret":
+		if len(args) > 0 && args[0] == "check" {
+			c, err := bearerClient("secret check")
+			if err != nil {
+				return err
+			}
+			return secretCheck(ctx, out, c, args[1:])
+		}
 		if len(args) == 3 && args[0] == "set" {
 			v, err := io.ReadAll(os.Stdin)
 			if err != nil {
@@ -410,7 +418,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 			return secretSet(ctx, out, cli(), args[1], args[2], string(v))
 		}
 		if len(args) != 2 || args[0] != "reveal" {
-			return errors.New("usage: nothing secret reveal NAME | secret set NAME KEY < FILE")
+			return errors.New("usage: nothing secret check [-o json] NAME/VERSION | secret reveal NAME | secret set NAME KEY < FILE")
 		}
 		var o spec.Object
 		if err := cli().Do(ctx, http.MethodGet, "/v1/objects/Secret/"+url.PathEscape(args[1])+"?reveal=1", nil, &o); err != nil {

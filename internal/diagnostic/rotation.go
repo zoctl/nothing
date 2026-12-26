@@ -40,6 +40,19 @@ func rotation(ctx context.Context, c *api.Client, name string) (Rotation, error)
 		return Rotation{}, errors.New("invalid secret metadata")
 	}
 	r := Rotation{Version: secret.Version, Updated: secret.Updated, Consumers: []Consumer{}}
+	for _, id := range slices.Sorted(maps.Keys(instances)) {
+		r.Consumers = append(r.Consumers, SecretConsumers(instances[id], name, r.Version)...)
+	}
+	return r, nil
+}
+
+// SecretConsumers uses the same launch and file references for the console
+// and the leader's count-only observer report.
+func SecretConsumers(in *spec.Instance, name string, version uint64) []Consumer {
+	if in.Status.Terminal() {
+		return nil
+	}
+	var consumers []Consumer
 	uses := func(t spec.Template) bool {
 		for _, ref := range t.Refs() {
 			if k, n, _, ok := spec.SourceOf(ref); ok && k == spec.KindSecret && n == name {
@@ -48,34 +61,28 @@ func rotation(ctx context.Context, c *api.Client, name string) (Rotation, error)
 		}
 		return false
 	}
-	for _, id := range slices.Sorted(maps.Keys(instances)) {
-		in := instances[id]
-		if in.Status.Terminal() {
-			continue
+	t := &in.Spec.Template
+	row := Consumer{Instance: in.Ref(), Node: in.Spec.Node}
+	// The agent expands shared env for every task before per-run overrides.
+	shared := uses(spec.Template{Env: t.Env})
+	add := func(task string, run spec.Run) {
+		if !shared && !uses(spec.Template{Run: run}) {
+			return
 		}
-		t := &in.Spec.Template
-		row := Consumer{Instance: in.Ref(), Node: in.Spec.Node}
-		// The agent expands shared env for every task before per-run overrides.
-		shared := uses(spec.Template{Env: t.Env})
-		add := func(task string, run spec.Run) {
-			if !shared && !uses(spec.Template{Run: run}) {
-				return
-			}
-			x := row
-			x.Task = task
-			x.Launch, x.Detail = launchVersion(in.Status.Tasks[task], name, r.Version)
-			r.Consumers = append(r.Consumers, x)
-		}
-		add("main", t.Run)
-		for _, side := range t.Sidecars {
-			add(side.Name, side.Run)
-		}
-		if uses(spec.Template{Files: t.Files}) {
-			row.Detail = "File reference; refresh and reload unverified"
-			r.Consumers = append(r.Consumers, row)
-		}
+		x := row
+		x.Task = task
+		x.Launch, x.Detail = launchVersion(in.Status.Tasks[task], name, version)
+		consumers = append(consumers, x)
 	}
-	return r, nil
+	add("main", t.Run)
+	for _, side := range t.Sidecars {
+		add(side.Name, side.Run)
+	}
+	if uses(spec.Template{Files: t.Files}) {
+		row.Detail = "File reference; refresh and reload unverified"
+		consumers = append(consumers, row)
+	}
+	return consumers
 }
 
 func launchVersion(s spec.TaskStatus, name string, current uint64) (uint64, string) {

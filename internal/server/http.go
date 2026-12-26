@@ -32,6 +32,7 @@ import (
 //	POST   /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}  a reviewed rollback
 //	POST   /v1/stage                        prepare a build Service or attach it as a canary
 //	GET    /v1/canary/{name}/{uid}/{generation}  check one staged Route on the leader
+//	GET    /v1/rotation/{name}/{version}     count task launches for one Secret version
 //	POST   /v1/nodes/{name}/spec             {"unschedulable":true,"drain":true}
 //	POST   /v1/nodes/{name}/gc               ?dry=1&older=24h: the node's gc, now (node.GCReport)
 //	POST   /v1/nodes/{name}/heartbeat        agents
@@ -134,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET "+upgradePath, s.onLeader(s.quorumRead(s.handleUpgradeStatus)))
 	mux.HandleFunc("GET /v1/canary/{name}/{uid}/{generation}", s.onLeader(s.quorumRead(s.handleCanaryCheck)))
+	mux.HandleFunc("GET /v1/rotation/{name}/{version}", s.onLeader(s.quorumRead(s.handleRotation)))
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/targets", s.handleTargets)
 	mux.HandleFunc("POST /v1/snapshot", s.handleOnlineSnapshot)

@@ -554,7 +554,7 @@ signed observer and promoter grants without checking roles, but reject
 isn't in Raft or backups. Install it before joining or recovering a server.
 
 ```text
-role watch read/status read/events read/upgrade/status
+role watch read/status read/events read/upgrade/status read/rotation/db
 role deploy read/canary/web promote/web rollback/service/web rollback/route/web deploy/blue/web
 role build run/build stage
 role hook push/build
@@ -570,7 +570,9 @@ bind oncall resize 2026-01-01T00:00:00Z
 
 A role is a limit, not a credential. For example, `release` still needs
 an observer token for a specific canary revision and a separate promoter
-token for each reviewed step. `admin/blue` requires a separate signed
+token for each reviewed step. `read/rotation/db` requires an observer token
+for [one version](cli.md#check-secret-rotation) of Secret/db. It doesn't
+allow reading the object. `admin/blue` requires a separate signed
 grant for `blue`, a configured namespace and `tuning.audit: true`.
 It permits repeated Service reads and applies, including arbitrary code
 that can use Secrets. Give it only to trusted administrators. No role

@@ -39,7 +39,7 @@ func ObserverToken(token, name string, ttl time.Duration, reads ...string) (stri
 		return signObserver(token, name, now.Unix(), now.Add(ttl).Unix()), nil
 	}
 	if !validObserverReads(reads) {
-		return "", errors.New("allow distinct reads from status, metrics, targets, events, upgrade/status and at most one canary/NAME/UID/GENERATION")
+		return "", errors.New("allow distinct reads from status, metrics, targets, events, upgrade/status and at most one pinned read: canary/NAME/UID/GENERATION or rotation/NAME/VERSION")
 	}
 	// Keep the TLS-only prefix. Older servers reject the suffix, and the
 	// signature binds it so stripping it can't grant the default reads.
@@ -48,15 +48,16 @@ func ObserverToken(token, name string, ttl time.Duration, reads ...string) (stri
 }
 
 func validObserverReads(reads []string) bool {
-	var canary bool
+	var pinned bool
 	for i, read := range reads {
 		switch read {
 		case "status", "metrics", "targets", "events", "upgrade/status":
 		default:
-			if _, err := api.ParseCanaryRead(read); err != nil || canary {
+			_, rotation := api.ParseRotationRead(read)
+			if _, err := api.ParseCanaryRead(read); pinned || (!rotation && err != nil) {
 				return false
 			}
-			canary = true
+			pinned = true
 		}
 		if slices.Contains(reads[:i], read) {
 			return false

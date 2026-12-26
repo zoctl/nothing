@@ -16,7 +16,7 @@ type leaderObserverKey struct{}
 type observerBearer string
 
 func leaderObserverPath(path string) bool {
-	return path == upgradePath || strings.HasPrefix(path, "/v1/canary/")
+	return path == upgradePath || strings.HasPrefix(path, "/v1/canary/") || strings.HasPrefix(path, "/v1/rotation/")
 }
 
 // A partitioned server can show a successful rollout long after the

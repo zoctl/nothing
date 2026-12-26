@@ -42,7 +42,7 @@ func TestOperatorRoles(t *testing.T) {
 			t.Fatalf("%s %s: HTTP %d want %d", action, resource, w.Code, code)
 		}
 	}
-	const good = "role release read/status read/events read/upgrade/status read/canary/web promote/web rollback/route/web rollback/service/web scale/blue/web deploy/blue/web stage run/build\n" + opsBinding
+	const good = "role release read/status read/events read/upgrade/status read/canary/web read/rotation/db promote/web rollback/route/web rollback/service/web scale/blue/web deploy/blue/web stage run/build\n" + opsBinding
 	replaceWorkerKeys(t, file, good)
 	observer, err := ObserverToken(tok, "ops", time.Minute, "status", "events", "metrics", "canary/web/1/2", "upgrade/status")
 	if err != nil {
@@ -57,6 +57,15 @@ func TestOperatorRoles(t *testing.T) {
 	}
 	probe("get", "metrics", observer, false)
 	probe("get", "canary/web/1/3", observer, false)
+	for _, read := range []string{"rotation/db/7", "rotation/other/7"} {
+		cred, err := ObserverToken(tok, "ops", time.Minute, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe("get", read, cred, read == "rotation/db/7")
+		probe("get", "rotation/db/8", cred, false)
+		probe("reveal", "secret/db", cred, false)
+	}
 	probe("get", "status", other, false)
 	for _, tc := range []struct {
 		action, resource string
@@ -87,7 +96,7 @@ func TestOperatorRoles(t *testing.T) {
 	replaceWorkerKeys(t, file, strings.Replace(good, "2020-", "2099-", 1))
 	probe("get", "status", second, false)
 	for _, bad := range []string{
-		"role", "role duplicate read/status read/status", "role second read/canary/web/1/3",
+		"role", "role duplicate read/status read/status", "role second read/canary/web/1/3", "role second read/rotation/db/1",
 		"role all *", "role other apply/web", "role release read/events", opsBinding,
 		"bind person unknown 2020-01-01T00:00:00Z", "bind invalid release 2020-01-01T00:00:00.1Z",
 		"revoke invalid", "deny ops",

@@ -248,6 +248,10 @@ can drop the field. Without a report, a running task's version is unknown.
   or whether the application reloaded. Check the file's
   [`onChange`](objects.md) policy and the application before retiring a credential.
 
+To share only counts for a single version, delegate a [CLI rotation
+check](cli.md#check-secret-rotation). Unlike the console, it counts task
+reports from nodes without a fresh heartbeat as unknown.
+
 ## Simulate node loss
 
 From Overview or Nodes, choose Simulate node loss. The simulator never

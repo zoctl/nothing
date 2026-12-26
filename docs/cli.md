@@ -307,7 +307,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 
 | Action | Resource |
 | --- | --- |
-| `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION` or `KIND/NAME` |
+| `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION`, `rotation/NAME/VERSION` or `KIND/NAME` |
 | `admin` | `namespace/NAME` (Service administration with `-n`) |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (general apply) or `NAMESPACE/SERVICE/UID/VERSION/SHA256` ([one reviewed update](#delegate-one-service-update)) |
@@ -356,9 +356,48 @@ rollout without granting access to Node objects:
 )
 ```
 
-Use HTTPS for all servers. `observer mint`, `events`, `upgrade status`
-and [`canary check`](#check-a-canary) reject an empty `NOTHING_TOKEN`
-override and an unreadable or invalid configured CA.
+Use HTTPS for all servers. `observer mint`, `events`, `upgrade status`,
+[`canary check`](#check-a-canary) and `secret check` reject an empty
+`NOTHING_TOKEN` override and an unreadable or invalid configured CA.
+
+## Check Secret rotation
+
+`nothing secret check [-o json] NAME/VERSION` compares task launches with
+one Secret object version. Enable `reportSecretVersions` on the nodes
+[before launching the tasks](api.md#task-launch-versions). With the cluster
+token, review `version` in `nothing get secret db -o json` after a change.
+For example, for version 42:
+
+```sh
+nothing secret check db/42
+```
+
+To delegate just this check, capture a short-lived credential privately:
+
+```sh
+observer=$(nothing observer mint -allow rotation/db/42 -ttl 10m on-call)
+```
+
+Give the checker only that credential as `NOTHING_TOKEN`, the CA and HTTPS
+addresses. If [operator roles](cluster.md#operator-roles) are enabled,
+`on-call` needs `read/rotation/db`.
+
+```sh
+nothing auth can-i get rotation/db/42 && nothing secret check -o json db/42
+```
+
+The leader counts references in nonterminal Instances, including sidecars.
+`current` and `earlier` count tasks reported running with the requested or
+an older version. `unknown` includes tasks not running, missing or newer
+launch versions and nodes without a fresh heartbeat this term. `files`
+counts Instances with file references, not individual files.
+
+The check succeeds only with at least one current task and all other counts
+zero. A new Secret version needs a new check and grant. The check doesn't
+restart tasks or prove the application used a value. Reports can lag, a
+change to an unrelated key can leave a task on an earlier version, and
+file reloads aren't verified. Inspect the [console report](web.md#check-secret-rotation)
+and check the application before retiring credentials.
 
 ## Scheduling history
 
