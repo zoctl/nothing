@@ -32,6 +32,32 @@ func (a *Agent) confirmTrial(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	var view supervisorView
+	if err := a.inspectSupervisor(ctx, &view); err != nil {
+		return err
+	}
+	if len(view.live) != 0 {
+		return errors.New("unfinished or lost assignment")
+	}
+	if err := a.cg.checkEmpty(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.cfg.AcceptTrial(ctx)
+}
+
+type supervisorView struct {
+	index uint64
+	floor uint64 // include writes that raced the watch index
+	node  *spec.Node
+	live  []*spec.Instance
+}
+
+// Both a trial and a handoff need a full leader response, not the
+// supervisor's cached assignments or a follower's view.
+func (a *Agent) inspectSupervisor(ctx context.Context, view *supervisorView) error {
 	var raw json.RawMessage
 	if err := a.cfg.API.DoWithin(ctx, 5*time.Second, http.MethodGet, watchPath+"&index=0&bootstrap=1", nil, &raw); err != nil {
 		return errors.New("leader watch unavailable")
@@ -40,18 +66,19 @@ func (a *Agent) confirmTrial(ctx context.Context) error {
 	if json.Unmarshal(raw, &w) != nil || w.Index == 0 || w.Unchanged || w.Delta || len(w.Live) != 0 {
 		return errors.New("expected a full leader watch")
 	}
-	var found bool
+	view.index, view.floor = w.Index, w.Index
 	for _, o := range w.Objects {
 		if o == nil || o.Name == "" || o.UID == 0 || o.Version == 0 {
 			return errors.New("invalid watch object")
 		}
+		view.floor = max(view.floor, o.Version)
 		switch o.Kind {
 		case spec.KindNode:
 			if o.Name != a.cfg.Name {
 				continue
 			}
 			n, err := spec.Decode[spec.NodeSpec, spec.NodeStatus](o)
-			if err != nil || found || !n.Spec.Unschedulable || n.Status.Address != a.cfg.Address {
+			if err != nil || view.node != nil || !n.Spec.Unschedulable || n.Status.Address != a.cfg.Address {
 				return errors.New("expected one cordoned node at this address")
 			}
 			runtimes := a.RuntimeNames()
@@ -63,27 +90,21 @@ func (a *Agent) confirmTrial(ctx context.Context) error {
 					return errors.New("previous runtime unavailable")
 				}
 			}
-			found = true
+			view.node = n
 		case spec.KindInstance:
 			in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
 			if err != nil || in.Spec.Node == "" {
 				return errors.New("invalid watched instance")
 			}
 			if in.Spec.Node == a.cfg.Name && (!in.Status.Terminal() || in.Status.Phase == spec.PhaseLost) {
-				return errors.New("unfinished or lost assignment")
+				view.live = append(view.live, in)
 			}
 		}
 	}
-	if !found {
+	if view.node == nil {
 		return errors.New("node missing from leader watch")
 	}
-	if err := a.cg.checkEmpty(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return a.cfg.AcceptTrial(ctx)
+	return ctx.Err()
 }
 
 // upgradeIdle runs only on the watch goroutine, between syncs. Returning
@@ -150,6 +171,9 @@ func (a *Agent) upgradeCgroupEmpty() bool {
 func (a *Agent) upgradeState() spec.IdleUpgrade {
 	if a.cfg.ControlVersion == "" {
 		return ""
+	}
+	if a.cfg.Handoff != nil {
+		return spec.UpgradeHandoff
 	}
 	if a.cfg.UpgradeIdle == nil {
 		return spec.UpgradeManual

@@ -37,6 +37,19 @@ TLS metadata. It doesn't test disks failing mid-write, volumes or fencing.
 Unlike this test, [snapshot drill and recover](cli.md#isolated-recovery)
 never start workloads from a backup.
 
+`go test -race ./internal/node ./internal/agent ./cmd/nothing -run Handoff`
+checks the [supervisor handoff](cluster.md#hand-off-one-running-service).
+The node test signals the supervisor helper during a watch, replaces the
+helper with exec and checks the same child's logs, exit, restart and stop.
+It uses an in-memory leader and tests the agent's descriptor protocol
+separately. To use real placement and a user change instead of a simulated
+cgroup, run as root **only in a disposable Linux environment** with a
+writable cgroup v2 mount, `clone3`, `/bin/sh`, `mkfifo` and `nobody`:
+
+```sh
+NOTHING_TEST_HANDOFF_CGROUP=1 go test ./internal/node -run '^TestChildHandoff$' -count=1
+```
+
 Nightly CI repeats the Raft, supervisor, scheduler and end-to-end suites
 five times with `-race -shuffle=on`. Use the seed printed by `go test` in
 `-shuffle=SEED` to repeat a test order. No live cluster is involved.

@@ -154,7 +154,7 @@ func RunTrial(ctx context.Context, dir, config, version string) error {
 		}
 		log.Printf("accepted supervisor slot %s", version)
 		return nil
-	})
+	}, nil)
 }
 
 func acceptSlot(ctx context.Context, dir string, self os.FileInfo) error {

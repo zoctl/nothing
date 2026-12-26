@@ -1,0 +1,135 @@
+package agent
+
+import (
+	"errors"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/zoctl/nothing/internal/node"
+)
+
+func TestHandoffConfig(t *testing.T) {
+	ca := write(t, "ca", "first")
+	c := Config{TLS: &TLS{CA: ca}, Token: "fixture", RequireEmptyCgroup: true, Runtimes: []string{"exec"}, DNS: &Listen{Listen: "off"}}
+	id, err := handoffConfig(&c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.TLS = nil },
+		func(c *Config) { c.TLS = &TLS{CA: ca, Plain: true} },
+		func(c *Config) { c.RequireEmptyCgroup = false },
+		func(c *Config) { c.Runtimes = nil },
+		func(c *Config) { c.Runtimes = []string{"exec", "containerd"} },
+		func(c *Config) { c.DNS = nil },
+		func(c *Config) { c.Ingress = &Listen{} },
+		func(c *Config) { c.TCPRoutes = []TCPRoute{{}} },
+	} {
+		bad := c
+		change(&bad)
+		if _, err := handoffConfig(&bad); err == nil {
+			t.Fatal("accepted incompatible configuration")
+		}
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.Token += "2" },
+		func(c *Config) { c.Name = "other" },
+		func(c *Config) { c.TLS = &TLS{CA: write(t, "ca", "second")} },
+	} {
+		changed := c
+		change(&changed)
+		if got, err := handoffConfig(&changed); err != nil || got == id {
+			t.Fatal("config change missed")
+		}
+	}
+	if err := os.WriteFile(ca, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := handoffConfig(&c); err != nil || got == id {
+		t.Fatal("CA replacement missed")
+	}
+}
+
+func TestHandoffTarget(t *testing.T) {
+	control := write(t, "version", "v2")
+	old, err := os.Stat(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := write(t, "image", "new")
+	if err := os.Chmod(name, 0700); err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer image.Close()
+	fi, err := image.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stamp := range []string{"", handoffStamp(old, "v2"), handoffStamp(fi, "v1"), binaryStamp(fi, "v2"), handoffStamp(fi, "v2")} {
+		if err := os.WriteFile(control+".handoff", []byte(stamp), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := handoffTarget(image, old, "v1", control)
+		if stamp == handoffStamp(fi, "v2") {
+			if err != nil || got != stamp {
+				t.Fatal("target refused", err)
+			}
+		} else if err == nil {
+			t.Fatal("wrong image accepted")
+		}
+	}
+	if _, err := handoffTarget(image, fi, "v1", control); err == nil {
+		t.Fatal("same image")
+	}
+	if _, err := handoffTarget(image, old, "v2", control); err == nil {
+		t.Fatal("same version")
+	}
+}
+
+func TestHandoffPipe(t *testing.T) {
+	for _, pair := range []string{"", "1:3", "4:4", "5:", "a:b"} {
+		if _, err := readHandoff(pair); err == nil {
+			t.Fatal(pair)
+		}
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	out := int(r.Fd())
+	x := handoffState{Parent: os.Getpid(), Service: "web", Stamp: "v2", Child: node.Transfer{PID: 42, PassOutput: func(pass func(int) error) error { return pass(out) }}}
+	x.Config[0] = 9
+	err = x.pass(func(pair string) error {
+		// readHandoff takes ownership, so read a separate duplicate in this process.
+		left, right, _ := strings.Cut(pair, ":")
+		fd, _ := strconv.Atoi(left)
+		dup, err := syscall.Dup(fd)
+		if err != nil {
+			return err
+		}
+		got, err := readHandoff(strconv.Itoa(dup) + ":" + right)
+		if err != nil {
+			return err
+		}
+		if got.Parent != x.Parent || got.Config != x.Config || got.Service != x.Service || got.Child.PID != 42 || got.Child.FD != out {
+			t.Fatal("state changed")
+		}
+		return syscall.ENOENT
+	})
+	if !errors.Is(err, syscall.ENOENT) {
+		t.Fatal(err)
+	}
+	x.Service = strings.Repeat("x", handoffLimit)
+	if x.pass(func(string) error { return nil }) == nil {
+		t.Fatal("oversized state")
+	}
+}

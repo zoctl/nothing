@@ -559,8 +559,10 @@ change can cause [Pool growth](pools.md#growth-limits).
 drain or restart anything. `CONTROL`, `SUPERVISOR` and `INSTALLED` are the
 last reported versions. `-` means unknown. `versions match` compares
 labels on one ready node, not checksums, cluster health or a desired tag.
-`IDLE UPGRADE` is the split supervisor's last local check, or `manual`
-when [idle upgrades](cluster.md#upgrade-an-idle-supervisor) are off.
+`IDLE UPGRADE` is the split supervisor's last [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
+check. With automatic upgrades off it reports `manual`, or `handoff` when
+[manual handoff](cluster.md#hand-off-one-running-service) is configured.
+That doesn't mean the running process qualifies for handoff.
 Older nodes and standalone agents don't report that field. With
 [supervisor slots](cluster.md#try-a-supervisor-once), `INSTALLED` refers
 to the executing slot, not the launcher or a staged candidate. Check the

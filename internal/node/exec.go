@@ -98,14 +98,28 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 		if err != nil {
 			return nil, err
 		}
-		uid, _ := strconv.ParseUint(u.Uid, 10, 32)
-		gid, _ := strconv.ParseUint(u.Gid, 10, 32)
+		uid, uidErr := strconv.ParseUint(u.Uid, 10, 32)
+		gid, gidErr := strconv.ParseUint(u.Gid, 10, 32)
+		if l.transfer && (uidErr != nil || gidErr != nil || uid == 0 || gid == 0) {
+			return nil, fmt.Errorf("supervisor handoff needs an unprivileged user and group")
+		}
 		if uint64(os.Getuid()) != uid {
 			cred = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
-			chownTree(l.Dir, int(uid), int(gid))
-			chownWorkspace(l, int(uid), int(gid))
+			if l.transfer {
+				// No rendered or fetched files. Never walk a writable tree
+				// on restart: the run could have renamed its log directory.
+				if err := os.Chown(l.Dir, int(uid), int(gid)); err != nil {
+					return nil, err
+				}
+			} else {
+				chownTree(l.Dir, int(uid), int(gid))
+				chownWorkspace(l, int(uid), int(gid))
+			}
 		}
 		env["HOME"], env["USER"] = u.HomeDir, u.Username
+	}
+	if l.transfer && cred == nil {
+		return nil, fmt.Errorf("supervisor handoff needs a separate user")
 	}
 	commandFor := func() *exec.Cmd {
 		cmd := exec.Command(command, l.Args[1:]...)
@@ -123,6 +137,21 @@ func (execRuntime) Start(l *launch) (*handle, error) {
 		}
 		leaf = f
 		defer leaf.Close()
+	}
+	if l.transfer {
+		cmd := commandFor()
+		if leaf == nil || !intoCgroup(cmd.SysProcAttr, leaf) {
+			if leaf != nil {
+				cg.remove(l.ID)
+			}
+			return nil, fmt.Errorf("supervisor handoff needs direct cgroup placement")
+		}
+		h, err := startChild(cmd, l)
+		if err != nil {
+			cg.remove(l.ID)
+			return nil, fmt.Errorf("handoff: start in cgroup: %w", err)
+		}
+		return h, nil
 	}
 	pidFile := filepath.Join(l.Dir, "."+l.ID+".pid")
 	signal := func(cmd *exec.Cmd, sig syscall.Signal) error { return syscall.Kill(-cmd.Process.Pid, sig) }

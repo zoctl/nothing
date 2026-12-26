@@ -47,6 +47,7 @@ type launch struct {
 	// CPU and Memory are the instance's caps, in millicores and MiB, 0
 	// for none, for a runtime that takes them itself (Apple's container).
 	CPU, Memory    int
+	transfer       bool              // retain the log pipe for planned supervisor re-exec
 	secretVersions map[string]uint64 // immutable after expansion, not part of the restart signature
 }
 
@@ -74,6 +75,7 @@ type Runtime interface {
 }
 
 type handle struct {
+	output *childOutput
 	cmd    *exec.Cmd
 	exited chan struct{}
 	code   int

@@ -41,6 +41,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
 
   nothing agent [-config FILE] [-part control|supervisor]   run this node's agent
   nothing agent -part supervisor -slots DIR [-config FILE]  start a pinned Linux supervisor
+  nothing agent -part supervisor -handoff SERVICE [-config FILE]  allow a Linux exec handoff
   nothing apply [-dry] -f FILE|DIR|-...  create or change what the YAML describes
   nothing check -f FILE|DIR|-...         check YAML without a cluster
   nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
@@ -195,16 +196,27 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		part := fs.String("part", "", "control or supervisor (default: both)")
 		slots := fs.String("slots", "", "private Linux supervisor slot directory")
 		trial := fs.String("trial", "", "internal: confirm a one-shot supervisor trial")
+		handoff := fs.String("handoff", "", "enable planned supervisor handoff for one exec Service")
+		inherit := fs.String("inherit", "", "internal: inherited supervisor descriptors")
 		fs.Parse(args)
 		if fs.NArg() != 0 {
 			return errors.New("agent takes flags only")
 		}
 		var slotFlags int
+		var transferring, inheriting bool
 		fs.Visit(func(f *flag.Flag) {
+			transferring = transferring || f.Name == "handoff"
+			inheriting = inheriting || f.Name == "inherit"
 			if f.Name == "slots" || f.Name == "trial" {
 				slotFlags++
 			}
 		})
+		if transferring || inheriting {
+			if *part != "supervisor" || slotFlags != 0 || spec.ValidName(*handoff, 50) != nil || inheriting && *inherit == "" {
+				return errors.New("use -handoff SERVICE only with -part supervisor and without slots or trial")
+			}
+			return agent.RunHandoff(ctx, *path, version, *handoff, *inherit)
+		}
 		if slotFlags != 0 {
 			if *part != "supervisor" || slotFlags != 1 || (*slots == "" && *trial == "") {
 				return errors.New("use -slots DIR only with -part supervisor and without -trial")

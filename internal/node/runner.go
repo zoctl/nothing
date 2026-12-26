@@ -25,12 +25,13 @@ import (
 // runner runs one instance: its files, fetches, main run and sidecars,
 // restarts and probes, and reports its status.
 type runner struct {
-	a    *Agent
-	name string
-	uid  uint64
-	gen  uint64 // the generation of the template it runs
-	dir  string
-	done chan struct{}
+	a        *Agent
+	name     string
+	uid      uint64
+	gen      uint64 // the generation of the template it runs
+	transfer bool   // decided from the launch template, not later watches
+	dir      string
+	done     chan struct{}
 
 	mu         sync.Mutex
 	in         *spec.Instance // latest from the servers
@@ -61,6 +62,7 @@ type task struct {
 
 	mu         sync.Mutex
 	h          *handle
+	started    time.Time // ties the handle to the reported start across handoff
 	restarting bool
 	why        string // what the restart under way is for
 	ended      bool   // stopAll has been: a run started after it is stopped at once
@@ -95,8 +97,9 @@ func newRunner(a *Agent, in *spec.Instance) *runner {
 		status.Tasks[name] = ts
 	}
 	return &runner{a: a, name: in.Name, uid: in.UID, gen: in.Spec.Generation, in: in, status: status,
-		dir:  filepath.Join(a.cfg.DataDir, "instances", in.Name),
-		done: make(chan struct{}), stopped: make(chan struct{}), reload: make(chan struct{}, 1),
+		transfer: a.cfg.Handoff.accepts(in),
+		dir:      filepath.Join(a.cfg.DataDir, "instances", in.Name),
+		done:     make(chan struct{}), stopped: make(chan struct{}), reload: make(chan struct{}, 1),
 		tasks: map[string]*task{}, files: map[string]string{}, images: map[string]bool{}}
 }
 
@@ -222,7 +225,7 @@ func (r *runner) refresh() {
 func (r *runner) set(f func(*spec.InstanceStatus)) {
 	r.mu.Lock()
 	f(&r.status)
-	if r.leaving {
+	if r.leaving || r.transfer && r.status.Tasks["main"].State != "running" {
 		r.status.Ready, r.status.Roles, r.status.ReadySince = false, nil, time.Time{}
 	}
 	st := r.status
@@ -257,6 +260,14 @@ func (r *runner) run(ctx context.Context) {
 	}()
 	in := r.instance()
 	t := &in.Spec.Template
+	if main := r.tasks["main"]; main != nil {
+		// The previous image handed us a live task. Don't prepare its
+		// directory, clear readiness or start a second copy.
+		defer main.log.Close()
+		defer r.cg.close()
+		r.supervise(ctx, in)
+		return
+	}
 	if b, _ := os.ReadFile(filepath.Join(r.dir, ".uid")); strings.TrimSpace(string(b)) != strconv.FormatUint(r.uid, 10) {
 		os.RemoveAll(r.dir) // another instance under the same name
 	}
@@ -289,6 +300,13 @@ func (r *runner) run(ctx context.Context) {
 		// stops: ready, and in roles only a probe that had put them
 		// there would take out again.
 		s.Ready, s.Roles = false, nil
+		if r.transfer {
+			// A cold start has no inherited handle. Even a probe passing
+			// on a reused port can't confirm a launch that hasn't happened.
+			main := s.Tasks["main"]
+			main.State = "waiting"
+			s.Tasks = map[string]spec.TaskStatus{"main": main}
+		}
 	})
 
 	// Get ready: runtimes, downloads, images and files, retrying while
@@ -332,7 +350,13 @@ func (r *runner) run(ctx context.Context) {
 	}()
 	for _, x := range runs {
 		rt := r.a.runtimeFor(x.run)
-		log, err := newRotator(filepath.Join(r.dir, ".logs", x.name+".log"), r.a.cfg.LogMax)
+		var log *rotator
+		var err error
+		if r.transfer {
+			log, err = handoffLog(r.dir, r.a.cfg.LogMax, nil)
+		} else {
+			log, err = newRotator(filepath.Join(r.dir, ".logs", x.name+".log"), r.a.cfg.LogMax)
+		}
 		if err != nil {
 			r.finish(spec.PhaseFailed, -1, err.Error())
 			return
@@ -362,6 +386,11 @@ func (r *runner) run(ctx context.Context) {
 			s.ReadySince = time.Now()
 		}
 	})
+	r.supervise(ctx, in)
+}
+
+func (r *runner) supervise(ctx context.Context, in *spec.Instance) {
+	t := &in.Spec.Template
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	exits := make(chan exit, len(r.tasks))
@@ -782,6 +811,7 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	}
 	l := &launch{ID: "nothing-" + in.Name + "-" + tk.name, Args: args, Image: tk.run.Image, Exec: tk.run.Exec != "", Env: env, Dir: r.dir,
 		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log, Cgroup: r.cg}
+	l.transfer = r.transfer
 	if len(record) > 0 && len(record) <= maxLaunchSecrets {
 		l.secretVersions = record
 	}
@@ -824,61 +854,71 @@ func envName(s string) string {
 func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits chan<- exit) {
 	backoff := time.Second
 	for ctx.Err() == nil && !r.isStopped() {
-		l, err := r.launchFor(in, tk)
-		var h *handle
-		ooms := r.cg.ooms()
-		if err == nil {
-			tk.mu.Lock()
-			tk.sig = l.signature()
-			tk.mu.Unlock()
-			tk.rt.Cleanup(l.ID, r.dir)
-			if r.isStopped() {
-				return
-			}
-			h, err = tk.rt.Start(l)
-		}
-		if err != nil {
-			r.setTask(tk.name, func(ts *spec.TaskStatus) {
-				ts.State, ts.Message = "waiting", err.Error()
-				ts.SecretVersions = nil
-			})
-			r.set(func(s *spec.InstanceStatus) { s.Message = tk.name + ": " + err.Error() })
-			if in.Spec.Restart == spec.RestartNever && tk.name == "main" {
-				exits <- exit{tk.name, -1, err.Error()}
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(backoff*2, time.Minute)
-			continue
-		}
-		started := time.Now()
 		tk.mu.Lock()
-		if tk.ended {
-			// stopAll came while this was starting and found no run to
-			// end: this one would outlive the instance.
-			tk.mu.Unlock()
-			sig, timeout := stopPolicy(in)
-			r.end(tk.name, h, sig, timeout)
-			return
-		}
-		tk.h, tk.restarting = h, false
+		h := tk.h // non-nil on the first iteration after handoff
 		tk.mu.Unlock()
-		r.setTask(tk.name, func(ts *spec.TaskStatus) {
-			ts.State, ts.Started, ts.Message = "running", started, ""
-			ts.SecretVersions = l.secretVersions
-		})
-		// Started at last: its earlier failure to start is no longer news
-		// (a ready instance kept "main: fork/exec ...: no such file" once
-		// the binary was back).
-		r.set(func(s *spec.InstanceStatus) {
-			if strings.HasPrefix(s.Message, tk.name+": ") {
-				s.Message = ""
+		ooms := r.cg.ooms()
+		started := in.Status.Tasks[tk.name].Started
+		if h == nil {
+			l, err := r.launchFor(in, tk)
+			if err == nil {
+				tk.mu.Lock()
+				tk.sig = l.signature()
+				tk.mu.Unlock()
+				if !l.transfer {
+					tk.rt.Cleanup(l.ID, r.dir)
+				}
+				if r.isStopped() {
+					return
+				}
+				h, err = tk.rt.Start(l)
 			}
-		})
+			if err != nil {
+				r.setTask(tk.name, func(ts *spec.TaskStatus) {
+					ts.State, ts.Message = "waiting", err.Error()
+					ts.SecretVersions = nil
+				})
+				r.set(func(s *spec.InstanceStatus) { s.Message = tk.name + ": " + err.Error() })
+				if in.Spec.Restart == spec.RestartNever && tk.name == "main" {
+					exits <- exit{tk.name, -1, err.Error()}
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				backoff = min(backoff*2, time.Minute)
+				continue
+			}
+			started = time.Now()
+			tk.mu.Lock()
+			if tk.ended {
+				// stopAll came while this was starting and found no run to
+				// end: this one would outlive the instance.
+				tk.mu.Unlock()
+				sig, timeout := stopPolicy(in)
+				r.end(tk.name, h, sig, timeout)
+				return
+			}
+			tk.h, tk.started, tk.restarting = h, started, false
+			tk.mu.Unlock()
+			r.setTask(tk.name, func(ts *spec.TaskStatus) {
+				ts.State, ts.Started, ts.Message = "running", started, ""
+				ts.SecretVersions = l.secretVersions
+			})
+			// Started at last: its earlier failure to start is no longer news
+			// (a ready instance kept "main: fork/exec ...: no such file" once
+			// the binary was back).
+			r.set(func(s *spec.InstanceStatus) {
+				if r.transfer && in.Spec.Template.Ready == nil {
+					s.Ready, s.ReadySince = true, started
+				}
+				if strings.HasPrefix(s.Message, tk.name+": ") {
+					s.Message = ""
+				}
+			})
+		}
 		select {
 		case <-h.exited:
 		case <-ctx.Done():
@@ -951,11 +991,15 @@ func (r *runner) loop(ctx context.Context, in *spec.Instance, tk *task, exits ch
 // loop starts it again. A run already on its way out is left to it: a
 // second stop would only count its timeout twice.
 func (r *runner) restart(tk *task, in *spec.Instance, why string) {
+	r.restartLaunch(tk, in, why, time.Time{})
+}
+
+func (r *runner) restartLaunch(tk *task, in *spec.Instance, why string, start time.Time) {
 	tk.mu.Lock()
 	h := tk.h
 	// A probe or render can finish after withdrawal. Check under the
 	// same lock waitDrain takes to see whether a restart is underway.
-	if h == nil || tk.restarting || r.isStopped() {
+	if h == nil || tk.restarting || r.isStopped() || !start.IsZero() && start != tk.started {
 		tk.mu.Unlock()
 		return
 	}
@@ -1046,7 +1090,24 @@ func (r *runner) probe(ctx context.Context, in *spec.Instance, p *spec.Probe, re
 	fails, passes := 0, 0
 	tick := time.NewTicker(max(p.Every.D(), 100*time.Millisecond))
 	defer tick.Stop()
+	var start time.Time
 	for {
+		if r.transfer {
+			r.mu.Lock()
+			main := r.status.Tasks["main"]
+			r.mu.Unlock()
+			if main.State != "running" {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					continue
+				}
+			}
+			if start != main.Started {
+				start, passes, fails = main.Started, 0, 0
+			}
+		}
 		err := r.a.cfg.Check(ctx, p, r.a.cfg.IP, port)
 		if ctx.Err() != nil || r.isStopped() {
 			return
@@ -1059,6 +1120,9 @@ func (r *runner) probe(ctx context.Context, in *spec.Instance, p *spec.Probe, re
 		switch {
 		case ready && err == nil && passes == 1:
 			r.set(func(s *spec.InstanceStatus) {
+				if r.transfer && start != s.Tasks["main"].Started {
+					return
+				}
 				if !s.Ready {
 					s.Ready, s.ReadySince = true, time.Now()
 				}
@@ -1067,12 +1131,22 @@ func (r *runner) probe(ctx context.Context, in *spec.Instance, p *spec.Probe, re
 					s.Message = ""
 				}
 			})
-		case ready && err != nil && fails == p.Failures:
-			r.set(func(s *spec.InstanceStatus) { s.Ready, s.Message = false, "not ready: "+err.Error() })
-		case !ready && err != nil && fails == p.Failures:
-			r.set(func(s *spec.InstanceStatus) { s.Message = "not alive: " + err.Error() + "; restarting" })
+		case err != nil && fails == p.Failures:
+			r.set(func(s *spec.InstanceStatus) {
+				if r.transfer && start != s.Tasks["main"].Started {
+					return
+				}
+				if ready {
+					s.Ready, s.Message = false, "not ready: "+err.Error()
+				} else {
+					s.Message = "not alive: " + err.Error() + "; restarting"
+				}
+			})
+			if ready {
+				break
+			}
 			for _, tk := range r.tasks {
-				r.restart(tk, in, "not alive: "+err.Error())
+				r.restartLaunch(tk, in, "not alive: "+err.Error(), start)
 			}
 			fails = 0
 			// Give it its grace again.

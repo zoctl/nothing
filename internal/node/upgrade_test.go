@@ -30,6 +30,17 @@ func upgradeAgent(t *testing.T, h http.Handler) *Agent {
 	})
 }
 
+func TestHandoffHeartbeat(t *testing.T) {
+	a := upgradeAgent(t, nil)
+	a.cfg.UpgradeIdle = nil
+	if got := a.heartbeat().Status.IdleUpgrade; got != spec.UpgradeManual {
+		t.Fatal(got)
+	}
+	a.cfg.Handoff = &Handoff{Service: "web"}
+	if got := a.heartbeat().Status.IdleUpgrade; got != spec.UpgradeHandoff {
+		t.Fatal(got)
+	}
+}
 func TestUpgradeIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var watches, asks int

@@ -486,10 +486,10 @@ func Run(ctx context.Context, c *Config, version string) error {
 // RunPart lets systemd keep the workload supervisor running across changes
 // to the API, Raft and controllers. Standalone agents still run both.
 func RunPart(ctx context.Context, c *Config, version, part string) error {
-	return runPart(ctx, c, version, part, nil)
+	return runPart(ctx, c, version, part, nil, nil)
 }
 
-func runPart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error) error {
+func runPart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff) error {
 	if part != "" && part != "control" && part != "supervisor" {
 		return fmt.Errorf("unknown agent part %q", part)
 	}
@@ -596,6 +596,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			RequireEmptyCgroup:   c.RequireEmptyCgroup,
 			ReportSecretVersions: c.ReportSecretVersions,
 			AcceptTrial:          acceptTrial,
+			Handoff:              handoff,
 		}
 		if c.Cgroup == "off" {
 			ncfg.Cgroup = ""
@@ -725,6 +726,10 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			defer os.Remove(controlVersion + ".id")
 			if err := os.WriteFile(controlVersion+".pid", []byte(fmt.Sprint(os.Getpid())), 0600); err == nil {
 				defer os.Remove(controlVersion + ".pid")
+				// An older control can report a version but not accept the handoff flags.
+				if err := os.WriteFile(controlVersion+".handoff", []byte(handoffStamp(fi, version)), 0600); err == nil {
+					defer os.Remove(controlVersion + ".handoff")
+				}
 			}
 		}
 	}

@@ -90,8 +90,9 @@ On Linux, set `requireEmptyCgroup: true` in `agent.yaml` to require a
 working cgroup v2 setup. Don't combine it with `cgroup: off`. Upgrade
 both parts before adding the key: older versions reject unknown fields.
 
-Except during a [trial](#try-a-supervisor-once), the supervisor still
-tries to stop leftover runs on startup. After that
+Except during a [trial](#try-a-supervisor-once) or an incoming
+[handoff](#hand-off-one-running-service), the supervisor still tries to
+stop leftover runs on startup. After that
 sweep it requires `populated 0` in the node's `cgroup.events` before the
 first heartbeat, assignment watch or offline start. If the subtree is
 still populated or the check fails, the supervisor exits with an error.
@@ -140,6 +141,74 @@ settings-only change still needs a manual restart.
 See [`nothing upgrade status`](cli.md#upgrade-status) for the versions and
 last reported wait on each node. The optional Node status field
 `idleUpgrade` comes from the supervisor, not the control process.
+
+## Hand off one running Service
+
+On a dedicated Linux split node, `-handoff web` lets the supervisor
+replace itself while keeping one `web` process. It stays the parent, with
+the same PID and the same pipe for stdout and stderr. This is a planned
+upgrade, not crash recovery. Try it on a disposable node first.
+
+Set up the node **before** placing the Service. Use a root supervisor,
+cluster TLS without `plain` and the full node credential. Set
+`requireEmptyCgroup: true`, `runtimes: [exec]` and `dns: {listen: "off"}`.
+Omit `ingress` and `tcpRoutes`. Don't enable idle upgrades, slots or
+socket activation. The package defaults don't qualify. Use a
+`nothing-supervisor.service` drop-in:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/nothing agent -part supervisor -config /etc/nothing/agent.yaml -handoff web
+```
+
+Reload systemd and start the supervisor on the empty node. This mode
+uses leader watches even after startup. Run a single foreground `exec`
+process with an explicit non-root `user` and non-root primary group. It
+must start directly in its cgroup v2 leaf (`clone3`); there's no fallback
+to moving it later. The supervisor owns `.logs` (0700), signals the main
+process and cleans up the leaf after exit. Use a fresh instance, not a
+work directory with logs owned by the workload.
+
+Use an always-restarting Service without sidecars, images, fetches,
+files, volumes, roles, workspace, deadline, preview, offline start or
+partition policy. Don't use `${...}` references, even for ports. The
+process can read `PORT_<NAME>` from its environment. Other unfinished
+assignments prevent a handoff. The flag doesn't reserve the node or block
+scheduling.
+
+1. `nothing node cordon NODE` (don't drain). Wait for one ready instance,
+   no other unfinished or lost assignments, no offline plan and no pending
+   reports. Record the child PID, start time and restart count.
+2. Atomically replace the installed binary with a verified build of a
+   different version that supports handoff. Restart only `nothing.service`.
+   Keep the config, credentials, CA, user, data and cgroup paths unchanged.
+   Check control and installed versions with `nothing upgrade status`.
+   Confirm `IDLE UPGRADE` says `handoff` and check the running unit's
+   `-handoff` argument against the Service name.
+3. Once control is healthy, run
+   `systemctl kill --kill-whom=main --signal=SIGUSR2 nothing-supervisor.service`
+   once on the node. Don't send the signal to an ordinary supervisor or
+   repeat it during startup. Never supply `-inherit` yourself.
+4. Check `journalctl -u nothing-supervisor` for `supervisor handoff: resumed`,
+   the supervisor version, child PID, logs, readiness and restart count.
+   Only then run `nothing node uncordon NODE`.
+
+Both images ask the leader for a full view and check the cordon, node
+identity, assignment, task, log directory and single PID in the node's
+cgroup tree. Each check has a five-second context. These checks don't lock
+the cluster. Keep other changes off the node. Callbacks, probes and log
+copying pause during exec; a full pipe can block the child. Probe counters,
+grace periods and restart backoff start over.
+
+A refusal before exec leaves the old supervisor in charge. After exec
+there's no automatic rollback. A changed assignment, child exit or lost
+leader can make the new supervisor exit before it reports or sweeps. The
+child may survive outside the systemd unit or lose its output reader.
+`Restart=always` then starts a **cold** supervisor, which can kill the
+child in the startup sweep and relaunch it. Keep the node cordoned on
+failure. Check the journal and cgroup before intervening; don't start a
+second copy or assume the old process is fenced.
 
 ## Try a supervisor once
 

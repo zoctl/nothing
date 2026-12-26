@@ -53,6 +53,7 @@ type Config struct {
 	// UpgradeIdle is set only on a split supervisor managed by a restarter.
 	// It confirms that the local control process runs the installed file.
 	UpgradeIdle func() bool
+	Handoff     *Handoff // optional planned supervisor replacement with one exec child
 	// AcceptTrial commits the supervisor slot before any work starts.
 	AcceptTrial          func(context.Context) error
 	ReportSecretVersions bool
@@ -348,8 +349,14 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(a.cfg.DataDir, "instances"), 0o711); err != nil {
 		return err
 	}
-	// A trial must find an empty node, not kill processes to make it one.
-	if a.cfg.AcceptTrial != nil {
+	// Heartbeats must wait until a new image owns its inherited task.
+	runs, stopRuns := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRuns()
+	if h := a.cfg.Handoff; h != nil && h.Incoming != nil {
+		if err := a.adopt(ctx, runs, h.Incoming); err != nil {
+			return fmt.Errorf("supervisor handoff: %w", err)
+		}
+	} else if a.cfg.AcceptTrial != nil {
 		if err := a.confirmTrial(ctx); err != nil {
 			return fmt.Errorf("supervisor trial: %w", err)
 		}
@@ -365,9 +372,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	beat, stopBeat := context.WithCancel(context.WithoutCancel(ctx))
 	beats := make(chan struct{})
 	go func() { defer close(beats); a.heartbeats(beat) }()
-	// What the runs live by: it ends once the servers know.
-	runs, stopRuns := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopRuns()
 	var wg sync.WaitGroup
 	wg.Add(3)
 	// When the watch returns for an idle upgrade, stop the sender and GC
@@ -502,8 +506,8 @@ func (a *Agent) reclaim() {
 // left aside and the next server asked: taken, it would stop the
 // instances made since and start the ones stopped since. Only after
 // StaleFor of nothing newer is it believed, as a cluster that was set up
-// again. A local partition policy, single-holder DNS or TCP routing needs
-// reads instead: don't fall back to an older history, even after StaleFor.
+// again. A local partition policy, single-holder DNS, TCP routing or handoff
+// needs leader reads: don't fall back to an older history, even after StaleFor.
 func (a *Agent) watch(ctx, runs context.Context) {
 	var index, high uint64 // asked from; the last sync's
 	var stale time.Time    // since when the answers are older than high
@@ -511,6 +515,14 @@ func (a *Agent) watch(ctx, runs context.Context) {
 	var floor uint64 // unlike high this never falls on stale fallback
 	var refresh time.Duration
 	strictRouting := a.cfg.OnEndpoints != nil || a.cfg.Zone != nil && a.cfg.Zone.NeedsLeader()
+	var request <-chan os.Signal
+	if h := a.cfg.Handoff; h != nil {
+		request = h.Request
+		strictRouting = true // don't transfer a runner started from stale fallback
+		if h.Incoming != nil {
+			floor = h.Incoming.Index
+		}
+	}
 	cached := a.loadOffline()
 	// Only reconsider an upgrade after a successful watch. A resync from
 	// cache, a failed watch or a stale fallback doesn't qualify.
@@ -547,11 +559,16 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		if len(cached) > 0 {
 			timer = time.AfterFunc(4*time.Second, cancel)
 		}
+		var requested bool
 		woke := make(chan bool, 1)
 		go func() {
 			select {
 			case <-a.resync:
 				cancel()
+				woke <- true
+			case <-request:
+				cancel()
+				requested = true
 				woke <- true
 			case <-wctx.Done():
 				woke <- false
@@ -563,6 +580,13 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		}
 		cancel()
 		if <-woke && ctx.Err() == nil {
+			if requested {
+				index = 0 // even a refusal must return to a full leader watch
+				if err := a.handoff(ctx, floor); err != nil {
+					a.cfg.Logf("supervisor handoff: %v", err)
+				}
+				continue
+			}
 			if confirm {
 				index = 0 // a cached resync can't confirm a runner or a role
 			} else if high > 0 {
@@ -938,7 +962,12 @@ func (a *Agent) startRunner(ctx context.Context, in *spec.Instance, until time.T
 		}
 		ctx = a.guard(ctx, r, until)
 	}
-	a.runners[in.Name] = r
+	a.runRunner(ctx, r)
+}
+
+// runRunner registers either a new runner or an inherited one under a.mu.
+func (a *Agent) runRunner(ctx context.Context, r *runner) {
+	a.runners[r.name] = r
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
@@ -975,7 +1004,12 @@ func (a *Agent) report(name string, uid uint64, st spec.InstanceStatus) {
 		finished := r.status.Terminal()
 		// A concurrent probe may have copied task status before a restart.
 		// Don't put its old launch versions back after the new ones.
-		if a.cfg.ReportSecretVersions {
+		if r.transfer {
+			// A delayed report must not roll back the launch or readiness
+			// that both sides of a handoff compare with the leader.
+			st = r.status
+		}
+		if r.transfer || a.cfg.ReportSecretVersions {
 			st.Tasks = maps.Clone(r.status.Tasks)
 		}
 		r.mu.Unlock()

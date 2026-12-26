@@ -6,6 +6,7 @@ type IdleUpgrade string
 
 const (
 	UpgradeManual      IdleUpgrade = "manual"
+	UpgradeHandoff     IdleUpgrade = "handoff"
 	UpgradeEnabled     IdleUpgrade = "enabled"
 	UpgradeWatch       IdleUpgrade = "watch"
 	UpgradeAssignments IdleUpgrade = "assignments"
@@ -34,6 +35,8 @@ func UpgradeStatus(n *Node) string {
 		return "waiting: control version"
 	case s.Version == s.SupervisorVersion:
 		return "versions match"
+	case s.IdleUpgrade == UpgradeHandoff:
+		return "manual handoff configured"
 	case s.IdleUpgrade == UpgradeManual:
 		return "manual restart required"
 	case s.IdleUpgrade == "":

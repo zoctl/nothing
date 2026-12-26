@@ -23,6 +23,20 @@ func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
+func TestSupervisorHandoffFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"-handoff", "web"}, {"-part", "control", "-handoff", "web"},
+		{"-part", "supervisor", "-handoff="}, {"-part", "supervisor", "-handoff", "a/b"},
+		{"-part", "supervisor", "-inherit", "3:4"}, {"-part", "supervisor", "-handoff", "web", "-inherit="},
+		{"-part", "supervisor", "-handoff", "web", "-slots", "dir"}, {"-part", "supervisor", "-handoff", "web", "-trial", "dir"},
+	} {
+		err := dispatch(t.Context(), &bytes.Buffer{}, "agent", append([]string{"-config", "missing.yaml"}, args...))
+		if err == nil || !strings.Contains(err.Error(), "-handoff SERVICE") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
 func TestSupervisorSlotFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-slots", "dir"}, {"-part", "control", "-slots", "dir"},

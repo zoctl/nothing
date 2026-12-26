@@ -13,6 +13,8 @@ func TestUpgradeStatus(t *testing.T) {
 	check("supervisor differs, policy unknown")
 	n.Status.IdleUpgrade = UpgradeManual
 	check("manual restart required")
+	n.Status.IdleUpgrade = UpgradeHandoff
+	check("manual handoff configured")
 	n.Status.IdleUpgrade = UpgradeCgroup
 	check("waiting: cannot confirm empty node cgroup")
 	n.Status.IdleUpgrade = UpgradeCheck
