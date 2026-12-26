@@ -57,6 +57,7 @@ type Config struct {
 	Volumes           map[string]string `json:"volumes,omitempty"`
 	CPU               int               `json:"cpu,omitempty"`    // millicores to offer; all when 0
 	Memory            int               `json:"memory,omitempty"` // MiB to offer; all when 0
+	Pressure          map[string]int    `json:"pressure,omitempty"`
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
 	Cgroup               string `json:"cgroup,omitempty"`
@@ -170,6 +171,11 @@ func Parse(b []byte) (*Config, error) {
 }
 
 func (c *Config) fill() error {
+	for resource, percent := range c.Pressure {
+		if !slices.Contains(spec.PressureConditions, resource+"Pressure") || percent < 1 || percent > 100 {
+			return fmt.Errorf("pressure.%s: want cpu, memory, io or disk with a percentage from 1 to 100", resource)
+		}
+	}
 	if c.Name == "" {
 		h, err := os.Hostname()
 		if err != nil {
@@ -565,6 +571,7 @@ func RunPart(ctx context.Context, c *Config, version, part string) error {
 			Name: c.Name, IP: c.IP, Address: c.Advertise, Labels: c.Labels, Volumes: c.Volumes,
 			CPU: c.CPU, Memory: c.Memory, Version: version, DataDir: c.DataDir, API: apiClient,
 			Runtimes: rts, Zone: zone, Logf: logf, Cgroup: cmp.Or(c.Cgroup, "/nothing"),
+			Pressure:             c.Pressure,
 			RequireEmptyCgroup:   c.RequireEmptyCgroup,
 			ReportSecretVersions: c.ReportSecretVersions,
 		}

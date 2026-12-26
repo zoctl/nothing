@@ -485,6 +485,10 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
   against ordinary jobs. Stopping instances still hold resources. Stable
   ordinals keep their claims even on a missing node. The CLI uses its local
   clock for maintenance expiry. Free ports aren't a check of OS listeners.
+  `PRESSURE` shows the [last reported conditions](objects.md#node-pressure),
+  not raw utilization. `explain` and `resilience` use those same reports.
+  After an election the leader also waits for a new heartbeat, which these
+  commands can't see.
 - `dependencies service` lists Secret and Config names from template
   references, volume names, and Routes pointing to the service as primary
   or canary. It doesn't read those Secrets or Configs, check their keys,

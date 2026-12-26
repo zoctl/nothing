@@ -443,7 +443,14 @@ func (s *Server) tick(ctx context.Context) error {
 	if len(ops) == 0 {
 		return nil
 	}
-	r, err := s.apply(ctx, &store.Batch{Ops: ops, Atomic: v.Atomic})
+	b := &store.Batch{Ops: ops, Atomic: v.Atomic}
+	if len(v.PressureNodes) != 0 {
+		b.BeforeAppend = func() error { return s.checkPressure(v) }
+	}
+	r, err := s.apply(ctx, b)
+	if errors.Is(err, store.ErrConflict) {
+		return nil // rerun placement with the new heartbeat on the next tick
+	}
 	if err != nil {
 		return err
 	}
@@ -452,6 +459,20 @@ func (s *Server) tick(ctx context.Context) error {
 	for i, e := range r.Errors {
 		if e != "" && !strings.Contains(e, store.ErrConflict.Error()) {
 			s.cfg.Logf("controllers: %s: %s", opRef(ops[i]), e)
+		}
+	}
+	return nil
+}
+
+// Don't commit a placement (or the stops it allowed) on a stale reading.
+func (s *Server) checkPressure(v *ctrl.View) error {
+	if s.raft != nil && (v.LeaderTerm == 0 || v.LeaderTerm != s.raft.ReadyTerm()) {
+		return store.ErrConflict
+	}
+	for name, version := range v.PressureNodes {
+		n := s.store.Get(spec.KindNode, name)
+		if n == nil || n.Version != version || time.Since(v.Seen[name]) > v.TTL {
+			return store.ErrConflict
 		}
 	}
 	return nil

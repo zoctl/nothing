@@ -32,21 +32,31 @@ func schedulable(n *spec.Node) bool {
 // fits says why t can't go on n, or "" when it can, given what's already
 // there.
 func (v *View) fits(n *spec.Node, t *spec.Template) string {
-	return fitsOnNode(n, t, func() *held { return v.usage(n.Name) })
+	return v.fitsOnNode(n, t, func() *held { return v.usage(n.Name) })
+}
+
+func (v *View) pinPressure(node string, t *spec.Template) {
+	if len(t.Placement.Avoid) == 0 {
+		return
+	}
+	if v.PressureNodes == nil {
+		v.PressureNodes = make(map[string]uint64)
+	}
+	v.PressureNodes[node] = v.Nodes[node].Version
 }
 
 // Load rebalancing only knows the destination's usage. Leave moves that
 // require checking other nodes to place (including moves to preferred nodes).
-func fitsBeside(n *spec.Node, t *spec.Template, on func() *held) string {
+func (v *View) fitsBeside(n *spec.Node, t *spec.Template, on func() *held) string {
 	if t.Placement.FailureDomain != "" {
 		return "can't verify failure domain from one node"
 	}
-	return fitsOnNode(n, t, on)
+	return v.fitsOnNode(n, t, on)
 }
 
 // fitsOnNode checks local requirements. Ask what the instances hold only
 // when the node itself would do.
-func fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) string {
+func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) string {
 	if !schedulable(n) {
 		if !n.Status.Ready {
 			return "not ready"
@@ -58,6 +68,20 @@ func fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) string {
 	}
 	if key := t.Placement.FailureDomain; key != "" && NodeLabels(n)[key] == "" {
 		return "missing failure domain label " + key
+	}
+	for _, condition := range t.Placement.Avoid {
+		// Elections seed Seen from the store. Only an actual heartbeat
+		// confirms the last pressure reading. Offline reports have no clock.
+		if !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
+			return "waiting for pressure heartbeat"
+		}
+		switch n.Status.Pressure[condition] {
+		case "clear":
+		case "high":
+			return condition + " high"
+		default:
+			return condition + " unknown"
+		}
 	}
 	runs := []*spec.Run{&t.Run}
 	for i := range t.Sidecars {
@@ -236,7 +260,7 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
 		h := none
-		r := fitsOnNode(n, t, func() *held {
+		r := v.fitsOnNode(n, t, func() *held {
 			if on == nil {
 				on = make(map[string]*held, len(v.Nodes))
 				for _, in := range v.Instances {

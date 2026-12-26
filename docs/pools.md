@@ -10,6 +10,11 @@ A [maintenance reservation](objects.md#rolling-maintenance) keeps the
 node out of the idle count. Even after `drain` expires, the leader waits
 for the reservation to clear before removing it. Shrink operations where
 the cloud picks the machine wait for all reservations in that Pool.
+
+Work with [pressure requirements](objects.md#node-pressure) doesn't trigger
+Pool growth: a hypothetical machine can't report a clear reading. Keep a
+minimum or provision nodes separately if that work needs room.
+
 The keys sit in a Secret: `accessKeyId`, `secretAccessKey` (and
 `sessionToken`) for AWS, `key` (a service account's JSON key) for GCP.
 GCP can also take no Google key at all: `externalAccount`, an

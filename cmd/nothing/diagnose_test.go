@@ -12,7 +12,7 @@ import (
 
 func TestDiagnose(t *testing.T) {
 	r := doctorCluster()
-	r["/v1/objects/Node"] = `[{"kind":"Node","name":"b","status":{"ready":true,"runtimes":["exec"],"cpu":250}},
+	r["/v1/objects/Node"] = `[{"kind":"Node","name":"b","status":{"ready":true,"runtimes":["exec"],"cpu":250,"pressure":{"cpuPressure":"clear","ioPressure":"private-data","private-data":"high"}}},
  {"kind":"Node","name":"a","status":{"ready":true,"runtimes":["exec"],"cpu":1000}}]`
 	r["/v1/objects/Service"] = `[{"kind":"Service","name":"web","spec":{"run":{"exec":"private-data"},"resources":{"cpu":500},"placement":{"affinity":{"service":"app","mode":"near"}}},"status":{"message":"no node fits: private-data"}},
  {"kind":"Service","name":"db","spec":{"stable":true}}]`
@@ -25,7 +25,7 @@ func TestDiagnose(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{"capacity", nil, []string{"50/1000", "0/250", "0/?"}},
+		{"capacity", nil, []string{"50/1000", "0/250", "0/?", "cpuPressure=clear,ioPressure=unknown"}},
 		{"why-pending", nil, []string{"Instance/app-1: assigned to a; waiting for startup", "Instance/db-0: pinned to gone (node missing)", "Job/build: awaiting assignment", "Service/web: no node fits"}},
 		{"explain", []string{"svc", "web"}, []string{"a: fits, rank 1; near Service/app: preference met", "b: not enough cpu; short by 250 millicores"}},
 		{"explain", []string{"job", "build"}, []string{"a: reserved for maintenance", "b: fits, rank 1"}},

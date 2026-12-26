@@ -146,6 +146,7 @@ type Probe struct {
 // Spread "node" puts no two instances on one node. FailureDomain names
 // a node label whose nonempty value must be distinct for each replica.
 type Placement struct {
+	Avoid         PressureAvoid    `json:"avoid,omitempty"`
 	Nodes         Selector         `json:"nodes,omitempty"`
 	Prefer        Selector         `json:"prefer,omitempty"`
 	Affinity      *ServiceAffinity `json:"affinity,omitempty"`
@@ -426,8 +427,9 @@ type NodeStatus struct {
 	Arch     string            `json:"arch"`
 	Runtimes []string          `json:"runtimes,omitempty"`
 	Volumes  map[string]string `json:"volumes,omitempty"`
-	CPU      int               `json:"cpu,omitempty"`    // millicores
-	Memory   int               `json:"memory,omitempty"` // MiB
+	CPU      int               `json:"cpu,omitempty"`      // millicores
+	Memory   int               `json:"memory,omitempty"`   // MiB
+	Pressure map[string]string `json:"pressure,omitempty"` // configured conditions only: clear, high or unknown
 	// Limits are what the node holds instances to with cgroups: cpu,
 	// memory, both or neither.
 	Limits            []string    `json:"limits,omitempty"`

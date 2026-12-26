@@ -879,7 +879,7 @@ function capacityView(rows) {
       .map(
         (r) =>
           `<div class="row item"><strong>${reportLink("Node/" + r.node)}</strong>` +
-          `<small>${esc(r.state)}${r.reservedForMaintenance ? " · reserved for maintenance" : ""}</small>` +
+          `<small>${esc(r.state)}${r.reservedForMaintenance ? " · reserved for maintenance" : ""}${r.pressure?.length ? " · " + esc(r.pressure.join(", ")) : ""}</small>` +
           `<span>${esc(r.reservedCPU)}/${esc(r.cpu || "?")} mCPU</span>` +
           `<span>${esc(r.reservedMemory)}/${esc(r.memory || "?")} MiB</span>` +
           `<span>${esc(r.state === "missing" ? "?" : r.freeDynamicPorts)} ports</span></div>`,

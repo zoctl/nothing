@@ -28,6 +28,7 @@ tokenFile: `+tok+`
 runtimes: [exec, containerd]
 requireEmptyCgroup: true
 reportSecretVersions: true
+pressure: {cpu: 80, memory: 10, io: 20, disk: 90}
 labels: {zone: a}
 `))
 	if err != nil {
@@ -35,6 +36,9 @@ labels: {zone: a}
 	}
 	if c.Token != "secret" || c.IP != "10.0.0.3" || c.Bind != ":4650" || c.DNS.Listen != "127.0.0.1:5354" || c.Labels["zone"] != "a" {
 		t.Fatalf("%+v", c)
+	}
+	if len(c.Pressure) != 4 || c.Pressure["disk"] != 90 {
+		t.Fatal(c.Pressure)
 	}
 	if !c.ReportSecretVersions {
 		t.Fatal("missing task Secret reporting")
@@ -68,6 +72,9 @@ labels: {zone: a}
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /a/../b", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: /", "cgroup"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ncgroup: off\nrequireEmptyCgroup: true", "requireEmptyCgroup"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\npressure: {cpu: 0}", "pressure.cpu"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\npressure: {disk: 101}", "pressure.disk"},
+		{"advertise: a:1\nservers: [a:1]\ntoken: x\npressure: {other: 1}", "pressure.other"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {files: soon}", "gc.files"},
 		{"advertise: a:1\nservers: [a:1]\ntoken: x\ngc: {every: 0s}", "gc.every"},
 	} {

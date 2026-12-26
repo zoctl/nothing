@@ -38,6 +38,7 @@ type Config struct {
 	Volumes        map[string]string // name: path on this node
 	CPU            int               // millicores to offer; 0 for no limit
 	Memory         int               // MiB to offer; 0 for no limit
+	Pressure       map[string]int    // resource to percentage that counts as high pressure
 	Version        string            // running supervisor (also control in standalone mode)
 	DataDir        string            // instances live in <DataDir>/instances
 	ControlVersion string            // live control process's version file in split mode
@@ -417,6 +418,7 @@ func (a *Agent) heartbeat() Heartbeat {
 		Runtimes: a.RuntimeNames(), Volumes: a.cfg.Volumes, CPU: a.cfg.CPU, Memory: a.cfg.Memory,
 		Limits: a.cg.controllers(), Ready: true,
 		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
+		Pressure:    readPressure(a.cfg.Pressure, a.cfg.DataDir),
 		IdleUpgrade: a.upgradeState(),
 	}}
 }

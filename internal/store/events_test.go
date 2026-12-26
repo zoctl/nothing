@@ -75,6 +75,8 @@ func TestEventsStatus(t *testing.T) {
 	for _, tc := range []struct{ kind, before, after, want string }{
 		{spec.KindNode, `{"ready":true}`, `{"ready":true,"version":"v2"}`, ""},
 		{spec.KindNode, `{"ready":false}`, `{"ready":true}`, "ready"},
+		{spec.KindNode, `{"pressure":{"cpuPressure":"clear"}}`, `{"pressure":{"cpuPressure":"high"}}`, "pressureChanged"},
+		{spec.KindNode, `{"pressure":{"diskPressure":"high"}}`, `{"pressure":{"diskPressure":"high"},"version":"v2"}`, ""},
 		{spec.KindRun, `{"phase":"running"}`, `{"phase":"cancelled"}`, "cancelled"},
 		{spec.KindJob, `{"phase":"running"}`, `{"phase":"succeeded"}`, "succeeded"},
 		{spec.KindService, `{"guard":{"generation":2}}`, `{"guard":{"generation":2,"result":"ready"}}`, "rolloutReady"},

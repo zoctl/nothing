@@ -167,7 +167,7 @@ older entries drop off even if a reader hasn't seen them.
 
 `created`, `deleted` and `spec` mark object and generation changes. Other
 entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
-`notReady`, `restarted`, rollout guard changes (`rolloutStarted`,
+`notReady`, `restarted`, Node `pressureChanged`, rollout guard changes (`rolloutStarted`,
 `rolloutReady`, `rolloutIncomplete`, `rolledBack`), staged Route changes
 (`canaryStep`, `canaryApprovalNeeded`, `canaryApproved`, `canaryPromoted`,
 `canaryRolledBack`) and controller progress (`status`). A guarded rollback

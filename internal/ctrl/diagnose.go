@@ -10,14 +10,15 @@ import (
 // NodeCapacity counts claims, not live use. Zero reported capacity means
 // unknown, not a hard limit of zero. Missing nodes can still have claims.
 type NodeCapacity struct {
-	Node           string `json:"node"`
-	State          string `json:"state"`
-	Maintenance    bool   `json:"reservedForMaintenance"`
-	CPU            int    `json:"cpu"`
-	ReservedCPU    int    `json:"reservedCPU"`
-	Memory         int    `json:"memory"`
-	ReservedMemory int    `json:"reservedMemory"`
-	FreePorts      int    `json:"freeDynamicPorts"`
+	Node           string   `json:"node"`
+	State          string   `json:"state"`
+	Maintenance    bool     `json:"reservedForMaintenance"`
+	CPU            int      `json:"cpu"`
+	ReservedCPU    int      `json:"reservedCPU"`
+	Memory         int      `json:"memory"`
+	ReservedMemory int      `json:"reservedMemory"`
+	FreePorts      int      `json:"freeDynamicPorts"`
+	Pressure       []string `json:"pressure,omitempty"`
 }
 
 func (v *View) claims() map[string]*held {
@@ -47,6 +48,14 @@ func (v *View) Capacity() []NodeCapacity {
 		row := NodeCapacity{Node: name, State: "missing", Maintenance: reserved[name], ReservedCPU: h.cpu, ReservedMemory: h.mem}
 		if n := v.Nodes[name]; n != nil {
 			row.CPU, row.Memory = n.Status.CPU, n.Status.Memory
+			for _, key := range spec.PressureConditions {
+				if state, ok := n.Status.Pressure[key]; ok {
+					if state != "clear" && state != "high" {
+						state = "unknown"
+					}
+					row.Pressure = append(row.Pressure, key+"="+state)
+				}
+			}
 			switch {
 			case !n.Status.Ready:
 				row.State = "not ready"
@@ -93,6 +102,12 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = "check the drain or cordon before accepting new work"
 	case reason == "labels don't match":
 		f.Hint = "compare placement.nodes with the node labels"
+	case strings.HasSuffix(reason, "Pressure unknown"):
+		f.Hint = "check Linux agent pressure settings and sample availability"
+	case strings.HasSuffix(reason, "Pressure high"):
+		f.Hint = "reduce pressure or add a node below its threshold"
+	case reason == "waiting for pressure heartbeat":
+		f.Hint = "wait for this leader to hear from the node"
 	case reason == "one per node":
 		f.Hint = "add another matching node"
 	case strings.HasPrefix(reason, "failure domain "):
@@ -147,7 +162,7 @@ func (v *View) ExplainPlacement(owner string, t *spec.Template, every bool) []No
 		case reserved[name]:
 			f = rejection(v.Nodes[name], t, usage[name], "reserved for maintenance")
 		default:
-			if reason := fitsOnNode(v.Nodes[name], t, func() *held { return usage[name] }); reason != "" {
+			if reason := v.fitsOnNode(v.Nodes[name], t, func() *held { return usage[name] }); reason != "" {
 				f = rejection(v.Nodes[name], t, usage[name], reason)
 			}
 		}

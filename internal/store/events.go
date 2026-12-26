@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -32,7 +33,7 @@ func (r *eventRing) add(e ClusterEvent) {
 	// Allowlist even on restore. In particular a phase comes from an agent,
 	// not necessarily from one of our own constants.
 	switch e.Type {
-	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted",
+	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
 		"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
 		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack",
 		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
@@ -94,6 +95,7 @@ func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Objec
 		type state struct {
 			Phase              string
 			Ready              bool
+			Pressure           map[string]string
 			Restarts, Attempts int64
 		}
 		a, b := eventStates[state](before, after)
@@ -117,6 +119,9 @@ func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Objec
 			} else {
 				emit("notReady")
 			}
+		}
+		if o.Kind == spec.KindNode && !maps.Equal(a.Pressure, b.Pressure) {
+			emit("pressureChanged")
 		}
 		if o.Kind == spec.KindInstance && b.Restarts > a.Restarts {
 			emit("restarted")

@@ -1,6 +1,7 @@
 package ctrl
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -92,7 +93,7 @@ func TestCapacityClaims(t *testing.T) {
 		{Node: "b", State: "not ready", FreePorts: PortMax - PortMin + 1},
 		{Node: "c", State: "missing", ReservedCPU: 100, ReservedMemory: 50},
 	}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("capacity %+v", got)
 	}
 }

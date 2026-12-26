@@ -171,6 +171,9 @@ func (v *View) inTheWay(s *spec.Service, old []*spec.Instance) int {
 		node, _, _ := v.place(s.Ref(), &s.Spec.Template)
 		v.Instances[in.Name] = in
 		if node != "" {
+			// The stop makes room for a later placement. Check the
+			// destination even when we aren't assigning it this tick.
+			v.pinPressure(node, &s.Spec.Template)
 			return i
 		}
 	}
@@ -294,7 +297,7 @@ func (v *View) rebalance(s *spec.Service, cur []*spec.Instance, minReady time.Du
 		if to != "" && (sn > toSib || sn == toSib && ln >= toLoad) {
 			continue
 		}
-		if fitsBeside(n, t, func() *held {
+		if v.fitsBeside(n, t, func() *held {
 			if h := b.on[name]; h != nil {
 				return h
 			}

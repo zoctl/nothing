@@ -28,6 +28,7 @@ ingress: {listen: ":8080"}
 | `labels` | what placement selects on |
 | `volumes` | host volumes: name to path |
 | `cpu`, `memory` | millicores and MiB to offer; the whole machine when 0 |
+| `pressure` | optional Linux thresholds for [new assignments](objects.md#node-pressure), e.g. `{cpu: 80, memory: 10, io: 20, disk: 90}`. Omit a resource to skip sampling it. |
 | `cgroup` | where instances' cgroups go on Linux, under `/sys/fs/cgroup`: `/nothing` (a cgroup for the node in it, one per instance in that), `off` for none and no limits ([objects.md](objects.md#resources)) |
 | `requireEmptyCgroup` | Linux only, default `false`: [check the node's cgroup](#check-for-leftover-processes) before starting work or exiting for an idle upgrade |
 | `reportSecretVersions` | default `false`: report Secret names and object versions used at task launch in [Instance status](api.md#task-launch-versions) for [rotation checks](web.md#check-secret-rotation) |

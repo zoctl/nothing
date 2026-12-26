@@ -577,6 +577,9 @@ func (s *ServiceSpec) validate() error {
 	if err := s.Template.validate(false); err != nil {
 		return err
 	}
+	if len(s.Placement.Avoid) != 0 && (s.Every || s.Stable || s.Offline) {
+		return errors.New("placement.avoid conflicts with every, stable or offline")
+	}
 	if s.Offline {
 		name := s.Placement.Nodes["name"]
 		surge, _, _ := s.RolloutPolicy()
@@ -633,6 +636,9 @@ func (s *ServiceSpec) validate() error {
 func (j *JobSpec) validate() error {
 	if err := j.Template.validate(true); err != nil {
 		return err
+	}
+	if len(j.Placement.Avoid) != 0 && (j.Every || j.Maintenance != nil) {
+		return errors.New("placement.avoid conflicts with every or maintenance")
 	}
 	if j.Every && j.Placement.Affinity != nil {
 		return errors.New("placement.affinity conflicts with every: one instance per node")

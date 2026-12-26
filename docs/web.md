@@ -75,8 +75,10 @@ report. The six-second overview refresh doesn't replace your results. The
   preference. A rejected node shows the first blocker and what to check.
   An Instance shows its actual assignment, not a new placement.
 - Capacity on Overview or Nodes shows claims against reported totals,
-  free dynamic ports and maintenance reservations. Compare with the live
-  graphs to distinguish reserved from busy.
+  free dynamic ports, maintenance reservations and the last reported
+  [node pressure](objects.md#node-pressure). Use Explain placement to see
+  which conditions block a new assignment. Compare with the live graphs
+  to distinguish reserved from busy.
 - Dependencies on a Service lists referenced inputs and incoming Routes.
   The report doesn't fetch Secret or Config contents or check for missing keys.
 - Cluster events on Overview shows the last 1024 [events](api.md#cluster-events)

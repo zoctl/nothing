@@ -190,6 +190,9 @@ own domain.
 already in use. They use current node labels. Changing a label doesn't move
 an existing replica.
 
+To keep new assignments off nodes under load, use [node pressure](#node-pressure).
+Unlike the affinity preference below, `placement.avoid` is a requirement.
+
 To run near a cache, give a Service or Job this preference:
 
 ```yaml
@@ -222,7 +225,8 @@ For each resource the new instance reserves, divide the reservations on
 that node, including the new instance, by its capacity. The higher of the
 CPU and memory fractions counts. A node missing a requested capacity ranks
 behind nodes that report it. Without a strategy or without reservations,
-placement uses the usual instance counts. Limits and live usage don't count.
+placement uses the usual instance counts. Limits and live usage don't affect
+that ranking.
 
 Placement never moves a running instance. Two things do, both the same
 way: an extra instance starts on the new node and the old one stops once
@@ -244,6 +248,48 @@ the cluster, only while nothing else is changing. Services with
 can't run an extra one, never move this way. Load rebalancing counts
 instances, not cpu or memory. It skips `every`, `stable` and Services
 with `failureDomain`.
+
+### Node pressure
+
+To keep new work off busy Linux nodes, first upgrade all servers. Older
+leaders can ignore or discard the requirement. Configure thresholds in
+`agent.yaml` on each eligible node and restart its supervisor:
+
+```yaml
+pressure: {cpu: 80, memory: 10, io: 20, disk: 90}
+```
+
+Each threshold is a whole percentage from 1 to 100. The agent samples
+only the resources listed, at heartbeat time. At or above the threshold
+it reports `high`, below it `clear`. An unavailable reading is `unknown`.
+
+- `cpu`, `memory` and `io` use Linux `/proc/pressure` (`some`, `avg10`):
+  the share of time over about ten seconds that at least one task stalled
+  on that resource. This isn't CPU utilization or memory in use.
+- `disk` measures the fraction of filesystem blocks unavailable to an
+  unprivileged caller on the filesystem holding `dataDir`. It includes
+  reserved blocks, not other mounts or inode exhaustion.
+
+Check `nothing capacity`, then set this under `spec` on a replicated
+Service or ordinary Job:
+
+```yaml
+placement:
+  avoid: [memoryPressure, diskPressure]
+```
+
+List one or more distinct conditions: `cpuPressure`, `memoryPressure`,
+`ioPressure`, `diskPressure`. Every listed condition must be `clear`.
+Missing reports, including from older agents and scoped workers, don't
+qualify. The leader waits for a heartbeat in its term and checks the Node
+version and heartbeat age again before committing an assignment. A Pool
+can't assume a new machine will be clear, so this work alone won't grow it.
+
+This filters new assignments, including Job retries and move destinations.
+It doesn't reserve capacity, cancel work or block restarts on an existing
+assignment. Pressure can rise between samples. Changing `avoid` itself is
+a template change and can roll a Service. Don't combine it with `stable`,
+`every`, `offline` or maintenance.
 
 ## Service partitions
 
