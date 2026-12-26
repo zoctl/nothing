@@ -580,7 +580,7 @@ spec: {run: {exec: other}}
 	if v.fits(n, tmpl) == "" {
 		t.Fatal("placed without a key")
 	}
-	v.WorkspaceGrants = map[string]time.Time{"builder": s.now.Add(time.Minute)}
+	v.WorkerGrants = map[string]WorkerGrant{"builder": {Expires: s.now.Add(time.Minute), Confirmed: true}}
 	if v.fits(n, tmpl) != waitingForPlacement {
 		t.Fatal("trusted election seed")
 	}

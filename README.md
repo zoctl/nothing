@@ -84,7 +84,7 @@ other way.
 
 | Doc | What's in it |
 | --- | --- |
-| [docs/cluster.md](docs/cluster.md) | the agent's config, a node by zgap, one-run workers, supervisor restarts, handoff and fallback, GC of old images and files, adding and removing servers |
+| [docs/cluster.md](docs/cluster.md) | the agent's config, a node by zgap, expiring worker credentials and one-run workers, supervisor restarts, handoff and fallback, GC of old images and files, adding and removing servers |
 | [docs/tls.md](docs/tls.md) | the cluster CA, node certificates, scheduled renewal and switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, priority classes, manual preemption, placement, node pressure, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, one-start grants, build artifacts, push hooks, GitHub commit status and PR previews |

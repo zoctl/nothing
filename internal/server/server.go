@@ -77,6 +77,7 @@ type Server struct {
 
 	mu          sync.Mutex
 	beats       map[string]time.Time
+	workerBeats map[string]string    // digest used for the last heartbeat, leader-local
 	leases      map[int64]time.Time  // KV leases' last keepalive, on the leader
 	gone        map[string]time.Time // nodes whose machines a pool ended, on the leader
 	leaderTerm  uint64
@@ -383,7 +384,7 @@ func (s *Server) loop() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { <-s.stop; cancel() }()
-	var seen uint64
+	var seen, leaseTerm uint64
 	for {
 		wait, wcancel := context.WithTimeout(ctx, s.cfg.Tick)
 		seen = s.store.Wait(wait, seen)
@@ -393,29 +394,34 @@ func (s *Server) loop() {
 			return
 		case <-time.After(20 * time.Millisecond): // let a burst of writes land
 		}
+		s.mu.Lock()
 		term := s.raft.ReadyTerm()
+		s.beginTermLocked(term)
+		s.mu.Unlock()
 		if term == 0 {
 			continue
 		}
-		s.mu.Lock()
-		fresh := s.leaderTerm != term
-		if fresh {
-			s.traffic = canaryTraffic{}
-			// A new leader has no heartbeats yet: give every node a full TTL.
-			now := time.Now()
-			objs, _ := s.store.List(spec.KindNode, nil)
-			for _, o := range objs {
-				s.beats[o.Name] = now
-			}
-			s.leaderSince = now
-			s.leaderTerm = term
-		}
-		s.mu.Unlock()
 		if err := s.tick(ctx); err != nil && ctx.Err() == nil {
 			s.cfg.Logf("controllers: %v", err)
 		}
 		s.collectServers(ctx)
-		s.expireLeases(ctx, fresh)
+		s.expireLeases(ctx, leaseTerm != term)
+		leaseTerm = term
+	}
+}
+
+// A worker may heartbeat before the controller loop notices the election.
+// Seed the grace period once, before recording any evidence for this term.
+func (s *Server) beginTermLocked(term uint64) {
+	if term == 0 || term == s.leaderTerm {
+		return
+	}
+	s.traffic = canaryTraffic{}
+	clear(s.workerBeats)
+	s.leaderSince, s.leaderTerm = time.Now(), term
+	objs, _ := s.store.List(spec.KindNode, nil)
+	for _, o := range objs {
+		s.beats[o.Name] = s.leaderSince
 	}
 }
 
@@ -455,21 +461,7 @@ func (s *Server) tick(ctx context.Context) error {
 			break
 		}
 	}
-	// Read the local key file outside the Raft append check. A revoked
-	// key must not attract new jobs until its heartbeat times out.
-	var active Workers
-	for name, n := range v.Nodes {
-		if n.Status.WorkspaceRun == "" || !n.Status.Ready {
-			continue
-		}
-		if v.WorkspaceGrants == nil {
-			v.WorkspaceGrants = make(map[string]time.Time)
-			active = s.activeWorkers()
-		}
-		if w := active[name]; w.workspaceRun == n.Status.WorkspaceRun {
-			v.WorkspaceGrants[name] = w.expires
-		}
-	}
+	s.workerGrants(v)
 	ops := controllerOps(v)
 	if len(ops) == 0 {
 		return nil
@@ -505,10 +497,15 @@ func (s *Server) checkPlacement(v *ctrl.View) error {
 		if n == nil || n.Version != version || time.Since(v.Seen[name]) > v.TTL {
 			return store.ErrConflict
 		}
+		grant, scoped := v.WorkerGrants[name]
+		if scoped && (!grant.Confirmed || grant.Revision != s.workerKeys.revision.Load() ||
+			!time.Now().Before(grant.Expires) || !v.Seen[name].After(v.LeaderSince)) {
+			return store.ErrConflict
+		}
 		if pin := v.Nodes[name].Status.WorkspaceRun; pin != "" {
 			run, _, _ := strings.Cut(pin, "/")
 			o := s.store.Get(spec.KindRun, run)
-			if !time.Now().Before(v.WorkspaceGrants[name]) || o == nil || v.Runs[run] == nil || o.Version != v.Runs[run].Version {
+			if !scoped || o == nil || v.Runs[run] == nil || o.Version != v.Runs[run].Version {
 				return store.ErrConflict
 			}
 		}
@@ -531,7 +528,9 @@ func opRef(op store.Op) string {
 
 // heartbeat records a node's heartbeat on the leader, writing the node
 // when it's new, changed or was down.
-func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat, check func() error) error {
+func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat, grant Worker) error {
+	check := s.workerGuard(name, grant)
+	term := s.raft.ReadyTerm()
 	if err := spec.ValidName(name, 63); err != nil {
 		return err
 	}
@@ -566,17 +565,34 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 	if err != nil {
 		return err
 	}
+	// Unchanged reports skip the Raft write, but still extend liveness.
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, worker := s.cfg.Workers[name]
+	if worker && s.cfg.WorkerKeysFile != "" {
+		if term == 0 || term != s.raft.ReadyTerm() {
+			return raft.ErrLeadershipLost
+		}
+		s.beginTermLocked(term)
+		if s.workerBeats == nil {
+			s.workerBeats = make(map[string]string)
+		}
+		s.workerBeats[name] = grant.TokenSHA256
+	}
 	now := time.Now()
 	s.beats[name] = now
-	if _, worker := s.cfg.Workers[name]; !worker && len(hb.Canaries) > 0 {
+	if !worker && len(hb.Canaries) > 0 {
 		if o := s.store.Get(spec.KindNode, name); o != nil {
 			s.traffic.record(name, o.Version, now, s.cfg.HeartbeatTTL, hb.Canaries)
 		}
 	} else {
 		delete(s.traffic.latest, name)
 	}
-	s.mu.Unlock()
 	return nil
 }
 

@@ -13,6 +13,40 @@ import (
 	"github.com/zoctl/nothing/internal/store"
 )
 
+// Reading an Instance from a later batch than its Job can make GC stop
+// a brand new assignment as an orphan.
+func TestViewBatchConsistency(t *testing.T) {
+	st := store.New()
+	job := &spec.Job{Meta: spec.Meta{Kind: spec.KindJob, Name: "build"}}
+	in := &spec.Instance{Meta: spec.Meta{Kind: spec.KindInstance, Name: "build-1", Owner: job.Ref()}}
+	batch := store.Encode(&store.Batch{Atomic: true, Ops: []store.Op{store.Put(job.Object()), store.Put(in.Object())}})
+	st.Apply(1, batch)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := uint64(2); i <= 200; i++ {
+			st.Apply(i, batch)
+		}
+	}()
+	defer func() { <-done }()
+	var cache Cache
+	for {
+		v, errs := cache.Load(st)
+		if len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		j, i := v.Jobs[job.Name].Version, v.Instances[in.Name].Version
+		if j != i {
+			t.Fatalf("Job at index %d, Instance at %d", j, i)
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+}
+
 // sim is a cluster on a store: ticks run the controllers and apply their
 // writes, and fake nodes start what's asked of them.
 type sim struct {

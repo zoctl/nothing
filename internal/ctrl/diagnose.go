@@ -120,6 +120,8 @@ func rejection(n *spec.Node, t *spec.Template, h *held, reason string) NodeFit {
 		f.Hint = "reduce pressure or add a node below its threshold"
 	case reason == waitingForPlacement:
 		f.Hint = "wait for this leader to hear from the node"
+	case reason == "worker credential unavailable":
+		f.Hint = "check the worker's enrollment and expiry on the leader"
 	case reason == "one per node":
 		f.Hint = "add another matching node"
 	case strings.HasPrefix(reason, "failure domain "):

@@ -90,6 +90,7 @@ func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch,
 	if len(errs) != 0 || v.LeaderTerm == 0 || s.raft.HealthyVoters(min(v.TTL, 5*time.Second)) == 0 {
 		return result, nil, errors.New("need a healthy leader and voters")
 	}
+	s.workerGrants(v)
 	plan, ops, err := v.PlanPreemption(p.Service, p.Instance)
 	if err != nil {
 		return result, nil, err
@@ -105,9 +106,17 @@ func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch,
 	enc := json.NewEncoder(mac)
 	enc.Encode(plan)
 	deadline := time.Unix(expiry, 0)
+	var keyRevision uint64
 	for name := range v.PlacementNodes {
 		if until := v.Seen[name].Add(v.TTL); until.Before(deadline) {
 			deadline = until
+		}
+		// All grants came from the same read. Keep the append check constant time.
+		if grant, worker := v.WorkerGrants[name]; worker {
+			keyRevision = grant.Revision
+			if grant.Expires.Before(deadline) {
+				deadline = grant.Expires
+			}
 		}
 	}
 	for _, name := range []string{plan.Service, plan.Owner} {
@@ -128,7 +137,8 @@ func (s *Server) preemptionBatch(p PreemptRequest) (PreemptResult, *store.Batch,
 	// Under the Raft append lock the applied prefix is complete. Any new
 	// placement, maintenance job, Route or status invalidates this decision.
 	check := func() error {
-		if s.raft.ReadyTerm() != v.LeaderTerm || s.preemptionIndex() != index || !time.Now().Before(deadline) {
+		if s.raft.ReadyTerm() != v.LeaderTerm || s.preemptionIndex() != index || !time.Now().Before(deadline) ||
+			keyRevision != 0 && keyRevision != s.workerKeys.revision.Load() {
 			return store.ErrConflict
 		}
 		return nil

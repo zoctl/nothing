@@ -35,9 +35,9 @@ type View struct {
 	HealthyVoters int
 	// Atomic couples dependent writes, including maintenance and preview cleanup.
 	Atomic bool
-	// WorkspaceGrants holds the leader's checked key expiries by node.
-	WorkspaceGrants map[string]time.Time
-	// PlacementNodes pins Node versions for pressure, storage and workspace checks.
+	// WorkerGrants has one entry per ready expiring worker, even without a key.
+	WorkerGrants map[string]WorkerGrant
+	// PlacementNodes pins Node versions for pressure, storage and worker checks.
 	PlacementNodes map[string]uint64
 	// DisruptionServices pins budgets shared with explicit preemptions.
 	DisruptionServices map[string]uint64
@@ -63,6 +63,13 @@ type View struct {
 	wrote   int
 	bal     *balance
 	budgets map[string]*budget // by Service ref, rebuilt after heartbeat checks
+}
+
+// WorkerGrant keeps credentials out of the controller and replicated state.
+type WorkerGrant struct {
+	Expires   time.Time // zero when the leader has no matching key
+	Confirmed bool      // this worker used the key for its last heartbeat
+	Revision  uint64    // leader-local key file revision at placement
 }
 
 // Load decodes the store's objects into a view. Objects that don't decode
@@ -104,9 +111,11 @@ func (c *Cache) Load(st *store.Store) (*View, []error) {
 		Workflows: make(map[string]*spec.Workflow, n[6]), Runs: make(map[string]*spec.WorkflowRun, n[7]), cache: c}
 	next := make(map[cacheKey]cached, len(c.m))
 	var errs []error
+	// Don't split an atomic batch across a placement or an ownership check.
+	objects := st.ListKinds(spec.KindRoute, spec.KindService, spec.KindJob, spec.KindSchedule,
+		spec.KindNode, spec.KindInstance, spec.KindPool, spec.KindWorkflow, spec.KindRun)
 	load := func(kind string, f func(*spec.Object) error) {
-		objs, _ := st.List(kind, nil)
-		for _, o := range objs {
+		for _, o := range objects[kind] {
 			if err := f(o); err != nil {
 				errs = append(errs, err)
 			}

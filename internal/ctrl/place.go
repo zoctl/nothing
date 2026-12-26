@@ -43,13 +43,33 @@ func needsPlacementHeartbeat(t *spec.Template) bool {
 }
 
 func (v *View) pinPlacement(node string, t *spec.Template) {
-	if !needsPlacementHeartbeat(t) && v.Nodes[node].Status.WorkspaceRun == "" {
-		return
+	_, worker := v.WorkerGrants[node]
+	if needsPlacementHeartbeat(t) || worker || v.Nodes[node].Status.WorkspaceRun != "" {
+		v.pinNode(node)
 	}
+}
+
+func (v *View) pinNode(node string) {
 	if v.PlacementNodes == nil {
 		v.PlacementNodes = make(map[string]uint64)
 	}
 	v.PlacementNodes[node] = v.Nodes[node].Version
+}
+
+// A worker can still be ready after losing its key. Block new work, not
+// existing assignments: revocation isn't evidence that they stopped.
+func (v *View) workerBlock(n *spec.Node) string {
+	grant, worker := v.WorkerGrants[n.Name]
+	if !worker && (n.Status.WorkspaceRun == "" || v.LeaderSince.IsZero()) {
+		return ""
+	}
+	if !v.Now.Before(grant.Expires) {
+		return "worker credential unavailable"
+	}
+	if !grant.Confirmed || !v.Seen[n.Name].After(v.LeaderSince) {
+		return waitingForPlacement
+	}
+	return ""
 }
 
 // Load rebalancing only knows the destination's usage. Leave moves that
@@ -74,9 +94,6 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 		if t.WorkspaceKey() != pin {
 			return "reserved for workspace " + pin
 		}
-		if !v.LeaderSince.IsZero() && !v.Now.Before(v.WorkspaceGrants[n.Name]) {
-			return "workspace credential unavailable"
-		}
 		if v.Runs == nil {
 			return "workspace grant not checked in this report"
 		}
@@ -91,9 +108,12 @@ func (v *View) fitsOnNode(n *spec.Node, t *spec.Template, on func() *held) strin
 	if key := t.Placement.FailureDomain; key != "" && NodeLabels(n)[key] == "" {
 		return "missing failure domain label " + key
 	}
+	if why := v.workerBlock(n); why != "" {
+		return why
+	}
 	// Elections seed Seen from the store. Confirm opt-in offers and
 	// readings with this leader. Offline reports have no clock.
-	if (needsPlacementHeartbeat(t) || n.Status.WorkspaceRun != "") && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
+	if needsPlacementHeartbeat(t) && !v.LeaderSince.IsZero() && !v.Seen[n.Name].After(v.LeaderSince) {
 		return waitingForPlacement
 	}
 	for _, condition := range t.Placement.Avoid {

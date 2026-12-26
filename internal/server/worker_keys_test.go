@@ -12,6 +12,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/zoctl/nothing/internal/ctrl"
+	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
 )
 
 func replaceWorkerKeys(t *testing.T, path, data string) {
@@ -71,6 +75,62 @@ func TestWorkerKeys(t *testing.T) {
 	replaceWorkerKeys(t, file, "")
 	if got := c.load(file, ws); got == nil || len(got) != 0 {
 		t.Fatal("empty file must revoke all")
+	}
+}
+
+func TestWorkerPlacementKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys")
+	s := &Server{store: store.New(), beats: map[string]time.Time{}, workerBeats: map[string]string{},
+		cfg: Config{Workers: Workers{"alice": {}, "bob": {}}, WorkerKeysFile: path, HeartbeatTTL: time.Minute}}
+	n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "alice"}, Status: spec.NodeStatus{Ready: true, Runtimes: []string{"exec"}}}
+	j := &spec.Job{Meta: spec.Meta{Kind: spec.KindJob, Name: "build"}, Spec: spec.JobSpec{Template: spec.Template{Run: spec.Run{Exec: "build"}}}}
+	if err := guardWrite(s.store, store.Put(n.Object()), store.Put(j.Object())); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(want bool) *ctrl.View {
+		t.Helper()
+		v, _ := ctrl.Load(s.store)
+		s.controllerClock(v)
+		s.workerGrants(v)
+		controllerOps(v)
+		if (len(v.Instances) == 1) != want || (v.PlacementNodes["alice"] != 0) != want || s.checkPlacement(v) != nil {
+			t.Fatalf("want placement %t, got %d assignments", want, len(v.Instances))
+		}
+		return v
+	}
+	replaceWorkerKeys(t, path, workerLines("a", "b"))
+	s.beginTermLocked(1)
+	plan(false)
+	s.beats["alice"], s.workerBeats["alice"] = time.Now(), tokenHash("a")
+	s.beginTermLocked(1) // first controller tick after a heartbeat
+	v := plan(true)
+	check := s.workerGuard("alice", s.activeWorkers()["alice"])
+	replaceWorkerKeys(t, path, workerLines("new", "b"))
+	plan(false)
+	if s.checkPlacement(v) == nil || check() == nil {
+		t.Fatal("accepted a queued assignment or report after observing rotation")
+	}
+	s.beats["alice"], s.workerBeats["alice"] = time.Now(), tokenHash("new")
+	v = plan(true)
+	grant := v.WorkerGrants["alice"]
+	grant.Expires = time.Now()
+	v.WorkerGrants["alice"] = grant
+	if s.checkPlacement(v) == nil {
+		t.Fatal("accepted an expired assignment at append")
+	}
+	for _, data := range []string{"", "broken", strings.Replace(workerLines("new", "b"), futureExpiry, "2000-01-01T00:00:00Z", 1)} {
+		replaceWorkerKeys(t, path, data)
+		plan(false)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	plan(false)
+	replaceWorkerKeys(t, path, workerLines("new", "b"))
+	s.beginTermLocked(2)
+	plan(false)
+	if s.workerBeats["alice"] != "" || s.beats["alice"] != s.leaderSince {
+		t.Fatal("carried worker evidence across an election")
 	}
 }
 

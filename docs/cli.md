@@ -250,6 +250,7 @@ against `minAvailable`. Check `requested: false` before approving.
   nodes don't qualify.
 - Wait for maintenance and other Service stops to finish, all Raft voters
   to catch up and every schedulable node to heartbeat in the current term.
+  Workers using `workerKeysFile` must heartbeat with their current keys.
   The leader checks again on approval. A leadership change or a new version
   of either Service, their Instances or the nodes they run on invalidates
   the plan. A concurrent placement or status write can also cause a 409.
@@ -669,7 +670,9 @@ rejection isn't an error. Use `doctor` for a health check with an exit code.
   pending retries, changes awaiting controller status and stable instances
   waiting to restart in place. Check `doctor` for running but unready copies.
 - `explain service` and `explain job` use this CLI's scheduler to try one
-  more copy against current claims. Rank 1 would win. If the spec sets
+  more copy against current claims. Rank 1 would win among those offers.
+  The CLI can't check the leader's [worker keys](cluster.md#expiring-worker-credentials)
+  or prove which key a worker used for its last heartbeat. If the spec sets
   [Service affinity](objects.md#placement), each ranked node shows whether
   it meets that preference. A rejected node shows
   the first blocker and a hint, including any CPU, memory, disk or IOPS shortfall.

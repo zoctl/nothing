@@ -9,6 +9,64 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestWorkerPlacement(t *testing.T) {
+	s := newSim(t, "a")
+	s.apply(`
+kind: Service
+name: app
+spec: {run: {exec: app}}
+---
+kind: Service
+name: daemon
+spec: {every: true, run: {exec: daemon}}
+---
+kind: Service
+name: db
+spec: {stable: true, run: {exec: db}, rollout: {surge: 0, unavailable: 1}}
+---
+kind: Job
+name: build
+spec: {run: {exec: build}}
+---
+kind: Job
+name: sweep
+spec: {every: true, run: {exec: sweep}}`)
+	v, _ := Load(s.st)
+	v.Now, v.Seen, v.LeaderSince = s.now, s.seen, s.now.Add(-time.Second)
+	v.WorkerGrants = map[string]WorkerGrant{"a": {}}
+	for _, grant := range []WorkerGrant{{}, {Expires: s.now, Confirmed: true}, {Expires: s.now.Add(time.Minute)}} {
+		v.WorkerGrants["a"] = grant
+		Run(v)
+		if len(v.Instances) != 0 || len(v.PlacementNodes) != 0 || !v.Nodes["a"].Status.Ready {
+			t.Fatal("used a missing, expired or unconfirmed credential, or marked the node down")
+		}
+	}
+	valid := WorkerGrant{Expires: s.now.Add(time.Minute), Confirmed: true}
+	v.WorkerGrants["a"] = valid
+	Run(v)
+	if len(v.Instances) != 5 || v.PlacementNodes["a"] == 0 {
+		t.Fatal("expected all five assignments with the node version pinned")
+	}
+	v.WorkerGrants["a"] = WorkerGrant{}
+	Run(v)
+	for _, in := range v.Instances {
+		if !live(in) {
+			t.Fatal("revocation stopped an existing assignment")
+		}
+	}
+	db := v.Instances["db-0"]
+	db.Status.Phase = spec.PhaseFailed
+	Run(v)
+	if db.Status.Phase != spec.PhaseFailed || len(v.PlacementNodes) != 0 {
+		t.Fatal("restarted a stable ordinal on a revoked worker")
+	}
+	v.WorkerGrants["a"] = valid
+	Run(v)
+	if db.Status.Phase != spec.PhasePending || v.PlacementNodes["a"] == 0 {
+		t.Fatal("missing guarded restart")
+	}
+}
+
 // A dynamic port never lands on a static one of the same instance, and
 // two instances on a node never share one.
 func TestPortsDontClash(t *testing.T) {

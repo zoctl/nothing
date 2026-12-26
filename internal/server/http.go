@@ -784,14 +784,13 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	hb.Status.WorkspaceRun = ""
-	var check func() error
+	var grant Worker
 	if worker, ok := s.cfg.Workers[name]; ok {
-		grant, ok := s.workerScope(w, r)
+		grant, ok = s.workerScope(w, r)
 		if !ok {
 			return
 		}
-		check = s.workspaceGuard(name, grant)
-		if check != nil && check() != nil {
+		if grant.workspaceRun != "" && !s.workspaceActive(name, grant.workspaceRun) {
 			writeErr(w, http.StatusForbidden, errors.New("workspace run not active here"))
 			return
 		}
@@ -812,7 +811,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusGone, fmt.Errorf("node %s's machine was ended by its pool", name))
 		return
 	}
-	if err := s.heartbeat(r.Context(), name, &hb, check); err != nil {
+	if err := s.heartbeat(r.Context(), name, &hb, grant); err != nil {
 		writeErr(w, errCode(err), err)
 		return
 	}
@@ -858,8 +857,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	check := s.workspaceGuard(nodeName, grant)
-	if check != nil && check() != nil {
+	check := s.workerGuard(nodeName, grant)
+	if grant.workspaceRun != "" && !s.workspaceActive(nodeName, grant.workspaceRun) {
 		writeErr(w, http.StatusForbidden, errors.New("workspace run not active here"))
 		return
 	}

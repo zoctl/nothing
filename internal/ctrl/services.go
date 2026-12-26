@@ -592,7 +592,13 @@ func (v *View) stable(s *spec.Service) string {
 // off.
 func (v *View) takesBack(node string) bool {
 	n := v.Nodes[node]
-	return n != nil && n.Status.Ready && !n.Spec.Drain
+	if n == nil || !n.Status.Ready || n.Spec.Drain || n.Status.WorkspaceRun != "" || v.workerBlock(n) != "" {
+		return false
+	}
+	if _, worker := v.WorkerGrants[node]; worker {
+		v.pinNode(node)
+	}
+	return true
 }
 
 // current is an instance running the service's template now. Changing

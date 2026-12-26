@@ -50,7 +50,11 @@ For heartbeats, reports and watches, a follower forwards the original
 credential for the leader to check. With
 [expiring credentials](cluster.md#expiring-worker-credentials), the leader
 checks again after reading the body or waiting for a watch. A revoked or
-expired key returns 401, including for an unchanged watch.
+expired key returns 401 at these checks, including for an unchanged watch.
+A queued heartbeat or status write can return 409 if the key expires or
+that server observes a key file change before Raft append. After a leader
+change or key rotation the worker must heartbeat with its current key
+before it can receive new placements. It can still watch existing assignments.
 
 A [one-run worker](cluster.md#one-run-workers) gets a full watch even
 with `unchanged=1`. Only assignments for that node and Run name/UID are

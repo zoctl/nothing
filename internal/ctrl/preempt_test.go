@@ -31,6 +31,7 @@ func TestPreemption(t *testing.T) {
 		"opt out":      func(v *View) { v.Services["cache"].Spec.Preemptible = false },
 		"floor":        func(v *View) { v.Services["cache"].Spec.MinAvailable = 2 },
 		"stale":        func(v *View) { v.Seen[victim.Spec.Node] = v.LeaderSince },
+		"revoked":      func(v *View) { v.WorkerGrants = map[string]WorkerGrant{victim.Spec.Node: {}} },
 		"control down": func(v *View) { v.Nodes[victim.Spec.Node].Status.Version = "supervisor-only" },
 		"guard":        func(v *View) { v.Services["web"].Status.Guard.UID = 1 },
 		"canary": func(v *View) {

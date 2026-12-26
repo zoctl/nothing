@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/zoctl/nothing/internal/ctrl"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -52,34 +54,46 @@ type workerKeyCache struct {
 	mu      sync.Mutex
 	data    []byte
 	workers Workers // immutable; expiry is checked on use, not at load time
+	// A newer read can invalidate a queued write without doing file I/O
+	// under the Raft lock, even if the replacement was unreadable.
+	revision atomic.Uint64
 }
 
 func (c *workerKeyCache) load(path string, placements Workers) Workers {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	data, ok := readWorkerKeys(path)
+	if ok && c.workers != nil && bytes.Equal(data, c.data) {
+		return c.workers
+	}
+	revision := c.revision.Add(1)
+	c.data, c.workers = data, nil
+	if ok {
+		c.workers = parseWorkerKeys(data, placements)
+		for name, worker := range c.workers {
+			worker.keyRevision = revision
+			c.workers[name] = worker
+		}
+	}
+	return c.workers
+}
+
+func readWorkerKeys(path string) ([]byte, bool) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil
+		return nil, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	info, err = f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxWorkerKeys {
-		return nil
+		return nil, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxWorkerKeys+1))
-	if err != nil || len(data) > maxWorkerKeys || int64(len(data)) != info.Size() {
-		return nil
-	}
-	if c.workers != nil && bytes.Equal(data, c.data) {
-		return c.workers
-	}
-	c.data = data
-	c.workers = parseWorkerKeys(data, placements)
-	return c.workers
+	return data, err == nil && len(data) <= maxWorkerKeys && int64(len(data)) == info.Size()
 }
 
 func parseWorkerKeys(data []byte, placements Workers) Workers {
@@ -132,6 +146,30 @@ func (worker Worker) validAt(now time.Time) bool {
 	return worker.TokenSHA256 != "" && (worker.expires.IsZero() || now.Before(worker.expires))
 }
 
+// Read the key file once per placement pass, outside both locks. A rotation
+// must not borrow the old key's heartbeat, even on an unchanged Node.
+func (s *Server) workerGrants(v *ctrl.View) {
+	if s.cfg.WorkerKeysFile == "" {
+		return
+	}
+	active := s.activeWorkers()
+	v.WorkerGrants = make(map[string]ctrl.WorkerGrant)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.cfg.Workers {
+		n := v.Nodes[name]
+		if n == nil || !n.Status.Ready {
+			continue
+		}
+		var grant ctrl.WorkerGrant
+		if w, ok := active[name]; ok && w.workspaceRun == n.Status.WorkspaceRun {
+			grant.Expires, grant.Revision = w.expires, w.keyRevision
+			grant.Confirmed = s.workerBeats[name] == w.TokenSHA256 && s.beats[name] == v.Seen[name]
+		}
+		v.WorkerGrants[name] = grant
+	}
+}
+
 // Writes may spend time waiting for a body. A watch can wait minutes.
 // Recheck the same name and key after the wait, not just at admission.
 func (s *Server) workerScope(w http.ResponseWriter, r *http.Request) (Worker, bool) {
@@ -148,6 +186,9 @@ func (s *Server) workerScope(w http.ResponseWriter, r *http.Request) (Worker, bo
 		return Worker{}, true
 	}
 	if worker.validAt(time.Now()) && (admin || subtle.ConstantTimeCompare([]byte(tokenHash(token)), []byte(worker.TokenSHA256)) == 1) {
+		if admin {
+			worker.TokenSHA256 = "" // an admin heartbeat doesn't prove the worker has this key
+		}
 		return worker, true
 	}
 	writeErr(w, http.StatusUnauthorized, errors.New("invalid worker credential"))

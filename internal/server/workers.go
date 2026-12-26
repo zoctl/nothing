@@ -27,6 +27,7 @@ type Workers map[string]Worker
 type Worker struct {
 	TokenSHA256   string `json:"tokenSHA256,omitempty"`
 	expires       time.Time
+	keyRevision   uint64
 	WorkspaceOnly bool `json:"workspaceOnly,omitempty"`
 	workspaceRun  string
 	Address       string            `json:"address"`
@@ -197,12 +198,13 @@ func (s *Server) workspaceActive(name, pin string) bool {
 
 // Check expiry and cancellation again against the applied prefix without
 // reading the key file under the Raft lock.
-func (s *Server) workspaceGuard(name string, worker Worker) func() error {
-	if worker.workspaceRun == "" {
+func (s *Server) workerGuard(name string, worker Worker) func() error {
+	if worker.expires.IsZero() && worker.workspaceRun == "" {
 		return nil
 	}
 	return func() error {
-		if !time.Now().Before(worker.expires) || !s.workspaceActive(name, worker.workspaceRun) {
+		if worker.keyRevision != s.workerKeys.revision.Load() || !time.Now().Before(worker.expires) ||
+			worker.workspaceRun != "" && !s.workspaceActive(name, worker.workspaceRun) {
 			return store.ErrConflict
 		}
 		return nil

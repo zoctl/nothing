@@ -454,6 +454,15 @@ A follower and the leader both authenticate forwarded requests. Updates
 aren't atomic across servers. A stale server can become leader. Requests
 past the last check and open streams can finish.
 
+The leader also reads the file on each placement pass. New assignments
+and in-place restarts of stable ordinals need a valid key and a heartbeat
+using that key in this leader's term. A new key can't use the previous
+key's heartbeat. Renewing the same digest doesn't require a new heartbeat.
+The leader checks expiry again before Raft append and rejects queued
+writes if it has seen a different file or a failed read since the check.
+A replacement after the last read can still race a write. Upgrade all
+servers before relying on these placement checks.
+
 - Activate a preapproved worker by adding its line. To renew, replace the
   expiry before it passes. To rotate, replace the whole line with a fresh
   one, install the matching token on the worker and restart both worker
@@ -490,9 +499,7 @@ To dedicate a fresh machine to one trusted `workspace: true` Workflow Run:
    a rerun. Never retarget a digest or reuse records after recovery.
 
 The server sets `status.workspaceRun` on the Node. Only matching workspace
-Jobs can land there, not every-node work or maintenance. The leader checks
-its key file at placement and needs a fresh heartbeat in its term. A key
-change can race a placement already checked. Once the Run ends, a valid
-key gets an empty watch and can't report status or heartbeat. Collect logs
-and artifacts before then. Revocation and expiry aren't fencing. Nothing
-here provisions or destroys the machine or isolates untrusted builds.
+Jobs can land there, not every-node work or maintenance. Once the Run
+ends, a valid key gets an empty watch and can't report status or heartbeat.
+Collect logs and artifacts before then. Revocation and expiry aren't fencing.
+Nothing here provisions or destroys the machine or isolates untrusted builds.

@@ -112,8 +112,9 @@ spec:
 	}
 	rec := serve(h, "POST", status, token, []node.StatusUpdate{update(stale), update(first)})
 	var reply struct{ Written int }
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.Written != 1 || s.store.Get(spec.KindInstance, stale.Name).Version != stale.Version {
-		t.Fatal("wrong status scope")
+	currentStale := s.store.Get(spec.KindInstance, stale.Name)
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.Written != 1 || currentStale == nil || currentStale.Version != stale.Version {
+		t.Fatalf("wrong status scope: HTTP %d, written %d, stale unchanged: %t", rec.Code, reply.Written, currentStale != nil && currentStale.Version == stale.Version)
 	}
 	until(func() bool { w := watch(0); return len(w.Objects) == 2 && w.Objects[1].Kind == spec.KindInstance })
 	// Keep the completed assignment (and hence its workspace), not its sources.
@@ -134,24 +135,34 @@ spec:
 		t.Fatal("missing assignments after rotation")
 	}
 	grant := s.activeWorkers()["builder"]
-	check := s.workspaceGuard("builder", grant)
+	check := s.workerGuard("builder", grant)
 	v, errs := ctrl.Load(s.store)
 	if len(errs) != 0 || check == nil || check() != nil {
 		t.Fatal("missing workspace write guard")
 	}
-	v.LeaderTerm, v.TTL = s.raft.ReadyTerm(), time.Minute
+	s.controllerClock(v)
+	s.workerGrants(v)
 	v.PlacementNodes = map[string]uint64{"builder": v.Nodes["builder"].Version}
-	v.Seen = map[string]time.Time{"builder": time.Now()}
-	v.WorkspaceGrants = map[string]time.Time{"builder": grant.expires}
+	if s.checkPlacement(v) == nil {
+		t.Fatal("rotated key borrowed the old heartbeat")
+	}
+	if serve(h, "POST", beat, token, hb).Code != 200 {
+		t.Fatal("rotated heartbeat")
+	}
+	s.controllerClock(v)
+	s.workerGrants(v)
 	if s.checkPlacement(v) != nil {
 		t.Fatal("rejected current placement")
 	}
+	current := v.WorkerGrants["builder"]
 	grant.expires = time.Now().Add(-time.Second)
-	v.WorkspaceGrants["builder"] = grant.expires
-	if s.workspaceGuard("builder", grant)() == nil || s.checkPlacement(v) == nil {
+	expired := current
+	expired.Expires = grant.expires
+	v.WorkerGrants["builder"] = expired
+	if s.workerGuard("builder", grant)() == nil || s.checkPlacement(v) == nil {
 		t.Fatal("accepted expired credential at append")
 	}
-	v.WorkspaceGrants["builder"] = time.Now().Add(time.Hour)
+	v.WorkerGrants["builder"] = current
 	if call(t, s, "POST", "/v1/runs/"+name+"/cancel", tok, nil).Code != 200 {
 		t.Fatal("cancel")
 	}

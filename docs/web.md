@@ -132,6 +132,8 @@ Reports read the cluster when opened. Use Refresh in the dialog for a new
 report. The six-second overview refresh doesn't replace your results. The
 [placement checks](cli.md#placement-and-dependencies) are the CLI's, using
 `nothing web`'s version of the scheduler. The reads can span changes.
+Like the CLI, these reports can't verify the leader's worker keys or
+whether each worker has sent a heartbeat with its current key.
 
 - Open Pending work on Overview to find assignments, retries and startup
   waits. Follow a link to a Service, Job or Instance and choose Explain

@@ -44,6 +44,9 @@ func (v *View) PlanPreemption(service, instance string) (Preemption, []store.Op,
 		if !schedulable(n) {
 			continue
 		}
+		if why := v.workerBlock(n); why != "" {
+			return plan, nil, errors.New(name + ": " + why)
+		}
 		if !v.Seen[name].After(v.LeaderSince) || v.Now.Sub(v.Seen[name]) >= v.TTL {
 			return plan, nil, errors.New("waiting for fresh placement heartbeats")
 		}
@@ -111,7 +114,7 @@ func (v *View) PlanPreemption(service, instance string) (Preemption, []store.Op,
 // Run the high-priority prefix with the stop completed. A simple fits
 // check would miss earlier Services claiming the same slot.
 func (v *View) wouldClaim(high *spec.Service, victim *spec.Instance) bool {
-	sim := View{Now: v.Now, TTL: v.TTL, Seen: v.Seen, LeaderSince: v.LeaderSince, Nodes: v.Nodes}
+	sim := View{Now: v.Now, TTL: v.TTL, Seen: v.Seen, LeaderSince: v.LeaderSince, Nodes: v.Nodes, WorkerGrants: v.WorkerGrants}
 	sim.defaults()
 	for name, s := range v.Services {
 		if s.Spec.PriorityClass == "high" && name <= high.Name {
