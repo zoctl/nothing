@@ -207,6 +207,44 @@ cluster token changes it.
 `nothing_workflow_last_success_timestamp_seconds{workflow}` is the metric
 to alert on; `docs/api.md` has the rest.
 
+## Git post-receive hook
+
+On a Git server you control, use the repository's `hooks/post-receive`
+to start a Workflow on a push. For example, with `nothing` on the hook's
+trusted `PATH` and credentials in its environment:
+
+```sh
+#!/bin/sh
+exec nothing post-receive -branch main -workflow build
+```
+
+- Keep the executable hook outside the pushed tree. Use a dedicated
+  repository account and a protected branch. Anyone who can push there
+  can run code with the build's privileges. Don't accept environment
+  settings from pushers. The hook trusts its stdin, not a remote webhook.
+- Set `NOTHING_ADDR` to one HTTPS server, `NOTHING_CACERT` to its CA file
+  if needed and `NOTHING_RUN_TOKEN` to the output of `nothing token -run
+  build` from a trusted machine. Keep credentials out of arguments and
+  logs. Leave `NOTHING_TOKEN` unset. No agent config or listener is used.
+- Declare `inputs: {ref: ""}`. Check out `${inputs.ref}` from a fixed
+  repository. Use `concurrency: queue` if pushes can overlap. Only the new
+  commit ID goes into `ref`. The run key is `git:ID`, subject to the usual
+  Workflow deduplication. It doesn't prevent a new run after one finishes.
+
+Git supplies `old-id new-id full-ref` lines. The hook reads the whole
+push (up to 1 MiB, 40 or 64 lowercase hex digits per ID) before one POST.
+`-branch` takes a short name like `main` or `release/stable`, not a glob
+or `refs/heads/main`. Tags, other branches and deletions start nothing.
+Malformed input or two updates for the selected branch fail the hook.
+
+The push has already succeeded. The hook gives the server four seconds,
+doesn't retry or follow redirects and returns no server output to the
+pusher. On failure, check `nothing get runs -l workflow=build` before
+starting a missed run manually.
+
+Both push hooks check that the cluster replied with a run name for the
+configured Workflow. A successful HTTP status alone isn't enough.
+
 ## GitHub push hook
 
 `nothing hook` runs separately from the agent. It starts one Workflow on

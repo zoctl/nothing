@@ -141,6 +141,15 @@ func TestHookReject(t *testing.T) {
 	}
 }
 
+func TestHookWrongRun(t *testing.T) {
+	for _, reply := range []string{"", `{}`, `{"run":"other-1"}`, `{"run":"build-0"}`, `{"run":"build-1-2"}`} {
+		h := testHook(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, reply) })
+		if got := hookStatus(h, hookRequest(hookBody(time.Now()))); got != 502 {
+			t.Errorf("reply %q: status %d, want empty 502", reply, got)
+		}
+	}
+}
+
 func TestHookUpstreamFailure(t *testing.T) {
 	calls := 0
 	h := testHook(t, func(w http.ResponseWriter, r *http.Request) {

@@ -63,6 +63,9 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL]  private browser UI
+  ` + receiveUsage + `
+                                         Git post-receive on stdin; needs NOTHING_ADDR
+                                         and NOTHING_RUN_TOKEN, not NOTHING_TOKEN
   ` + hookUsage + `
                                          signed GitHub pushes; needs NOTHING_ADDR,
                                          NOTHING_HOOK_SECRET and NOTHING_RUN_TOKEN
@@ -212,6 +215,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return edit(ctx, out, cli(), parse(fs, args), *dry)
 	case "get":
 		return get(ctx, out, cli(), args)
+	case "post-receive":
+		return postReceive(ctx, os.Stdin, out, args, hookClient)
 	case "hook":
 		return hookCmd(ctx, out, args)
 	case "web":

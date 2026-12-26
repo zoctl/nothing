@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -196,10 +197,22 @@ func (h *pushHook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	req := server.RunRequest{Inputs: map[string]string{"ref": push.After}}
-	if err := h.client.DoWithin(r.Context(), 4*time.Second, http.MethodPost, "/v1/workflows/"+h.workflow+"/run", req, nil); err != nil {
+	if err := startPush(r.Context(), h.client, h.workflow, push.After, ""); err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func startPush(ctx context.Context, c *api.Client, workflow, commit, key string) error {
+	req := server.RunRequest{Inputs: map[string]string{"ref": commit}, Key: key}
+	var started server.RunStarted
+	if err := c.DoWithin(ctx, 4*time.Second, http.MethodPost, "/v1/workflows/"+workflow+"/run", req, &started); err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(started.Run, workflow+"-"))
+	if err != nil || n < 1 || started.Run != spec.RunName(workflow, n) {
+		return errors.New("invalid workflow start response")
+	}
+	return nil
 }

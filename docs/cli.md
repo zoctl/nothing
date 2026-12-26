@@ -32,6 +32,10 @@ nothing run thumbs -i image=a.png -k a.png -p 5   # a queue's item, by key and p
 nothing delete runs -l workflow=thumbs           # every object of a kind with the labels
 ```
 
+To start a Workflow from a push, use [`nothing post-receive`](workflows.md#git-post-receive-hook)
+on a Git server or [`nothing hook`](workflows.md#github-push-hook) for
+signed GitHub events. Both use a Workflow run token, not agent credentials.
+
 `nothing edit service web` (or `nothing edit svc/web`) opens the live
 labels and spec as YAML. Set `NOTHING_EDITOR`, `VISUAL` or `EDITOR`, in
 that order of preference (default `vi`). Arguments work, for example
