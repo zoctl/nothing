@@ -20,7 +20,7 @@ ingress: {listen: ":8080"}
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
 | `operatorRolesFile` | TLS servers only: [roles and live revocation](#operator-roles) for named grants |
-| `namespaces` | TLS servers only: [Service ownership, replica quotas and delegated scaling](#service-namespaces) |
+| `namespaces` | TLS servers only: [Service ownership, replica and reservation quotas, delegated scaling](#service-namespaces) |
 | `stageSigner` | TLS servers only: require a [signed package statement](workflows.md#require-a-signed-package-statement) for staging |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
@@ -475,7 +475,7 @@ appended write.
 
 ## Service namespaces
 
-To share a replica budget across a fixed set of Services, configure every
+To share quotas across a fixed set of Services, configure every
 server identically, including joining servers and recovery machines:
 
 ```yaml
@@ -483,6 +483,10 @@ namespaces:
   blue:
     services: [web, api]
     maxReplicas: 8
+    maxCPU: 2000
+    maxMemory: 4096
+    maxDisk: 8192
+    maxIOPS: 500
     scalers: [oncall]
 ```
 
@@ -496,16 +500,27 @@ recreation. Names stay cluster-wide. Unlisted names have no quota. This
 isn't tenant isolation: it doesn't restrict reads, Jobs, node placement or
 whoever holds the cluster token from deploying under a different name.
 `scalers` lists names eligible for a [single scale grant](cli.md#delegate-one-scale).
-Omit it for quota alone.
+Omit it for quota alone. Use [`-n`](cli.md#select-a-service-namespace) to
+check membership on apply or filter reads.
 
-`maxReplicas` limits the sum of desired replicas, not running instances,
-rollout surge or resource use. An absent Service counts as zero, an omitted
-count as one. Use fixed counts, not `every`. Check existing Services before
-enabling the policy: it doesn't evict instances or rewrite state. Above the
-limit you can reduce counts but can't grow a member unless the whole atomic
-change fits. Deletes free quota once committed. The leader checks writes,
-including Git sync, autoscaling and rollbacks. Leave room for the prior
-generation: a guard that can't restore it within quota ends `incomplete`.
+`maxReplicas` is required and limits the sum of desired replicas. An absent
+Service counts as zero, an omitted count as one. Use fixed counts, not
+`every`. Each optional resource quota limits the sum of `replicas` times
+that [reservation](objects.md#resources) per instance. The units are
+millicores for `maxCPU`, MiB for `maxMemory` and `maxDisk`, operations per
+second for `maxIOPS`. Omit a resource quota or set it to zero to disable
+it. With a quota enabled, writing a Service with nonzero replicas requires
+a positive reservation for that resource. The quotas don't count rollout
+surge, `resources.limit` or actual usage.
+
+Check existing Services before enabling quotas. Nothing evicts instances
+or rewrites state. Existing missing reservations count as zero until the
+next spec write. For each quota, if the total would exceed it, no member
+can increase its share. You can still reduce it. An atomic apply can move
+capacity between members. Deletes free quota once committed. The leader
+checks writes including Git sync, autoscaling and rollbacks. Leave room for
+the prior generation: a guard that can't restore it within quota ends
+`incomplete`.
 
 ## Servers
 

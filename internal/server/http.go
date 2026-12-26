@@ -63,6 +63,9 @@ func (s *Server) Handler() http.Handler {
 	s.raft.Register(mux)
 	write := func(h http.HandlerFunc) http.HandlerFunc { return s.onLeader(h) }
 	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
+	mux.HandleFunc("POST /v1/namespaces/{namespace}/apply", s.inNamespace(write(s.handleApply)))
+	mux.HandleFunc("GET /v1/namespaces/{namespace}/objects/{kind}", s.inNamespace(s.read(s.handleList)))
+	mux.HandleFunc("GET /v1/namespaces/{namespace}/objects/{kind}/{name}", s.inNamespace(s.read(s.handleGet)))
 	mux.HandleFunc("POST "+scalePrefix+"{namespace}/{name}/{uid}/{version}/{replicas}", write(s.handleScale))
 	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
 	mux.HandleFunc("POST "+PreviewPath, s.handlePreview)
@@ -323,6 +326,10 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := map[string]bool{}
 	for _, o := range objs {
+		if ns := r.PathValue("namespace"); ns != "" && (o.Kind != spec.KindService || !slices.Contains(s.cfg.Namespaces[ns].Services, o.Name)) {
+			writeErr(w, 400, fmt.Errorf("%s is not a Service in namespace %s", o.Ref(), ns))
+			return
+		}
 		if seen[o.Ref()] {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s is there twice", o.Ref()))
 			return
@@ -594,7 +601,14 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wait(r, kind)
-	if kind != spec.KindSecret && len(sel) == 0 {
+	var members map[string]bool
+	if ns := r.PathValue("namespace"); ns != "" {
+		members = make(map[string]bool)
+		for _, svc := range s.cfg.Namespaces[ns].Services {
+			members[svc] = true
+		}
+	}
+	if members == nil && kind != spec.KindSecret && len(sel) == 0 {
 		// All of a kind, as a watch sends them: the JSON kept for the
 		// agents is the JSON of this list.
 		part, index := s.watchPart(kind)
@@ -609,7 +623,9 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	// The index is the one the list was read at: a later one would let a
 	// blocking query from it sleep through a write that landed in between.
-	objs, index := s.store.List(kind, func(o *spec.Object) bool { return sel.Matches(o.Labels) })
+	objs, index := s.store.List(kind, func(o *spec.Object) bool {
+		return (members == nil || members[o.Name]) && sel.Matches(o.Labels)
+	})
 	out := make([]*spec.Object, 0, len(objs))
 	for _, o := range objs {
 		if kind == spec.KindSecret {

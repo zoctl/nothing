@@ -20,6 +20,9 @@ one before anything is made public. Only the latest release is fixed.
   a workflow's run token (`nothing token -run NAME`) starts that
   workflow's runs only, with the inputs its caller picks: a workflow
   whose inputs reach a shell trusts whoever holds it that far.
+- [Service namespaces](docs/cluster.md#service-namespaces) group names for
+  quotas. `apply -n` and `get -n` help administrators target those names,
+  not isolate tenants. Reservation quotas don't cap actual resource use.
 - A [named observer](docs/api.md#named-observers) can read Raft status,
   metrics and scrape targets over TLS for up to an hour. `-allow` replaces
   those defaults and can grant cluster events, upgrade status or the

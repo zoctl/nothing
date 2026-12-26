@@ -9,6 +9,8 @@ the answer's `X-Nothing-Index` is the next N.
 | --- | --- |
 | `GET /v1/auth/can-i` | [Check permissions](#check-permissions) for the supplied bearer over TLS |
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
+| `POST /v1/namespaces/{namespace}/apply` | Like apply, but all objects must be Services in the [namespace](cluster.md#service-namespaces). Cluster token over HTTPS. |
+| `GET /v1/namespaces/{namespace}/objects/Service`, `/Service/{name}` | Cluster token over HTTPS. List members with the usual selector and blocking query options or get one (404 for a nonmember). Unknown namespace returns 403. |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
 | `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |

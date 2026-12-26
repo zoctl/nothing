@@ -175,6 +175,24 @@ check the result and [events](api.md#cluster-events) before issuing another
 credential. The rollback pauses Git sync for managed objects and clears
 staged Route approvals. It doesn't start a rollout guard.
 
+## Select a Service namespace
+
+With the cluster token and HTTPS servers, select a [configured group of
+Services](cluster.md#service-namespaces) by name:
+
+```sh
+nothing get services -n blue -l team=web
+nothing get svc web -n blue -o yaml
+nothing apply -n blue -dry -f web.yaml
+nothing apply -n blue -f web.yaml
+```
+
+`apply -n` rejects the whole batch if any object isn't a Service listed in
+that namespace. `get -n` requires a Service kind, supports `-w` and won't
+return objects outside the group. An unknown namespace is an error. Neither
+command creates a namespace or changes ownership. Without `-n`, reads and
+writes stay cluster-wide. Quotas apply either way.
+
 ## Delegate one scale
 
 On a [namespaced Service](cluster.md#service-namespaces), an administrator

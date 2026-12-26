@@ -42,9 +42,9 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing agent [-config FILE] [-part control|supervisor]   run this node's agent
   nothing agent -part supervisor -slots DIR [-config FILE]  start a pinned Linux supervisor
   nothing agent -part supervisor -handoff SERVICE [-config FILE]  allow Linux exec or containerd handoff
-  nothing apply [-dry] -f FILE|DIR|-...  create or change what the YAML describes
+  nothing apply [-n NAMESPACE] [-dry] -f FILE|DIR|-...  create or change what the YAML describes
   nothing check -f FILE|DIR|-...         check YAML without a cluster
-  nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]
+  nothing get [KIND [NAME]] [-n NAMESPACE] [-l a=b] [-o yaml|json] [-w]
                                          every kind when there's no KIND
   nothing edit [-dry] KIND NAME          edit live YAML (also KIND/NAME)
   nothing delete KIND NAME | -f FILE...  delete objects
@@ -184,11 +184,11 @@ func main() {
 	}
 }
 
-// files is a repeatable -f.
-type files []string
+type stringFlags []string
+type files = stringFlags
 
-func (f *files) String() string     { return strings.Join(*f, ",") }
-func (f *files) Set(v string) error { *f = append(*f, v); return nil }
+func (f *stringFlags) String() string     { return strings.Join(*f, ",") }
+func (f *stringFlags) Set(v string) error { *f = append(*f, v); return nil }
 
 func parse(fs *flag.FlagSet, args []string) []string {
 	// Flags may come after the arguments too.
@@ -267,9 +267,11 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		var fl files
 		fs.Var(&fl, "f", "YAML file, directory or - (repeatable)")
 		dry := fs.Bool("dry", false, "only say what would change")
+		var ns stringFlags
+		fs.Var(&ns, "n", "require membership in this Service namespace")
 		rest := parse(fs, args)
 		fl = append(fl, rest...)
-		return apply(ctx, out, cli(), fl, *dry)
+		return apply(ctx, out, nil, fl, *dry, ns)
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ExitOnError)
 		var fl files
@@ -291,7 +293,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		dry := fs.Bool("dry", false, "only say what would change")
 		return edit(ctx, out, cli(), parse(fs, args), *dry)
 	case "get":
-		return get(ctx, out, cli(), args)
+		return get(ctx, out, nil, args)
 	case "stage":
 		return stageCmd(ctx, out, args, bearerClient)
 	case "preview":
@@ -519,9 +521,38 @@ func webGit(repo, dir, set, github string) (*web.GitSource, error) {
 	}}, nil
 }
 
-func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dry bool) error {
+// A separate endpoint keeps old servers from ignoring the scope. Never
+// interpret an explicit empty -n as an unscoped operation.
+func namespaceClient(ctx context.Context, c *api.Client, ns []string) (*api.Client, string, error) {
+	if len(ns) == 0 {
+		if c == nil {
+			c = cli()
+		}
+		return c, "/v1", nil
+	}
+	if len(ns) != 1 || spec.ValidName(ns[0], 63) != nil {
+		return nil, "", errors.New("-n requires one Service namespace name")
+	}
+	if c == nil {
+		var err error
+		c, err = bearerClient("namespace")
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if _, err := c.HTTPSRequests(ctx, http.MethodGet, "/"); err != nil {
+		return nil, "", err
+	}
+	return c, "/v1/namespaces/" + ns[0], nil
+}
+
+func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dry bool, ns []string) error {
+	c, prefix, err := namespaceClient(ctx, c, ns)
+	if err != nil {
+		return err
+	}
 	if len(paths) == 0 {
-		return errors.New("usage: nothing apply [-dry] -f FILE|DIR|-")
+		return errors.New("usage: nothing apply [-n NAMESPACE] [-dry] -f FILE|DIR|-")
 	}
 	objs, err := spec.ReadFiles(paths)
 	if err != nil {
@@ -530,7 +561,14 @@ func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dr
 	if len(objs) == 0 {
 		return errors.New("no objects in those files")
 	}
-	path := "/v1/apply"
+	if len(ns) > 0 {
+		for _, o := range objs {
+			if o.Kind != spec.KindService {
+				return errors.New("apply -n takes only Services")
+			}
+		}
+	}
+	path := prefix + "/apply"
 	if dry {
 		path += "?dry=1"
 	}
@@ -703,7 +741,16 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 	sel := fs.String("l", "", "label selector, a=b,c=d")
 	format := fs.String("o", "", "yaml or json; a table when empty")
 	watch := fs.Bool("w", false, "print again on every change")
+	var ns stringFlags
+	fs.Var(&ns, "n", "select a Service namespace")
 	rest := parse(fs, args)
+	c, prefix, err := namespaceClient(ctx, c, ns)
+	if err != nil {
+		return err
+	}
+	if len(ns) > 0 && len(rest) == 0 {
+		return errors.New("get -n requires services")
+	}
 	if len(rest) == 0 {
 		if *watch {
 			return errors.New("get -w needs a KIND")
@@ -711,11 +758,14 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 		return getAll(ctx, out, c, *sel, *format)
 	}
 	if len(rest) > 2 {
-		return errors.New("usage: nothing get [KIND [NAME]] [-l a=b] [-o yaml|json] [-w]")
+		return errors.New("usage: nothing get [KIND [NAME]] [-n NAMESPACE] [-l a=b] [-o yaml|json] [-w]")
 	}
 	kind, ok := spec.KnownKind(rest[0])
 	if !ok {
 		return fmt.Errorf("no kind %q", rest[0])
+	}
+	if len(ns) > 0 && (kind != spec.KindService || len(rest) == 2 && spec.ValidName(rest[1], 50) != nil) {
+		return errors.New("get -n requires services [NAME]")
 	}
 	var index uint64
 	for {
@@ -723,10 +773,10 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 		var err error
 		if len(rest) == 2 {
 			var o spec.Object
-			index, err = c.Get(ctx, fmt.Sprintf("/v1/objects/%s/%s?index=%d&wait=5m", kind, url.PathEscape(rest[1]), index), &o)
+			index, err = c.Get(ctx, fmt.Sprintf("%s/objects/%s/%s?index=%d&wait=5m", prefix, kind, url.PathEscape(rest[1]), index), &o)
 			objs = []*spec.Object{&o}
 		} else {
-			index, err = c.Get(ctx, fmt.Sprintf("/v1/objects/%s?selector=%s&index=%d&wait=5m", kind, url.QueryEscape(*sel), index), &objs)
+			index, err = c.Get(ctx, fmt.Sprintf("%s/objects/%s?selector=%s&index=%d&wait=5m", prefix, kind, url.QueryEscape(*sel), index), &objs)
 		}
 		if err != nil {
 			return err

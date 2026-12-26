@@ -179,3 +179,94 @@ func TestNamespaceScale(t *testing.T) {
 	}
 	t.Fatal("missing audit actor")
 }
+
+func TestNamespaceEndpoints(t *testing.T) {
+	cfg := namespaceConfig()
+	q := cfg.Namespaces["blue"]
+	q.MaxCPU = 300
+	cfg.Namespaces["blue"] = q
+	ss, _ := testServers(t, 3, "https", cfg)
+	s, follower := leader(t, ss)
+	const base = "https://example.com/v1/namespaces/blue"
+	const web = "kind: Service\nname: web\nlabels: {team: a}\nspec:\n  run: {exec: web}\n  resources: {cpu: 150}\n"
+	other := strings.Replace(web, "name: web", "name: other", 1)
+	for _, body := range []string{web + "---\n" + other, web + "---\nkind: Config\nname: web\nspec: {data: {a: b}}\n", web + "  replicas: 3\n"} {
+		for _, suffix := range []string{"?dry=1", ""} {
+			if r := call(t, follower, "POST", base+"/apply"+suffix, tok, body); r.Code != 400 {
+				t.Fatalf("unexpected apply: %d %s", r.Code, r.Body)
+			}
+		}
+	}
+	results(t, call(t, follower, "POST", base+"/apply?dry=1", tok, web))
+	if len(s.list(spec.KindService)) != 0 {
+		t.Fatal("partial or dry write")
+	}
+	results(t, call(t, follower, "POST", base+"/apply", tok, web))
+	results(t, call(t, s, "POST", "/v1/apply", tok, other))
+	for _, suffix := range []string{"", "?selector=team=a", "/web"} {
+		r := call(t, s, "GET", base+"/objects/Service"+suffix, tok, nil)
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"name":"web"`) || strings.Contains(r.Body.String(), `"name":"other"`) || r.Header().Get("X-Nothing-Index") == "" {
+			t.Fatal(suffix, r.Code, r.Body)
+		}
+	}
+	if r := call(t, s, "GET", base+"/objects/Service?selector=team=b", tok, nil); r.Code != 200 || strings.TrimSpace(r.Body.String()) != "[]" {
+		t.Fatal(r.Code, r.Body)
+	}
+	for _, path := range []string{base + "/objects/Service/other", base + "/objects/Config", strings.Replace(base, "blue", "unknown", 1) + "/objects/Service", strings.Replace(base, "https:", "http:", 1) + "/objects/Service"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			if r := call(t, s, method, path, tok, nil); r.Code != 404 && r.Code != 403 {
+				t.Fatal(method, path, r.Code)
+			}
+		}
+	}
+}
+
+func TestNamespaceReservations(t *testing.T) {
+	for _, key := range []string{"cpu", "memory", "disk", "iops"} {
+		t.Run(key, func(t *testing.T) {
+			s := &Server{store: store.New(), cfg: namespaceConfig()}
+			q := s.cfg.Namespaces["blue"]
+			switch key {
+			case "cpu":
+				q.MaxCPU = 100
+			case "memory":
+				q.MaxMemory = 100
+			case "disk":
+				q.MaxDisk = 100
+			case "iops":
+				q.MaxIOPS = 100
+			}
+			s.cfg.Namespaces["blue"] = q
+			put := func(name string, n, v int) store.Op {
+				return store.Put(&spec.Object{Meta: spec.Meta{Kind: spec.KindService, Name: name}, Spec: []byte(fmt.Sprintf(`{"replicas":%d,"resources":{"%s":%d}}`, n, key, v))})
+			}
+			check := func(ok, atomic bool, ops ...store.Op) {
+				t.Helper()
+				_, err := s.quotaCheck(&store.Batch{Atomic: atomic, Ops: ops}, nil)
+				if ok && err != nil || !ok && (!errors.Is(err, errQuota) || !strings.Contains(err.Error(), key)) {
+					t.Fatal("want allowed", ok, "got", err)
+				}
+			}
+			if err := guardWrite(s.store, put("web", 2, 40)); err != nil {
+				t.Fatal(err)
+			}
+			check(true, true, put("api", 1, 20))
+			check(false, true, put("api", 1, 21))
+			check(false, true, put("web", 2, 51))
+			check(false, true, put("api", 1, 0))
+			check(true, true, put("api", 0, 0))
+			for _, atomic := range []bool{false, true} {
+				check(atomic, atomic, put("web", 2, 30), put("api", 1, 40))
+			}
+			if err := guardWrite(s.store, put("web", 2, 60)); err != nil {
+				t.Fatal(err)
+			}
+			check(true, true, put("web", 2, 55))
+			check(false, true, put("web", 2, 61))
+		})
+	}
+	limits := budget{3, 1 << 62}
+	if _, err := limits.desired(&spec.Object{Spec: []byte(`{"replicas":2,"resources":{"cpu":4611686018427387904}}`)}, true); !errors.Is(err, errQuota) {
+		t.Fatal("reservation overflow", err)
+	}
+}

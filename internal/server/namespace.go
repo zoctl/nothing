@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net/http"
 	"slices"
 
 	"github.com/zoctl/nothing/internal/spec"
@@ -12,9 +14,15 @@ import (
 
 // Namespaces partition existing Service names, not mutable labels. Servers
 // must use the same policy. Unlisted names keep their existing semantics.
-type Namespaces map[string]struct {
+type Namespaces map[string]ServiceNamespace
+
+type ServiceNamespace struct {
 	Services    []string `json:"services"`
 	MaxReplicas int32    `json:"maxReplicas"`
+	MaxCPU      int64    `json:"maxCPU,omitempty"`
+	MaxMemory   int64    `json:"maxMemory,omitempty"`
+	MaxDisk     int64    `json:"maxDisk,omitempty"`
+	MaxIOPS     int64    `json:"maxIOPS,omitempty"`
 	Scalers     []string `json:"scalers,omitempty"`
 }
 
@@ -29,6 +37,9 @@ func (ns Namespaces) Validate(token string, secureServer bool) error {
 	for name, q := range ns {
 		if spec.ValidName(name, 63) != nil || len(q.Services) == 0 || q.MaxReplicas <= 0 {
 			return errors.New("namespaces require a name, services and positive maxReplicas")
+		}
+		if min(q.MaxCPU, q.MaxMemory, q.MaxDisk, q.MaxIOPS) < 0 {
+			return errors.New("namespace reservation limits cannot be negative")
 		}
 		for _, svc := range q.Services {
 			if spec.ValidName(svc, 50) != nil || seen[svc] {
@@ -45,17 +56,67 @@ func (ns Namespaces) Validate(token string, secureServer bool) error {
 	return nil
 }
 
-var errQuota = errors.New("namespace replica quota")
+// Require explicit membership even on reads. The namespace is a guard for
+// administrators, not permission to deploy arbitrary code with a scoped token.
+func (s *Server) inNamespace(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ns, ok := s.cfg.Namespaces[r.PathValue("namespace")]
+		if !ok || r.TLS == nil || !s.delegationTLS() || !s.adminBearer(r) {
+			writeErr(w, 403, errors.New("namespace not available"))
+			return
+		}
+		name := r.PathValue("name")
+		if r.Method != http.MethodPost && (r.PathValue("kind") != spec.KindService || name != "" && !slices.Contains(ns.Services, name)) {
+			writeErr(w, 404, errors.New("not a Service in this namespace"))
+			return
+		}
+		next(w, r)
+	}
+}
 
-func desired(o *spec.Object) (int64, error) {
+var errQuota = errors.New("namespace quota")
+
+// Each dimension is checked independently so an over-budget namespace
+// can shrink one reservation without having to fix every other one first.
+var quotaFields = [...]string{"replicas", "cpu", "memory", "disk", "iops"}
+
+type budget [len(quotaFields)]int64
+
+func (q ServiceNamespace) limits() budget {
+	return budget{int64(q.MaxReplicas), q.MaxCPU, q.MaxMemory, q.MaxDisk, q.MaxIOPS}
+}
+
+func (limits budget) desired(o *spec.Object, changed bool) (budget, error) {
+	var use budget
 	if o == nil {
-		return 0, nil
+		return use, nil
 	}
 	var sp spec.ServiceSpec
 	if json.Unmarshal(o.Spec, &sp) != nil || sp.Every || sp.ReplicaCount() < 0 {
-		return 0, fmt.Errorf("%w: %s requires fixed replicas", errQuota, o.Ref())
+		return use, fmt.Errorf("%w: %s requires fixed replicas", errQuota, o.Ref())
 	}
-	return int64(sp.ReplicaCount()), nil
+	n := int64(sp.ReplicaCount())
+	if n == 0 {
+		return use, nil
+	}
+	r := sp.Resources
+	if r == nil {
+		r = &spec.Resources{}
+	}
+	per := budget{1, int64(r.CPU), int64(r.Memory), int64(r.Disk), int64(r.IOPS)}
+	for i, limit := range limits {
+		if limit == 0 {
+			continue
+		}
+		if per[i] == 0 && changed {
+			return use, fmt.Errorf("%w: %s needs a %s reservation", errQuota, o.Ref(), quotaFields[i])
+		}
+		if per[i] < 0 || per[i] > math.MaxInt64/n {
+			return use, fmt.Errorf("%w: invalid %s total for %s", errQuota, quotaFields[i], o.Ref())
+		}
+		use[i] = n * per[i]
+	}
+	return use, nil
 }
 
 // Plan outside the Raft lock. At append, compare the Service index after
@@ -86,32 +147,42 @@ func (s *Server) quotaCheck(b *store.Batch, prior func() error) (func() error, e
 			continue
 		}
 		affected = true
-		left := int64(q.MaxReplicas)
-		growing := false
+		limits := q.limits()
+		left := limits
+		var growing [len(quotaFields)]bool
 		for _, svc := range q.Services {
 			cur := s.store.Get(spec.KindService, svc)
-			before, err := desired(cur)
-			next := puts[svc]
-			if next == nil {
-				next = cur
+			before, err := limits.desired(cur, false)
+			count := before
+			if next := puts[svc]; next != nil {
+				var e error
+				count, e = limits.desired(next, true)
+				if e != nil {
+					return nil, e
+				}
+			} else if err != nil {
+				return nil, err
 			}
-			count, e := desired(next)
-			if e != nil {
-				return nil, e
-			}
-			if err != nil || count > before {
-				growing = true
-			}
-			// A partial batch cannot count on another conditional write succeeding.
-			if !b.Atomic && len(b.Ops) > 1 {
-				count = max(count, before)
-			}
-			if left >= 0 {
-				left -= count
+			for i, n := range count {
+				if err != nil || n > before[i] {
+					growing[i] = true
+				}
+				// A partial batch cannot count on another conditional write succeeding.
+				if !b.Atomic && len(b.Ops) > 1 {
+					if err != nil {
+						return nil, err
+					}
+					n = max(n, before[i])
+				}
+				if left[i] >= 0 {
+					left[i] -= n
+				}
 			}
 		}
-		if left < 0 && growing {
-			return nil, fmt.Errorf("%w: %s allows %d desired replicas", errQuota, name, q.MaxReplicas)
+		for i, n := range left {
+			if n < 0 && growing[i] {
+				return nil, fmt.Errorf("%w: %s allows %d %s", errQuota, name, limits[i], quotaFields[i])
+			}
 		}
 	}
 	if !affected {
