@@ -14,6 +14,7 @@ import (
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/ctrl"
 	"github.com/zoctl/nothing/internal/diagnostic"
+	"github.com/zoctl/nothing/internal/dns"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -27,6 +28,7 @@ type doctorReport struct {
 	ReadyNodes  int                     `json:"readyNodes"`
 	Nodes       int                     `json:"nodes"`
 	DomainCheck *domainCheck            `json:"domainCheck,omitempty"`
+	DNS         *roleReport             `json:"dns,omitempty"`
 	Backup      *diagnostic.BackupPoint `json:"backup,omitempty"`
 	Findings    []doctorFinding         `json:"findings"`
 }
@@ -47,7 +49,13 @@ func (r *doctorReport) add(check, object, detail string) {
 }
 
 func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
+	return doctorWithProbe(ctx, out, c, args, dns.Probe)
+}
+
+func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []string, probe dnsProbe) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	role := doctorRole{probe: probe}
+	role.flags(fs)
 	format := fs.String("o", "", "output format: json (default: text)")
 	var monitor backupMonitor
 	monitor.flags(fs)
@@ -63,7 +71,10 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 		return err
 	}
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
-		return errors.New("usage: nothing doctor [--failure-domain LABEL] [-o json] [" + monitorUsage + "]")
+		return errors.New("usage: nothing doctor [--failure-domain LABEL] [-o json] [" + roleUsage + "] [" + monitorUsage + "]")
+	}
+	if err := role.validate(); err != nil {
+		return err
 	}
 	backup, err := monitor.reader(fs)
 	if err != nil {
@@ -71,7 +82,7 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	}
 
 	r := doctorReport{Findings: []doctorFinding{}}
-	if err := r.inspect(ctx, c, domain); err != nil {
+	if err := r.inspect(ctx, c, domain, role); err != nil {
 		return err
 	}
 	if backup != nil {
@@ -94,6 +105,9 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 		fmt.Fprintf(&text, "ready voters %d/%d (quorum %d), ready nodes %d/%d, %d findings\n", r.ReadyVoters, r.Voters, r.Quorum, r.ReadyNodes, r.Nodes, len(r.Findings))
 		if d := r.DomainCheck; d != nil {
 			fmt.Fprintf(&text, "single-domain loss: %d domains, Raft and %d services checked\n", d.Domains, d.Services)
+		}
+		if d := r.DNS; d != nil {
+			fmt.Fprintf(&text, "DNS %s: %d/%d resolvers confirmed against role holder\n", d.Name, d.Matched, d.Resolvers)
 		}
 		if p := r.Backup; p != nil {
 			fmt.Fprintf(&text, "reported backup: index %d, started %s (age %.1fs, limit %.1fs), kept %d, isolated drill %.3fs",
@@ -120,7 +134,7 @@ func doctorReadError(what string, err error) error {
 	return diagnostic.ReadError("doctor", what, err)
 }
 
-func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string) error {
+func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string, role doctorRole) error {
 	var st struct {
 		Peers    []string
 		Leader   string
@@ -136,7 +150,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 	voters := r.checkNodes(nodes, st.Peers, st.Leader)
 	if st.CaughtUp != nil && !*st.CaughtUp {
 		r.add("readiness", "Raft", "answering server has not caught up")
-	} else if domain != "" && st.CaughtUp == nil {
+	} else if (domain != "" || role.name != "") && st.CaughtUp == nil {
 		r.add("readiness", "Raft", "cannot confirm answering server has caught up")
 	}
 
@@ -194,6 +208,10 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 		for _, risk := range d.Risks {
 			r.add("failure-domain", risk.Object, fmt.Sprintf("worst single loss leaves %d ready, need %d", risk.Remaining, risk.Required))
 		}
+	}
+	if role.name != "" {
+		role.check(ctx, r, st.CaughtUp != nil && *st.CaughtUp, nodes, services, instances)
+		return ctx.Err()
 	}
 	return nil
 }

@@ -1,7 +1,10 @@
 package dns
 
 import (
+	"iter"
+	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/zoctl/nothing/internal/spec"
@@ -25,35 +28,52 @@ func (z *Zone) singleName(q string) string {
 	return ""
 }
 
-// Count instances, not distinct addresses. A second claimant is a conflict
-// even if it's on the same node or its node has disappeared from the watch.
+// SingleRoleNode returns the node claiming ROLE.SERVICE, or an empty
+// string for a missing or ambiguous claim. The caller checks the node.
+func SingleRoleNode(name string, instances map[string]*spec.Instance) string {
+	return claimants(map[string]bool{name: true}, "", maps.Values(instances))[name]
+}
+
 func (z *Zone) singleHolders(nodes []*spec.Node, instances []*spec.Instance, ips map[string]netip.Addr) map[string]bool {
 	ready := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		ready[n.Name] = n.Status.Ready
 	}
 	holders := make(map[string]bool, len(z.single))
-	for _, in := range instances {
+	for name, node := range claimants(z.single, "."+z.domain, slices.Values(instances)) {
+		ip := ips[node]
+		holders[name] = node != "" && ready[node] && ip.IsValid() && !ip.IsUnspecified()
+	}
+	return holders
+}
+
+// Count instances, not distinct addresses. A second claimant is a conflict
+// even if it's on the same node or its node has disappeared from the watch.
+func claimants(roles map[string]bool, zone string, instances iter.Seq[*spec.Instance]) map[string]string {
+	holders := make(map[string]string, len(roles))
+	for in := range instances {
 		svc, ok := strings.CutPrefix(in.Owner, spec.KindService+"/")
 		if !ok || in.Spec.Desired != spec.DesiredRun || in.Status.Phase != spec.PhaseRunning {
 			continue
 		}
-		suffix := "." + svc + "." + z.domain
-		if host := in.Name + suffix; z.single[host] {
+		suffix := "." + svc + zone
+		if host := in.Name + suffix; roles[host] {
 			// Instance names share the same namespace as role names.
-			holders[host] = false
+			holders[host] = ""
 		}
 		if !in.Status.Ready {
 			continue
 		}
 		for _, role := range in.Status.Roles {
 			name := role + suffix
-			if !z.single[name] {
+			if !roles[name] {
 				continue
 			}
-			_, duplicate := holders[name]
-			ip := ips[in.Spec.Node]
-			holders[name] = !duplicate && ready[in.Spec.Node] && ip.IsValid() && !ip.IsUnspecified()
+			if _, duplicate := holders[name]; duplicate {
+				holders[name] = ""
+			} else {
+				holders[name] = in.Spec.Node
+			}
 		}
 	}
 	return holders

@@ -73,8 +73,9 @@ leader read. Other names can still answer from the last view.
 
 This bounds the age of the watch, not of the probe result. DNS doesn't
 fence a former primary. Clients and resolvers can ignore TTLs or serve
-stale answers on error. Check the resolver with `nothing dns-check` and
-verify the role at the database before writing.
+stale answers on error. Use [`nothing doctor --dns-role`](cli.md#check-role-dns)
+to compare the answers with the reported holder, or `nothing dns-check`
+to see the addresses. Verify the role at the database before writing.
 
 ## Local TCP routes
 

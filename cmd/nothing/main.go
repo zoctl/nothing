@@ -117,6 +117,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                [-interval 1m] [-o json]  report or reconcile a Git set over HTTPS
   nothing upgrade status [-o json]       show node versions and upgrade waits
   nothing doctor [--failure-domain LABEL] [-o json]
+                 [` + roleUsage + `]
                  [` + monitorUsage + `]
                                          check cluster health, exit 1 on findings or read failure
   nothing capacity [-o json]             show node reservations and capacity

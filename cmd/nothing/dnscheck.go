@@ -16,21 +16,49 @@ func dnsCheck(ctx context.Context, out io.Writer, args []string) error {
 	return checkResolvers(ctx, out, args, dns.Probe)
 }
 
-func checkResolvers(ctx context.Context, out io.Writer, args []string, probe func(context.Context, netip.AddrPort, string, bool) ([]netip.Addr, error)) error {
-	fs := flag.NewFlagSet("dns-check", flag.ContinueOnError)
-	auth := fs.String("authority", "127.0.0.1:5354", "agent DNS address")
-	var resolvers []netip.AddrPort
+type dnsProbe func(context.Context, netip.AddrPort, string, bool) ([]netip.Addr, error)
+
+type dnsTargets struct {
+	authority netip.AddrPort
+	resolvers []netip.AddrPort
+}
+
+func (d *dnsTargets) flags(fs *flag.FlagSet) {
+	fs.Func("authority", "agent DNS address (default 127.0.0.1:5354)", func(value string) error {
+		if d.authority.IsValid() {
+			return errors.New("give one authority")
+		}
+		addr, err := dnsEndpoint(value)
+		d.authority = addr
+		return err
+	})
 	fs.Func("resolver", "recursive DNS address (repeat up to 8 times)", func(value string) error {
 		addr, err := dnsEndpoint(value)
 		if err != nil {
 			return err
 		}
-		if len(resolvers) == 8 || slices.Contains(resolvers, addr) {
+		if len(d.resolvers) == 8 || slices.Contains(d.resolvers, addr) {
 			return errors.New("give up to 8 distinct resolvers")
 		}
-		resolvers = append(resolvers, addr)
+		d.resolvers = append(d.resolvers, addr)
 		return nil
 	})
+}
+
+func (d *dnsTargets) validate() error {
+	if !d.authority.IsValid() {
+		d.authority = netip.MustParseAddrPort("127.0.0.1:5354")
+	}
+	if len(d.resolvers) == 0 || slices.Contains(d.resolvers, d.authority) {
+		return errors.New("give one to eight resolvers, each different from the authority")
+	}
+	return nil
+}
+
+func checkResolvers(ctx context.Context, out io.Writer, args []string, probe dnsProbe) error {
+	fs := flag.NewFlagSet("dns-check", flag.ContinueOnError)
+	var targets dnsTargets
+	targets.flags(fs)
 	var expected []netip.Addr
 	fs.Func("expect", "expected IP address (repeat for the full set)", func(value string) error {
 		ip, err := netip.ParseAddr(value)
@@ -43,10 +71,10 @@ func checkResolvers(ctx context.Context, out io.Writer, args []string, probe fun
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	a, err := dnsEndpoint(*auth)
-	if fs.NArg() != 1 || err != nil || len(resolvers) == 0 || slices.Contains(resolvers, a) {
+	if fs.NArg() != 1 || targets.validate() != nil {
 		return errors.New("usage: nothing dns-check [-authority IP:PORT] -resolver IP:PORT ... [-expect IP ...] NAME")
 	}
+	a, resolvers := targets.authority, targets.resolvers
 	slices.SortFunc(expected, netip.Addr.Compare)
 	expected = slices.Compact(expected)
 	read := func(label string, addr netip.AddrPort) ([]netip.Addr, error) {

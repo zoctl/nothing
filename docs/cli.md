@@ -618,6 +618,8 @@ the next.
 - `backup` (opt-in): the [last reported backup drill](#monitor-a-backup-drill)
   is unavailable, invalid, too old or over its time budget. An unreadable
   local report is a finding, not a reason to skip cluster checks.
+- `dns` (opt-in): a [single-holder role](#check-role-dns) has no clear
+  holder, or an answer is missing, ambiguous or different from its node IP.
 
 Exit 0 means no findings. Exit 1 with a report means findings. A failed
 cluster read exits 1 with an error on stderr and no partial report on stdout.
@@ -649,6 +651,33 @@ finding with this option.
 This doesn't predict recovery or test application-level quorum. Use
 `nothing resilience --lose-domain rack=a` to try placing replacements
 for a particular loss.
+
+### Check role DNS
+
+```sh
+nothing doctor --dns-role primary.pg.nothing \
+  -resolver 10.0.0.53:53 -resolver 10.0.0.54:53 -o json
+```
+
+Give one `ROLE.SERVICE.ZONE` and one to eight different recursive
+resolvers. Use `-authority IP:PORT` if the agent isn't on `127.0.0.1:5354`.
+The CLI queries the agent, each resolver in order, then the agent again,
+using the same TCP probes as [`dns-check`](network.md#dns). No DNS check
+runs by default.
+
+The expected address comes from the cluster, not DNS. The answering server
+must report `caught_up: true`, the Service must define the role and the
+[role holder](network.md#single-holder-roles) must be unambiguous and on a
+ready node with an IP. Otherwise `doctor` reports a finding without sending
+DNS queries. Two instances claiming the same role on one IP still fail.
+
+The report shows the name, number of configured resolvers and number that
+returned just the expected address (`dns.name`, `dns.resolvers` and
+`dns.matched`). Findings identify resolvers by position, starting at 1.
+Even if every resolver matches, a failed or mismatched authority read is a
+finding. For addresses and lookup errors use `dns-check` instead. The reads
+can straddle a role change. A match doesn't prove that the reported role
+is current or that the previous primary stopped accepting writes.
 
 ## Placement and dependencies
 

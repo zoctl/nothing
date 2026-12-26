@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +38,7 @@ func runDoctor(t *testing.T, responses map[string]string, args ...string) (strin
 	return runDiagnostic(t, responses, "doctor", args...)
 }
 
-func runDiagnostic(t *testing.T, responses map[string]string, cmd string, args ...string) (string, error) {
+func diagnosticClient(t *testing.T, responses map[string]string) *api.Client {
 	t.Helper()
 	seen := map[string]bool{}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +54,12 @@ func runDiagnostic(t *testing.T, responses map[string]string, cmd string, args .
 		}
 		fmt.Fprint(w, body)
 	})
-	c := &api.Client{Addrs: []string{"http://cluster"}, Token: "private-data", HTTP: &http.Client{Transport: handlerTransport{h}}}
+	return &api.Client{Addrs: []string{"http://cluster"}, Token: "private-data", HTTP: &http.Client{Transport: handlerTransport{h}}}
+}
+
+func runDiagnostic(t *testing.T, responses map[string]string, cmd string, args ...string) (string, error) {
+	t.Helper()
+	c := diagnosticClient(t, responses)
 	var out bytes.Buffer
 	var err error
 	if cmd == "doctor" {
@@ -200,6 +207,100 @@ func TestDoctorDomain(t *testing.T) {
 	for _, args := range [][]string{{"--failure-domain="}, {"--failure-domain=rack=a"}, {"--failure-domain=rack", "--failure-domain=name"}} {
 		if out, err := runDoctor(t, nil, args...); err == nil || out != "" {
 			t.Errorf("accepted %q: %s", args, out)
+		}
+	}
+}
+
+func doctorDNSCluster() map[string]string {
+	r := doctorCluster()
+	r["/v1/objects/Node"] = strings.Replace(r["/v1/objects/Node"], `"address":"a:1"`, `"address":"a:1","ip":"10.0.0.12"`, 1)
+	r["/v1/objects/Service"] = `[{"kind":"Service","name":"pg","spec":{"replicas":1,"roles":{"primary":{"http":"/primary"}}},"status":{"replicas":1,"ready":1,"updated":1}}]`
+	r["/v1/objects/Instance"] = `[{"kind":"Instance","name":"pg-0","owner":"Service/pg","spec":{"node":"a","desired":"run"},"status":{"phase":"running","ready":true,"roles":["primary"]}}]`
+	return r
+}
+
+func TestDoctorDNS(t *testing.T) {
+	args := []string{"--dns-role=Primary.pg.Cluster.Example.", "-authority=10.0.0.1:5354", "-resolver=10.0.0.53:53", "-resolver=10.0.0.54:53"}
+	const name = "primary.pg.cluster.example"
+	current := []netip.Addr{netip.MustParseAddr("10.0.0.12")}
+	old := []netip.Addr{netip.MustParseAddr("10.0.0.11")}
+	run := func(jsonOutput bool, answers ...[]netip.Addr) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		var calls int
+		endpoints := []string{"10.0.0.1:5354", "10.0.0.53:53", "10.0.0.54:53", "10.0.0.1:5354"}
+		probe := func(_ context.Context, addr netip.AddrPort, n string, aa bool) ([]netip.Addr, error) {
+			if n != name || calls >= len(endpoints) || addr.String() != endpoints[calls] || aa != (addr.Port() == 5354) {
+				t.Fatalf("unexpected probe %d %s %s aa=%t", calls, addr, n, aa)
+			}
+			answer := answers[calls]
+			calls++
+			if answer == nil {
+				return nil, errors.New("private-data")
+			}
+			return answer, nil
+		}
+		flags := args
+		if jsonOutput {
+			flags = append(flags, "-o=json")
+		}
+		err := doctorWithProbe(t.Context(), &out, diagnosticClient(t, doctorDNSCluster()), flags, probe)
+		if calls != len(endpoints) || strings.Contains(out.String(), "10.0.0.") || strings.Contains(out.String()+fmt.Sprint(err), "private-data") {
+			t.Fatal("unexpected probe count or sensitive output")
+		}
+		return out.String(), err
+	}
+	out, err := run(true, current, current, current, current)
+	var got doctorReport
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || !got.OK || got.DNS == nil || *got.DNS != (roleReport{name, 2, 2}) {
+		t.Fatalf("healthy: %s %v", out, err)
+	}
+	out, err = run(true, old, old, old, old)
+	if err == nil || json.Unmarshal([]byte(out), &got) != nil || got.OK || got.DNS == nil || got.DNS.Matched != 0 || len(got.Findings) != 4 {
+		t.Fatalf("stale agreement: %s %v", out, err)
+	}
+	out, err = run(true, []netip.Addr{old[0], current[0]}, current, current, current)
+	if err == nil || json.Unmarshal([]byte(out), &got) != nil || got.OK || got.DNS == nil || got.DNS.Matched != 2 || len(got.Findings) != 1 {
+		t.Fatalf("extra authority address: %s %v", out, err)
+	}
+	out, err = run(false, current, nil, current, old)
+	if err == nil || !strings.Contains(out, "1/2 resolvers") || !strings.Contains(out, "dns Service/pg: resolver 1 lookup failed") || !strings.Contains(out, "authority recheck answer differs") {
+		t.Fatalf("partial: %s %v", out, err)
+	}
+}
+
+func TestDoctorDNSNoProbe(t *testing.T) {
+	const role = "--dns-role=primary.pg.nothing"
+	const resolver = "-resolver=10.0.0.53:53"
+	for _, args := range [][]string{{role}, {role, role, resolver}, {resolver}, {"-authority=10.0.0.1:53"},
+		{resolver, "--dns-role=primary.pg"}, {resolver, "--dns-role=primary.node.nothing"}, {resolver, "--dns-role=primary.pg..example"}} {
+		if out, err := runDoctor(t, nil, args...); err == nil || out != "" {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	probe := func(context.Context, netip.AddrPort, string, bool) ([]netip.Addr, error) {
+		t.Fatal("probed without a verified holder")
+		return nil, nil
+	}
+	const inst = "/v1/objects/Instance"
+	for _, tc := range []struct{ path, from, to, finding string }{
+		{"/v1/status", `,"caught_up":true`, ``, "cannot verify role"},
+		{"/v1/status", `"caught_up":true`, `"caught_up":false`, "cannot verify role"},
+		{"/v1/objects/Node", "10.0.0.12", "0.0.0.0", "no usable node address"},
+		{"/v1/objects/Service", "primary", "secondary", "not configured"},
+		{inst, `"node":"a"`, `"node":"missing"`, "no ready node"},
+		{inst, `"ready":true`, `"ready":false`, "missing or ambiguous"},
+		{inst, `"desired":"run"`, `"desired":"stop"`, "missing or ambiguous"},
+		{inst, "primary", "secondary", "missing or ambiguous"},
+		{inst, "pg-0", "primary", "missing or ambiguous"},
+		{inst, `[`, `[{"kind":"Instance","name":"pg-1","owner":"Service/pg","spec":{"node":"a","desired":"run"},"status":{"phase":"running","ready":true,"roles":["primary"]}},`, "missing or ambiguous"},
+	} {
+		responses := doctorDNSCluster()
+		responses[tc.path] = strings.Replace(responses[tc.path], tc.from, tc.to, 1)
+		var out bytes.Buffer
+		err := doctorWithProbe(t.Context(), &out, diagnosticClient(t, responses), []string{role, resolver}, probe)
+		if err == nil || !strings.Contains(out.String(), tc.finding) {
+			t.Fatalf("want %s, got %s %v", tc.finding, &out, err)
 		}
 	}
 }
