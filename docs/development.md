@@ -17,7 +17,8 @@ Git repository, a private cache and the in-memory cluster. It checks a
 failed test, a passing commit behind the branch tip, reuse of cached
 results and the package digest. It builds a temporary `nothing` with
 `GOPROXY=off`, stores the package through the Workflow and reads it
-back by digest. It doesn't deploy anything.
+back by digest. It previews GitHub statuses for passing and failing
+commits without contacting GitHub or deploying anything.
 
 ```sh
 NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow$' -count=1

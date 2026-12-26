@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -150,6 +151,13 @@ components:
 			}
 			t.Fatalf("%s: expected failure at %q, got %s %s", name, tc.failed, r.Status.Phase, r.Status.Message)
 		}
+		if tc.ref == good || tc.ref == bad {
+			state := "success"
+			if tc.ref == bad {
+				state = "failure"
+			}
+			checkStatusPreview(t, cli, r, tc.ref, state)
+		}
 		if tc.cached {
 			for _, job := range []string{"test", "build"} {
 				ins := c.instances("Job/" + spec.RunJobName(name, job, 0))
@@ -179,5 +187,21 @@ components:
 		if b, err := os.ReadFile(dst); err != nil || !bytes.Equal(pkg, b) {
 			t.Fatalf("retrieved artifact differs: %v", err)
 		}
+	}
+}
+
+func checkStatusPreview(t *testing.T, cli string, r *spec.WorkflowRun, sha, state string) {
+	t.Helper()
+	data, err := json.Marshal(r.Object())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), cli, "commit-status", "-repo", "org/app", "-workflow", "build", "-require", "archive", "-sha", sha)
+	cmd.Env = []string{}
+	cmd.Stdin = bytes.NewReader(data)
+	var plan struct{ Status struct{ State string } }
+	b, err := cmd.CombinedOutput()
+	if err != nil || json.Unmarshal(b, &plan) != nil || plan.Status.State != state {
+		t.Fatalf("expected %s preview: %v: %s", state, err, b)
 	}
 }

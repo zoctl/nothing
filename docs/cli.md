@@ -37,6 +37,8 @@ on a Git server or [`nothing hook`](workflows.md#github-push-hook) for
 signed GitHub events. Both use a Workflow run token, not agent credentials.
 [`nothing artifact`](workflows.md#local-artifacts) stores and retrieves build
 outputs by digest on the worker, without cluster access.
+[`nothing commit-status`](workflows.md#github-commit-status) previews a GitHub
+status from one exported Run and posts it only with the preview's approval digest.
 
 `nothing edit service web` (or `nothing edit svc/web`) opens the live
 labels and spec as YAML. Set `NOTHING_EDITOR`, `VISUAL` or `EDITOR`, in

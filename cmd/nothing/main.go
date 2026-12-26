@@ -72,6 +72,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          signed GitHub pushes; needs NOTHING_ADDR,
                                          NOTHING_HOOK_SECRET and NOTHING_RUN_TOKEN
                                          instead of agent config or NOTHING_TOKEN
+  ` + commitStatusUsage + `
+                                         preview a GitHub commit status from one Run on stdin
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys
@@ -217,6 +219,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return edit(ctx, out, cli(), parse(fs, args), *dry)
 	case "get":
 		return get(ctx, out, cli(), args)
+	case "commit-status":
+		return commitStatus(ctx, os.Stdin, out, args, nil)
 	case "artifact":
 		return artifact(ctx, out, args)
 	case "post-receive":

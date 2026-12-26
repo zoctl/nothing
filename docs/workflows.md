@@ -367,3 +367,46 @@ Prune files older than a day. A duplicate gets 409. A 502 means the start
 failed or its outcome is unknown. The hook doesn't follow redirects, retry
 or remove the claim. Check `nothing get runs -l workflow=build` before
 starting a missed run by hand.
+
+## GitHub commit status
+
+Report one Run from a trusted machine, not from the hook or a build.
+Use a dedicated Workflow that checks out `inputs.ref` from a fixed
+repository, as in [the build example](#build-and-package). Set `sha` to
+that push's full 40-digit lowercase commit ID, independently of the Run.
+Check that the Workflow generation and repository match what you expect.
+
+```sh
+nothing get run build-7 -o json | nothing commit-status \
+  -repo org/app -workflow build -require archive -sha "$sha"
+```
+
+This prints a JSON preview without contacting GitHub. Review `status`,
+`repo`, `sha`, `run`, `uid`, `version` and `workflowGeneration`. To send it,
+repeat with `-approve` and the preview's `approval` digest. Use separate
+process environments: only the reader gets cluster credentials. Transfer
+one fresh export privately to the reporter as `run.json`. On the reporter,
+set `NOTHING_GITHUB_STATUS_TOKEN` and leave `NOTHING_TOKEN`, `NOTHING_RUN_TOKEN`
+and `NOTHING_HOOK_SECRET` unset:
+
+```sh
+nothing commit-status -repo org/app -workflow build -require archive \
+  -sha "$sha" -approve "$approval" < run.json
+```
+
+- Give the reporter a fine-grained or GitHub App installation token with
+  Commit statuses write access only on that repository. Don't pass it on
+  the command line or give it to the builder. The reporter accepts one Run
+  JSON up to 8 MiB. Never use a build artifact as input: the export isn't
+  signed and can include private data. The digest checks the preview, not
+  its source. A changed Run version needs a new preview.
+- The context is `nothing/WORKFLOW/JOB`. Pending and running map to
+  `pending`, failed to `failure` and cancelled to `error`. A successful
+  Run gets `success` only when the required job succeeded. If it was
+  skipped the status is `error`. A wait isn't a build job. The description
+  names the Run and outcome, never job output or failure text.
+- Each approval sends one POST to `api.github.com` with a ten-second
+  timeout, no redirects or retries. Check the commit before retrying an
+  uncertain result. There's no polling, deduplication or check for a newer
+  run on the same SHA. Send updates in order: an old export can replace a
+  newer status for that context.
