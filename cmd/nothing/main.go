@@ -97,7 +97,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing dependencies service NAME [-o json]  list referenced inputs and incoming routes
   nothing dns-check [-authority IP:PORT] -resolver IP:PORT NAME  compare DNS answers
   nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE]
-                     [--fail] [--require-quorum]  simulate node losses
+                     [--fail] [--require-quorum] [--minimum-spare N%]  simulate node losses
   nothing raft                           Raft status of the server answering
   nothing raft add|remove HOST:PORT      add a server to Raft or take one out
   nothing snapshot save|verify|restore   save, verify or export the store

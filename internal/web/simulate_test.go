@@ -69,10 +69,29 @@ func TestSimulateLoss(t *testing.T) {
 	if got := run(`{"nodes":["d"]}`); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
+	data["/v1/status"] = `{"peers":["a:1","b:1","absent:1"],"caught_up":true}`
+	data["/v1/objects/Node"] = strings.ReplaceAll(data["/v1/objects/Node"], `"ready":true`, `"ready":true,"cpu":1000,"memory":500`)
+	data["/v1/objects/Service"] = strings.Replace(data["/v1/objects/Service"], `"replicas":2`, `"replicas":2,"resources":{"cpu":600,"memory":150}`, 1)
+	if got := run(`{"nodes":["c"]}`); got.Spare == nil || got.Spare.CPU != 80 || got.Spare.Memory != 90 {
+		t.Fatalf("missing replacement: %+v", got.Spare)
+	}
+	if got := run(`{"nodes":["b"]}`); got.Spare != nil {
+		t.Fatalf("spare without quorum: %+v", got.Spare)
+	}
 	data["/v1/objects/Node"] = strings.Replace(data["/v1/objects/Node"], `"address":"b:1"`, `"address":"b:1","version":"supervisor-only"`, 1)
 	if got := run(`{"nodes":["d"]}`); got.ReadyVoters != 1 {
 		t.Fatalf("counted a supervisor without control: %+v", got)
 	}
+}
+
+func TestSimulationSpareView(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const report = {voters:3, readyVoters:2, quorum:2, services:[], unplaced:0};
+assert.match(lossSummary(report), /Spare capacity unknown/);
+assert.match(lossSummary({...report,spare:{cpu:0,memory:42}}), /0% CPU .* 42% memory/);
+assert.doesNotMatch(lossSummary({...report,readyVoters:1}), /Spare capacity/);
+`)
 }
 
 func TestSimulationBoundary(t *testing.T) {

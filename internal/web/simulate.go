@@ -20,6 +20,7 @@ type lossReport struct {
 	Quorum      int           `json:"quorum"`
 	Unplaced    int           `json:"unplaced"`
 	Services    []serviceLoss `json:"services"`
+	Spare       *ctrl.Spare   `json:"spare,omitempty"`
 }
 
 type serviceLoss struct {
@@ -90,7 +91,11 @@ func simulate(c *api.Client) http.HandlerFunc {
 			Services: []serviceLoss{},
 		}
 		v.Now = time.Now()
-		for _, l := range ctrl.SimulateLoss(&v, req.Nodes) {
+		losses, spare := ctrl.SimulateRecovery(&v, req.Nodes)
+		if ready >= out.Quorum && status.CaughtUp != nil {
+			out.Spare = spare
+		}
+		for _, l := range losses {
 			s := v.Services[l.Name].Spec
 			out.Unplaced += l.Unplaced
 			out.Services = append(out.Services, serviceLoss{

@@ -2,6 +2,7 @@ package ctrl
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -50,10 +51,57 @@ spec:
 			if got := SimulateLoss(v, []string{"b", "a"}); !reflect.DeepEqual(got, want) {
 				t.Fatalf("loss: %+v, want %+v", got, want)
 			}
+			if got, spare := SimulateRecovery(v, []string{"b", "a"}); spare != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("spare despite unplaced copies: %+v %+v", got, spare)
+			}
 			if !reflect.DeepEqual(v, load()) {
 				t.Fatal("simulation changed the input view")
 			}
 		}
+	}
+}
+
+func TestResilienceSpare(t *testing.T) {
+	s := newSim(t, "a", "b", "c", "d", "e", "f")
+	s.apply(`kind: Service
+name: web
+spec:
+  run: {exec: web}
+  resources: {cpu: 600, memory: 300}
+`)
+	s.tick(time.Second)
+	v, errs := Load(s.st)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	v.Nodes["b"].Status.CPU, v.Nodes["b"].Status.Memory = 1000, 1000
+	v.Nodes["c"].Status.CPU, v.Nodes["c"].Status.Memory = 2000, 1000
+	v.Nodes["d"].Spec.Drain = true
+	v.Nodes["e"].Spec.Unschedulable = true
+	v.Nodes["f"].Status.Ready = false
+	v.Instances["busy"] = &spec.Instance{Meta: spec.Meta{Name: "busy", Owner: "Job/busy"}, Spec: spec.InstanceSpec{Node: "b", Desired: spec.DesiredStop, Template: spec.Template{Resources: &spec.Resources{CPU: 1, Memory: 400}}}}
+	// Include a stopping claim and the new copy, not the lost node or
+	// the three unavailable nodes. 2399 / 3000 rounds down to 79%.
+	losses, spare := SimulateRecovery(v, []string{"a"})
+	if len(losses) != 1 || len(losses[0].Placed) != 1 || spare == nil || *spare != (Spare{CPU: 79, Memory: 65}) {
+		t.Fatalf("%+v spare=%+v", losses, spare)
+	}
+	v.Nodes["c"].Status.Memory = 0
+	if _, spare := SimulateRecovery(v, []string{"a"}); spare != nil {
+		t.Fatal("accepted missing capacity")
+	}
+	if _, spare := SimulateRecovery(&View{}, nil); spare != nil {
+		t.Fatal("accepted empty inventory")
+	}
+}
+
+func TestResilienceExcessClaims(t *testing.T) {
+	v := View{Nodes: map[string]*spec.Node{"a": {Status: spec.NodeStatus{Ready: true, CPU: 1000, Memory: 500}}}, Instances: map[string]*spec.Instance{}}
+	for i, cpu := range []int{math.MaxInt, math.MaxInt, 3} {
+		v.Instances[fmt.Sprint(i)] = &spec.Instance{Spec: spec.InstanceSpec{Node: "a", Template: spec.Template{Resources: &spec.Resources{CPU: cpu}}}}
+	}
+	if _, spare := SimulateRecovery(&v, nil); spare == nil || spare.CPU != 0 || spare.Memory != 100 {
+		t.Fatalf("overflow: %+v", spare)
 	}
 }
 

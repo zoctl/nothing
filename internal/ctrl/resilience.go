@@ -2,6 +2,7 @@ package ctrl
 
 import (
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -22,6 +23,66 @@ type ServiceLoss struct {
 // Only the scratch view gains instances. Existing objects are read-only;
 // even the owner index and ID generator are private to this scenario.
 func SimulateLoss(base *View, lost []string) []ServiceLoss {
+	losses, _ := simulateLoss(base, lost)
+	return losses
+}
+
+// Spare is the percentage of remaining schedulable capacity not reserved
+// after replacements. Round down so a whole-percent gate is exact.
+type Spare struct {
+	CPU    int `json:"cpu"`
+	Memory int `json:"memory"`
+}
+
+// SimulateRecovery measures spare capacity only if all replacements fit.
+// Callers check quorum separately. An incomplete inventory isn't a pass.
+func SimulateRecovery(base *View, lost []string) ([]ServiceLoss, *Spare) {
+	losses, after := simulateLoss(base, lost)
+	for _, loss := range losses {
+		if loss.Unplaced != 0 {
+			return losses, nil
+		}
+	}
+	type room struct{ cpu, memory int64 }
+	free := make(map[string]*room, len(after.Nodes))
+	var cpu, memory int64
+	for name, n := range after.Nodes {
+		if !schedulable(n) {
+			continue
+		}
+		c, m := int64(n.Status.CPU), int64(n.Status.Memory)
+		if c <= 0 || m <= 0 || c > math.MaxInt64/100-cpu || m > math.MaxInt64/100-memory {
+			return losses, nil
+		}
+		cpu += c
+		memory += m
+		free[name] = &room{c, m}
+	}
+	if cpu == 0 {
+		return losses, nil
+	}
+	// Subtract rather than sum claims: a node can be overcommitted and
+	// even a sum that overflows must not turn into spare capacity.
+	for _, in := range after.Instances {
+		n, r := free[in.Spec.Node], in.Spec.Template.Resources
+		if n == nil || r == nil || !holds(in) {
+			continue
+		}
+		if r.CPU < 0 || r.Memory < 0 {
+			return losses, nil
+		}
+		n.cpu = max(0, n.cpu-int64(r.CPU))
+		n.memory = max(0, n.memory-int64(r.Memory))
+	}
+	var freeCPU, freeMemory int64
+	for _, n := range free {
+		freeCPU += n.cpu
+		freeMemory += n.memory
+	}
+	return losses, &Spare{CPU: int(100 * freeCPU / cpu), Memory: int(100 * freeMemory / memory)}
+}
+
+func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {
 	before := View{Instances: base.Instances}
 	v := View{Now: base.Now, Nodes: maps.Clone(base.Nodes), Instances: maps.Clone(base.Instances)}
 	v.defaults()
@@ -92,5 +153,5 @@ func SimulateLoss(base *View, lost []string) []ServiceLoss {
 		}
 		losses = append(losses, l)
 	}
-	return losses
+	return losses, &v
 }

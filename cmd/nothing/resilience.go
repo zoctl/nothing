@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,16 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	fail := fs.Bool("fail", false, "fail on lost quorum, unplaced replicas, no ready copy or lost service volumes")
 	quorum := fs.Bool("require-quorum", false, "fail if the remaining ready voters would not form a majority")
 	pairs := fs.Bool("all-pairs", false, "simulate each pair of nodes")
+	var minimum int
+	fs.Func("minimum-spare", "require N% unreserved CPU and memory after replacements", func(value string) error {
+		digits, ok := strings.CutSuffix(value, "%")
+		n, err := strconv.ParseUint(digits, 10, 8)
+		if minimum != 0 || !ok || err != nil || n < 1 || n > 100 {
+			return errors.New("give --minimum-spare once with 1% to 100%")
+		}
+		minimum = int(n)
+		return nil
+	})
 	var domain string
 	fs.Func("lose-domain", "lose all nodes with LABEL=VALUE", func(value string) error {
 		if domain != "" || value == "" {
@@ -56,7 +67,7 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	})
 	key, value, _ := strings.Cut(domain, "=")
 	if fs.NArg() != 0 || selectors > 1 || (selectors == 1 && !*pairs && lost == nil && (key == "" || value == "")) {
-		return errors.New("usage: nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE] [--fail] [--require-quorum]")
+		return errors.New("usage: nothing resilience [--lose NODE,... | --all-pairs | --lose-domain LABEL=VALUE] [--fail] [--require-quorum] [--minimum-spare N%]")
 	}
 
 	var status struct {
@@ -66,11 +77,19 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	if _, err := c.Get(ctx, "/v1/status", &status); err != nil {
 		return err
 	}
+	if minimum > 0 && status.CaughtUp == nil {
+		return errors.New("--minimum-spare requires Raft catch-up status")
+	}
 	if status.CaughtUp != nil && !*status.CaughtUp {
 		return errors.New("server has not caught up")
 	}
 	if len(status.Peers) == 0 {
 		return errors.New("no Raft voters in /v1/status")
+	}
+	for i, addr := range status.Peers {
+		if addr == "" || slices.Contains(status.Peers[:i], addr) {
+			return errors.New("invalid Raft voters")
+		}
 	}
 	var v ctrl.View
 	var err error
@@ -147,11 +166,19 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 		slices.Sort(singletons)
 		fmt.Fprintln(out, "singletons:", strings.Join(singletons, ", "))
 	}
-	unsafe := 0
+	unsafe, short := 0, 0
+	v.Now = time.Now()
 	for _, names := range scenarios {
-		if reportLoss(out, &v, voters, len(status.Peers), names) {
+		failed, missed := reportLoss(out, &v, voters, len(status.Peers), names, minimum)
+		if failed {
 			unsafe++
 		}
+		if missed {
+			short++
+		}
+	}
+	if short > 0 {
+		return fmt.Errorf("could not confirm --minimum-spare %d%% in %d of %d scenarios", minimum, short, len(scenarios))
 	}
 	if *quorum {
 		for _, names := range scenarios {
@@ -172,15 +199,15 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	return nil
 }
 
-// reportLoss returns whether this scenario should fail preflight.
-func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []string) bool {
+// The general preflight and the spare capacity gate can fail independently.
+func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []string, minimum int) (unsafe, short bool) {
 	up, quorum := 0, total/2+1
 	for _, name := range voters {
 		if !slices.Contains(lost, name) {
 			up++
 		}
 	}
-	unsafe := up < quorum
+	unsafe = up < quorum
 	fmt.Fprintf(out, "lose %s: voters=%d/%d quorum=%d", strings.Join(lost, ","), up, total, quorum)
 	if unsafe {
 		fmt.Fprint(out, " lost (placements require quorum)")
@@ -193,8 +220,15 @@ func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []
 			fmt.Fprintf(out, "  lost local volumes on %s: %s\n", name, strings.Join(slices.Sorted(maps.Keys(volumes)), ", "))
 		}
 	}
-	v.Now = time.Now()
-	for _, l := range ctrl.SimulateLoss(v, lost) {
+	var losses []ctrl.ServiceLoss
+	var spare *ctrl.Spare
+	if minimum > 0 && up >= quorum {
+		losses, spare = ctrl.SimulateRecovery(v, lost)
+	} else {
+		losses = ctrl.SimulateLoss(v, lost)
+	}
+	unplaced := false
+	for _, l := range losses {
 		fmt.Fprintf(out, "  Service/%s lost=%d ready=%d", l.Name, l.Lost, l.Ready)
 		if v.Services[l.Name].Spec.Every {
 			fmt.Fprint(out, " every")
@@ -206,6 +240,7 @@ func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []
 			fmt.Fprint(out, " fits=", strings.Join(l.Placed, ","))
 		}
 		if l.Unplaced > 0 {
+			unplaced = true
 			fmt.Fprintf(out, " unplaced=%d: %s", l.Unplaced, l.Reason)
 		}
 		fmt.Fprintln(out)
@@ -213,5 +248,23 @@ func reportLoss(out io.Writer, v *ctrl.View, voters []string, total int, lost []
 			unsafe = true
 		}
 	}
-	return unsafe
+	if minimum > 0 {
+		short = spare == nil || spare.CPU < minimum || spare.Memory < minimum
+		fmt.Fprintf(out, "  spare (minimum %d%%): ", minimum)
+		switch {
+		case up < quorum:
+			fmt.Fprintln(out, "no quorum")
+		case unplaced:
+			fmt.Fprintln(out, "replacements unplaced")
+		case spare == nil:
+			fmt.Fprintln(out, "unknown capacity or no schedulable nodes")
+		default:
+			result := "ok"
+			if short {
+				result = "below minimum"
+			}
+			fmt.Fprintf(out, "cpu=%d%% memory=%d%% %s\n", spare.CPU, spare.Memory, result)
+		}
+	}
+	return unsafe, short
 }

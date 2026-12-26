@@ -755,7 +755,7 @@ function editor(o) {
       });
   });
 }
-function lossSummary({ voters, readyVoters, quorum, services, unplaced }) {
+function lossSummary({ voters, readyVoters, quorum, services, unplaced, spare }) {
   const majority = readyVoters >= quorum;
   return (
     `<h2 class="${majority ? "ok" : "bad"}">Quorum ${majority ? "retained" : "lost"} · ${readyVoters}/${voters} voters ready · ${quorum} required</h2>` +
@@ -763,6 +763,11 @@ function lossSummary({ voters, readyVoters, quorum, services, unplaced }) {
       ? ""
       : '<p class="bad">Without quorum, even replacements that fit cannot be scheduled.</p>') +
     `<p>Affected services: ${services.length} · Unplaced replicas: ${unplaced}</p>` +
+    (spare
+      ? `<p>Unreserved after replacements: ${esc(spare.cpu)}% CPU · ${esc(spare.memory)}% memory across schedulable nodes.</p>`
+      : majority && !unplaced
+        ? '<p class="warn">Spare capacity unknown. Check Raft status and CPU and memory totals on schedulable nodes.</p>'
+        : "") +
     services
       .map((s) => {
         const below = s.ready < Math.max(1, s.minAvailable || 0);

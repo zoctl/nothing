@@ -319,7 +319,22 @@ Add `--fail` for a preflight. After printing all scenarios it exits 1 if
 any would lose quorum, leave an affected service without a ready copy,
 fall below `minAvailable`, lose a mounted volume or leave a replica unplaced.
 `--require-quorum` gates only on voter count, for control upgrades where
-workloads stay up. Without either flag the findings are informational.
+workloads stay up.
+
+`nothing resilience --lose-domain rack=east --minimum-spare 20%` requires
+at least 20% of both CPU and memory to remain unreserved after placing
+replacements. Give a whole percent from 1% to 100%. The check sums free
+capacity across ready nodes that aren't cordoned or draining, divides by
+their combined reported capacity and rounds down. An overcommitted node
+contributes zero free capacity for that resource. These are reservations,
+not live usage or a guarantee that any one workload fits.
+
+The spare check fails even without `--fail` if either percentage falls
+short, a scenario loses quorum or leaves replacements unplaced, no
+schedulable node remains, or a remaining schedulable node doesn't report
+both totals. It requires Raft catch-up status. Combine it with `--fail`
+to check ready copies and mounts too. Without any of the three checks,
+the findings are informational.
 
 ## Snapshots
 

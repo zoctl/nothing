@@ -99,6 +99,11 @@ ready copies remain before replacements, lost mounts, where replacements
 fit and why any are unplaced. A fit is a capacity estimate, not a promise
 of readiness. Without quorum even replacements that fit can't start.
 
+When quorum remains and all replacements fit, the simulator shows the
+percentage of CPU and memory still unreserved across schedulable nodes,
+as in `nothing resilience --minimum-spare 20%`. Missing capacity totals
+or Raft catch-up status leave this unknown. This isn't measured load.
+
 ## Make changes
 
 Create or edit one Service, Job, Workflow, Schedule, Route, Config or Pool

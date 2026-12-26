@@ -111,6 +111,30 @@ lose a,c: voters=1/3 quorum=2 lost (placements require quorum)
 			t.Errorf("invalid loss %q: %v\n%s", names, err, out.String())
 		}
 	}
+	for _, flags := range [][]string{{"--minimum-spare=0%"}, {"--minimum-spare=101%"}, {"--minimum-spare=20"}, {"--minimum-spare=20.1%"}, {"--minimum-spare=1%", "--minimum-spare=2%"}} {
+		if run(flags...) == nil || out.Len() != 0 {
+			t.Errorf("accepted %v", flags)
+		}
+	}
+	if run("--minimum-spare=20%") == nil || out.Len() != 0 {
+		t.Fatal("accepted missing catch-up status")
+	}
+	responses["/v1/status"] = `{"peers":["a:1","b:1","c:1"],"caught_up":true}`
+	responses["/v1/objects/Node"] = strings.ReplaceAll(responses["/v1/objects/Node"], `"version":"supervisor-only",`, ``)
+	if run("--lose=d", "--minimum-spare=20%") == nil || !strings.Contains(out.String(), "unknown capacity") {
+		t.Fatal(out.String())
+	}
+	responses["/v1/objects/Node"] = strings.ReplaceAll(responses["/v1/objects/Node"], `"ready":true`, `"ready":true,"cpu":1000,"memory":500`)
+	responses["/v1/objects/Instance"] = `[{"kind":"Instance","name":"busy","owner":"Job/busy","spec":{"node":"a","desired":"run","template":{"resources":{"memory":900,"cpu":900}}}}]`
+	if err := run("--lose=d", "--minimum-spare", "66%", "--fail"); err != nil || !strings.Contains(out.String(), "cpu=70% memory=66% ok") {
+		t.Fatalf("boundary: %v %s", err, out.String())
+	}
+	if err := run("--minimum-spare=67%"); err == nil || !strings.Contains(err.Error(), "3 of 4 scenarios") || strings.Count(out.String(), "below minimum") != 3 {
+		t.Fatalf("aggregate: %v %s", err, out.String())
+	}
+	if run("--lose=b,c", "--minimum-spare=1%") == nil || !strings.Contains(out.String(), "no quorum") {
+		t.Fatal(out.String())
+	}
 	responses["/v1/status"] = `{"peers":["a:1"],"caught_up":false}`
 	if err := run(); err == nil || out.Len() != 0 {
 		t.Fatal("accepted stale voters")
