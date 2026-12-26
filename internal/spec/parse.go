@@ -92,6 +92,26 @@ func parseDoc(raw any) (*Object, error) {
 	}
 	if kind == KindRoute {
 		fields, _ := d.Spec.(map[string]any)
+		for k, raw := range fields {
+			if !strings.EqualFold(k, "limits") {
+				continue
+			}
+			limits, ok := raw.(map[string]any)
+			if !ok {
+				return nil, errors.New("route limits must be an object")
+			}
+			for name, v := range limits {
+				if v == nil {
+					return nil, fmt.Errorf("route limits: %s can't be null", name)
+				}
+				if strings.EqualFold(name, "backendTimeout") {
+					s, _ := v.(string)
+					if d, err := time.ParseDuration(s); err != nil || d <= 0 {
+						return nil, errors.New("backendTimeout must be a positive duration like 5s")
+					}
+				}
+			}
+		}
 		if _, steps := fields["canarySteps"]; steps {
 			if _, percent := fields["canaryPercent"]; percent || fields["canarySteps"] == nil {
 				return nil, errors.New("use nonempty canarySteps instead of canaryPercent")
@@ -634,6 +654,17 @@ func (r *RouteSpec) validate() error {
 	}
 	if err := ValidName(r.Service, maxName(KindService)); err != nil {
 		return fmt.Errorf("service: %w", err)
+	}
+	if l := r.Limits; l != nil {
+		if l.RequestsPerSecond < 0 || l.Burst < 0 || l.MaxInFlight < 0 || l.BackendTimeout < 0 {
+			return errors.New("route limits can't be negative")
+		}
+		if l.RequestsPerSecond == 0 && l.Burst != 0 {
+			return errors.New("burst requires requestsPerSecond")
+		}
+		if l.RequestsPerSecond == 0 && l.MaxInFlight == 0 && l.BackendTimeout == 0 {
+			return errors.New("route limits need requestsPerSecond, maxInFlight or backendTimeout")
+		}
 	}
 	if r.CanaryService != "" || r.CanaryPercent != 0 || r.CanarySteps != nil {
 		if r.Port == "" {

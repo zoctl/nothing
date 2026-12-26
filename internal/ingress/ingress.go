@@ -7,6 +7,7 @@ package ingress
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -44,6 +45,8 @@ type route struct {
 	canary  *pool
 	percent uint64
 	turns   *splitTurns
+	gate    *routeGate
+	timeout time.Duration
 }
 
 // Keep the Service choice independent of each pool's round robin. A shared
@@ -72,6 +75,7 @@ type Router struct {
 	read     map[*spec.Object]any
 	spare    map[*spec.Object]any   // the one before read, to fill next
 	splits   map[string]*splitTurns // by Route name, across watches
+	gates    map[string]*routeGate
 
 	mu       sync.Mutex
 	plain    http.RoundTripper
@@ -286,8 +290,16 @@ func (r *Router) Update(objs []*spec.Object) {
 		return x
 	}
 	splits := make(map[string]*splitTurns)
+	gates := make(map[string]*routeGate)
 	for _, rt := range routes {
 		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service)}
+		if l := rt.Spec.Limits; l != nil {
+			x.timeout = l.BackendTimeout.D()
+			if l.RequestsPerSecond > 0 || l.MaxInFlight > 0 {
+				x.gate = gateFor(r.gates[rt.Name], rt.UID, *l)
+				gates[rt.Name] = x.gate
+			}
+		}
 		if rt.Spec.CanaryService != "" {
 			canary := poolFor(rt, rt.Spec.CanaryService)
 			weight, _ := spec.CanaryTraffic(rt)
@@ -300,7 +312,7 @@ func (r *Router) Update(objs []*spec.Object) {
 		}
 		m[rt.Spec.Host] = append(m[rt.Spec.Host], x)
 	}
-	r.splits = splits
+	r.splits, r.gates = splits, gates
 	for _, list := range m {
 		sort.Slice(list, func(i, j int) bool {
 			if len(list[i].path) != len(list[j].path) {
@@ -394,6 +406,14 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "No service here.", http.StatusNotFound)
 		return
 	}
+	if gate := matched.gate; gate != nil {
+		if !gate.enter() {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "Route is busy.", http.StatusTooManyRequests)
+			return
+		}
+		defer gate.leave()
+	}
 	// Choose once, before any attempt. Each crossing of 100 gives the
 	// canary one request, spread evenly over the primary's turns.
 	rt, next := &matched.pool, &r.next
@@ -436,9 +456,25 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		defer write.close() // after the proxy finishes streaming the response
 		transport = write
 	}
+	// A single timer spans retries. Stop it at the final headers so a
+	// long-lived response can keep using the request context.
+	var timer *time.Timer
+	var expires time.Time
+	if matched.timeout > 0 {
+		ctx, cancel := context.WithCancelCause(req.Context())
+		defer cancel(nil)
+		req = req.WithContext(ctx)
+		expires = time.Now().Add(matched.timeout)
+		timer = time.AfterFunc(matched.timeout, func() { cancel(errBackendTimeout) })
+		defer timer.Stop()
+	}
 	deadline := time.Now().Add(r.cfg.TryFor)
 	start := next.Add(1)
 	for attempt := 0; ; attempt++ {
+		if timer != nil && !time.Now().Before(expires) {
+			http.Error(w, "Backend timed out.", http.StatusGatewayTimeout)
+			return
+		}
 		target := &url.URL{Scheme: rt.scheme, Host: rt.backends[(start+uint64(attempt))%uint64(len(rt.backends))]}
 		if body != nil {
 			req.Body = io.NopCloser(bytes.NewReader(body))
@@ -454,11 +490,15 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			Transport:     transport,
 			FlushInterval: -1,
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				if err == errBackendTimeout || timer != nil && !time.Now().Before(expires) {
+					http.Error(w, "Backend timed out.", http.StatusGatewayTimeout)
+					return
+				}
 				var ne net.Error
 				var oe *net.OpError
 				dialed := (errors.As(err, &oe) && oe.Op == "dial") || strings.Contains(err.Error(), "connection refused")
 				dial := dialed || (repeatable && errors.As(err, &ne))
-				if retry && dial && time.Now().Before(deadline) {
+				if retry && dial && req.Context().Err() == nil && time.Now().Before(deadline) {
 					failed = true
 					return
 				}
@@ -471,6 +511,14 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				http.Error(w, rt.service+" didn't answer.", http.StatusBadGateway)
 			},
 		}
+		if timer != nil {
+			proxy.ModifyResponse = func(*http.Response) error {
+				if !timer.Stop() || !time.Now().Before(expires) {
+					return errBackendTimeout
+				}
+				return nil
+			}
+		}
 		proxy.ServeHTTP(w, req)
 		if !failed {
 			return
@@ -478,6 +526,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if attempt+1 >= len(rt.backends) {
 			select {
 			case <-req.Context().Done():
+				if context.Cause(req.Context()) == errBackendTimeout {
+					http.Error(w, "Backend timed out.", http.StatusGatewayTimeout)
+				}
 				return
 			case <-time.After(250 * time.Millisecond):
 			}

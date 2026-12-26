@@ -371,6 +371,15 @@ type RouteSpec struct {
 	Port          string       `json:"port,omitempty"`
 	BackendTLS    string       `json:"backendTLS,omitempty"`
 	ServerName    string       `json:"serverName,omitempty"`
+	Limits        *RouteLimits `json:"limits,omitempty"`
+}
+
+// RouteLimits apply on each ingress, across both Services and all retries.
+type RouteLimits struct {
+	RequestsPerSecond int32    `json:"requestsPerSecond,omitempty"`
+	Burst             int32    `json:"burst,omitempty"`
+	MaxInFlight       int32    `json:"maxInFlight,omitempty"`
+	BackendTimeout    Duration `json:"backendTimeout,omitempty"`
 }
 
 // Secret values are sealed in the store and shown only to readers that

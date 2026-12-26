@@ -44,6 +44,47 @@ With `backendTLS: SECRET`, ingress checks the instance's certificate for
 `serverName` (by default `SERVICE.nothing`) under the Secret's `ca` and
 presents its `cert` and `key` if supplied. It never falls back to HTTP.
 
+### Limit requests on a Route
+
+Upgrade the servers and restart every ingress supervisor before relying
+on `limits`. Older supervisors can ignore them. A control-only upgrade
+leaves the old supervisor running.
+
+```yaml
+kind: Route
+name: web
+spec:
+  host: web.example.com
+  service: web
+  limits:
+    requestsPerSecond: 100
+    burst: 20
+    maxInFlight: 40
+    backendTimeout: 3s
+```
+
+Each ingress enforces its own limits across all clients and both sides
+of a split. Two ingresses can therefore admit twice as many requests.
+Omit `limits` for the usual behavior, or set any of these controls:
+
+- `requestsPerSecond` refills a bucket continuously. It starts full and
+  holds at most `burst` requests (default 1). `burst` needs a rate.
+- `maxInFlight` counts requests from admission until the handler returns,
+  including uploads and streaming responses. The integer limits take
+  positive values up to 2147483647. Zero is the same as omission.
+- `backendTimeout` is a positive duration. The clock starts after any
+  small request body has been buffered and runs through dialing, sending,
+  retries and backoff until the final response headers. Expiry cancels
+  the backend request and returns 504. It doesn't extend existing dial,
+  header or retry limits, set a client read deadline, cap the response
+  stream or guarantee a write didn't reach the Service.
+
+A full concurrency limit or empty bucket returns 429 with `Retry-After: 1`
+before selecting a Service. Retries cost no extra tokens. Accepted
+requests count even when the Service is down. Watch refreshes and canary
+steps keep the bucket and active count. Restarting ingress, replacing the
+Route or removing both admission limits discards that state.
+
 ### Split traffic between two Services
 
 Upgrade and restart each ingress supervisor before using split routes.
