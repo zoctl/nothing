@@ -381,8 +381,11 @@ nothing snapshot backup -online -drill -token-file backup.token \
   archives or put anything else under that naming scheme. A damaged or
   mismatched archive stops the next run. Investigate it separately.
 - The report includes the gap between request starts and the time for the
-  isolated drill. Keep independent offsite copies and the original cluster
-  token for recovery. This command doesn't upload backups.
+  isolated drill. With `-o json` each completed backup prints one line
+  with the [recovery report](#isolated-recovery) and a `backup` object:
+  `archive`, `started`, `gapSeconds` (null on the first run), `kept` and
+  `pruned`. Keep independent offsite copies and the original cluster token
+  for recovery. This command doesn't upload backups.
 
 Check the recovery point offline, for example from a monitor:
 
@@ -403,7 +406,8 @@ filename and the local clock. It's an estimate, not proof of freshness.
 To test a backup without contacting a cluster:
 
 ```sh
-nothing snapshot drill -isolated -in backup.enc -key-file recovery.key
+nothing snapshot drill -isolated -in backup.enc -key-file recovery.key \
+  -max-duration 10s -o json
 ```
 
 `drill` restores three temporary voters from the authenticated store. They
@@ -416,6 +420,26 @@ Use a private, encrypted disk with room for a copy per voter. Check for
 source index, counts and time spent on isolated recovery, not backup age
 or total time to restore service. A drill doesn't test Secret decryption,
 TLS, disk contents outside Raft or whether services can start.
+
+`-max-duration` is a budget for `drill` only, not a timeout. Zero or
+omitted means no limit. An over-budget drill still finishes and prints
+its report, then exits nonzero. A failed verification exits nonzero
+without a report. For backup age use `status -max-age` instead.
+
+`drill` and `recover` accept `-o json` for the same report as `backup`:
+
+- `sourceIndex` is the checkpoint's Raft index. `recoveredIndex` includes
+  the isolated write, not newer data from the source. `voters`, `objects`,
+  `keys` and `leases` count the recovered state.
+- `seedWritten` distinguishes a replacement seed from a drill.
+  `secretsTested` is true only if recovery resealed and checked at least
+  one Secret. `actions` counts the changes to the copy described below,
+  including Route resets. `excluded` lists what the drill doesn't cover.
+- `isolatedSeconds` starts after archive reading, authentication and initial
+  validation. `phaseSeconds` breaks out preparation, voter restore,
+  election, replication and comparison, final verification and seed writing.
+  Cleanup also counts toward the total. `overBudget` compares the total
+  against `limitSeconds` when set.
 
 Use `recover` only for a replacement cluster, not to repair a single
 member. It writes a bootable Raft directory. Work offline, outside any

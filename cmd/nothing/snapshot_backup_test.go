@@ -166,6 +166,7 @@ func TestSnapshotBackup(t *testing.T) {
 	for _, bad := range [][]string{
 		args[1:], args[:len(args)-1], append(args, "-every", "1s"), append(args, "-keep", "0"),
 		append(args, "-dir", dir+"/../bad"), append(args, "-token-file", write(t, "token", "private-admin")),
+		append(args, "-o", "xml"), append(args, "-max-duration", "1ns"),
 	} {
 		if err := scheduledBackup(t.Context(), io.Discard, bad, client); err == nil {
 			t.Fatal("invalid arguments accepted")
@@ -245,5 +246,29 @@ func TestSnapshotBackup(t *testing.T) {
 	got := list()
 	if len(got) != 2 || got[0] != names[1] || !bytes.Equal(snapshotRead(t, got[0]), second) || string(snapshotRead(t, manual)) != "keep" {
 		t.Fatal("pruned wrong file")
+	}
+	var out bytes.Buffer
+	for _, n := range []uint64{11, 12} {
+		index = n
+		if err := scheduledBackup(t.Context(), &out, append(args, "-o", "json"), client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), token) {
+		t.Fatal("expected two safe reports")
+	}
+	for i, line := range lines {
+		var r recoveryReport
+		if json.Unmarshal([]byte(line), &r) != nil || r.Backup == nil || r.SeedWritten || r.SourceIndex != uint64(i+11) || r.RecoveredIndex <= r.SourceIndex || r.Voters != 3 || r.IsolatedSeconds <= 0 {
+			t.Fatal("bad backup drill report")
+		}
+		b := r.Backup
+		if b.Kept != 2 || b.Pruned != 1 || b.GapSeconds == nil || b.Started.IsZero() || !backupName.MatchString(b.Archive) {
+			t.Fatal("missing publication details")
+		}
+		if _, err := os.Stat(filepath.Join(dir, b.Archive)); err != nil {
+			t.Fatal("reported archive missing")
+		}
 	}
 }

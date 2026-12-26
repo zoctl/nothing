@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/raft"
@@ -21,16 +22,16 @@ import (
 
 const snapshotUsage = `usage:
   nothing snapshot credential -out TOKEN_FILE
-  nothing snapshot backup -online -drill -token-file TOKEN_FILE -key-file KEY -dir DIR -keep N [-every DURATION]
+  nothing snapshot backup -online -drill -token-file TOKEN_FILE -key-file KEY -dir DIR -keep N [-every DURATION] [-o json]
   nothing snapshot status -key-file KEY -dir DIR [-max-age DURATION] [-o json]
   nothing snapshot save -key-file KEY -in PATH/raft/snapshot.json -out FILE
   nothing snapshot save -online -key-file KEY -out FILE
   nothing snapshot verify -key-file KEY -in FILE
   nothing snapshot restore -key-file KEY -in FILE -isolated -dir NEW_DIR
-  nothing snapshot drill -key-file KEY -in FILE -isolated
+  nothing snapshot drill -key-file KEY -in FILE -isolated [-max-duration DURATION] [-o json]
   nothing snapshot recover -key-file KEY -in FILE -isolated -dir NEW_DIR
       -old-token-file OLD -new-token-file NEW [-omit-pools]
-      -peer IP:PORT (repeat for 3 or 5 voters)
+      -peer IP:PORT (repeat for 3 or 5 voters) [-o json]
 KEY is a private file of 32 random bytes, not the cluster token.
 Offline save reads only the compacted checkpoint. Online save needs HTTPS and a cluster or backup token.
 Backup needs HTTPS NOTHING_ADDR and a backup token. It drills each archive in plaintext on temporary disk.
@@ -64,12 +65,18 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	var dest string
 	var isolated, online bool
 	var recovery recoveryOptions
+	var format string
+	var limit time.Duration
+	if op == "recover" || op == "drill" {
+		fs.StringVar(&format, "o", "", "")
+	}
 	switch op {
 	case "save":
 		fs.StringVar(&dest, "out", "", "")
 		fs.BoolVar(&online, "online", false, "")
 	case "verify":
 	case "drill":
+		fs.DurationVar(&limit, "max-duration", 0, "")
 		fs.BoolVar(&isolated, "isolated", false, "")
 	case "recover":
 		fs.StringVar(&recovery.oldFile, "old-token-file", "", "")
@@ -84,6 +91,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		return errors.New(snapshotUsage)
 	}
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *key == "" || online == (*in != "") ||
+		limit < 0 || (format != "" && format != "json") ||
 		(op != "verify" && op != "drill" && dest == "") || (op != "save" && op != "verify" && !isolated) {
 		return errors.New(snapshotUsage)
 	}
@@ -138,7 +146,11 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	case "verify":
 		result = "verified snapshot"
 	case "drill", "recover":
-		return recovery.run(ctx, out, dest, index, data)
+		report, err := recovery.run(ctx, dest, index, data)
+		if err != nil {
+			return err
+		}
+		return report.write(out, format, limit)
 	case "restore":
 		// No snapshot.json, peer configuration or hard state. An agent
 		// can't mistake the export for a Raft data directory.

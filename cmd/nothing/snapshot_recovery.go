@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/zoctl/nothing/internal/raft"
 	"github.com/zoctl/nothing/internal/server"
-	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
 )
 
@@ -55,10 +53,10 @@ func (r recoveryOptions) prepare(data []byte) (*store.Batch, error) {
 	return server.RecoveryBatch(st, strings.TrimSpace(string(old)), strings.TrimSpace(string(next)), r.omitPools)
 }
 
-func (r recoveryOptions) run(ctx context.Context, out io.Writer, dest string, index uint64, data []byte) error {
+func (r recoveryOptions) run(ctx context.Context, dest string, index uint64, data []byte) (*recoveryReport, error) {
 	start := time.Now()
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	var batch *store.Batch
 	if dest == "" {
@@ -68,51 +66,48 @@ func (r recoveryOptions) run(ctx context.Context, out io.Writer, dest string, in
 		batch = &store.Batch{Atomic: true}
 	} else {
 		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("recovery needs an unused destination")
+			return nil, errors.New("recovery needs an unused destination")
 		}
 		var err error
 		batch, err = r.prepare(data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	applied, state, err := rehearse(ctx, index, data, r.peers, batch)
+	report := &recoveryReport{SourceIndex: index, Voters: len(r.peers)}
+	report.Phases.Prepare = time.Since(start).Seconds()
+	applied, state, err := report.rehearse(ctx, index, data, r.peers, batch)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	verifyStart := time.Now()
 	var summary struct{ Objects, KV, Leases []struct{} }
 	if json.Unmarshal(state, &summary) != nil || !validSnapshotStore(applied, state) {
-		return errors.New("invalid recovered store")
+		return nil, errors.New("invalid recovered store")
 	}
-	result := "drill passed; no seed saved, Secret decryption not tested"
+	report.Phases.Verify = time.Since(verifyStart).Seconds()
+	report.RecoveredIndex = applied
+	report.Objects, report.Keys, report.Leases = len(summary.Objects), len(summary.KV), len(summary.Leases)
 	if dest != "" {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
+		seedStart := time.Now()
 		if err := raft.WriteRecoverySeed(dest, applied, state, r.peers); err != nil {
-			return err
+			return nil, err
 		}
-		counts := map[string]int{}
-		for _, op := range batch.Ops {
-			if op.Object != nil {
-				counts[op.Object.Kind]++
-			} else {
-				counts[op.Kind]++
-			}
-		}
-		result = fmt.Sprintf("wrote replacement seed at index %d; Secrets resealed: %d; Pools omitted: %d; Nodes reset: %d; "+
-			"Instances stopped in seed: %d; maintenance Jobs cancelled: %d\nKeep isolated. Starting agents can run workloads and retry Jobs.",
-			applied, counts[spec.KindSecret], counts[spec.KindPool], counts[spec.KindNode], counts[spec.KindInstance], counts[spec.KindJob])
+		report.Phases.Seed = time.Since(seedStart).Seconds()
+		report.SeedWritten = true
+		report.recordActions(batch)
 	}
-	_, err = fmt.Fprintf(out, "%s\nsource Raft index %d; voters: %d; objects: %d; keys: %d; leases: %d; isolated recovery %s\n"+
-		"Excludes later writes, volumes, agent files and external data. No agents started.\n",
-		result, index, len(r.peers), len(summary.Objects), len(summary.KV), len(summary.Leases), time.Since(start).Round(time.Millisecond))
-	return err
+	report.IsolatedSeconds = time.Since(start).Seconds()
+	return report, nil
 }
 
 // Only the Raft transport runs. In particular don't construct a server:
 // restored schedules and cloud pools must never see a controller here.
-func rehearse(ctx context.Context, index uint64, data []byte, peers []string, batch *store.Batch) (rev uint64, state []byte, err error) {
+func (r *recoveryReport) rehearse(ctx context.Context, index uint64, data []byte, peers []string, batch *store.Batch) (rev uint64, state []byte, err error) {
+	restoreStart := time.Now()
 	dir, err := os.MkdirTemp("", "nothing-recovery-*")
 	if err != nil {
 		return 0, nil, err
@@ -149,12 +144,16 @@ func rehearse(ctx context.Context, index uint64, data []byte, peers []string, ba
 		stores = append(stores, st)
 		links.nodes.Store(id, n)
 	}
+	electionStart := time.Now()
+	r.Phases.Restore = electionStart.Sub(restoreStart).Seconds()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	leader, err := recoveryLeader(ctx, nodes)
 	if err != nil {
 		return 0, nil, err
 	}
+	replicationStart := time.Now()
+	r.Phases.Election = replicationStart.Sub(electionStart).Seconds()
 	v, err := leader.Apply(ctx, store.Encode(batch))
 	if err != nil {
 		return 0, nil, err
@@ -172,6 +171,7 @@ func rehearse(ctx context.Context, index uint64, data []byte, peers []string, ba
 		}
 		state, rev = got, st.Index()
 	}
+	r.Phases.Replicate = time.Since(replicationStart).Seconds()
 	return rev, state, ctx.Err()
 }
 

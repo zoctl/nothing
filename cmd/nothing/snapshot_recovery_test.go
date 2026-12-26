@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http/httptest"
@@ -31,6 +32,8 @@ func TestSnapshotDrill(t *testing.T) {
 	args = append(args, "-isolated")
 	runSnapshot(t, false, append(args, "-dir", scratch)...)
 	runSnapshot(t, false, append(args, "-online")...)
+	runSnapshot(t, false, append(args, "-o", "xml")...)
+	runSnapshot(t, false, append(args, "-max-duration", "-1s")...)
 	noClient := func() (*api.Client, error) { t.Fatal("offline operation tried to connect"); return nil, nil }
 	var out bytes.Buffer
 	if err := snapshotWithClient(t.Context(), &out, args, noClient); err != nil {
@@ -39,13 +42,37 @@ func TestSnapshotDrill(t *testing.T) {
 	if strings.Contains(out.String(), "private-") || !strings.Contains(out.String(), "source Raft index 8; voters: 3; objects: 1; keys: 1; leases: 1") || !bytes.Equal(original, snapshotRead(t, archive)) {
 		t.Fatal("bad drill report or modified input")
 	}
+	out.Reset()
+	err := snapshotWithClient(t.Context(), &out, append(args, "-o", "json", "-max-duration", "1ns"), noClient)
+	var report recoveryReport
+	if err == nil || !strings.Contains(err.Error(), "exceeds -max-duration") || json.Unmarshal(out.Bytes(), &report) != nil || strings.Contains(out.String(), "private-") {
+		t.Fatal("expected a slow drill report and a budget failure")
+	}
+	if report.SourceIndex != 8 || report.RecoveredIndex <= 8 || report.Voters != 3 ||
+		report.Objects != 1 || report.Keys != 1 || report.Leases != 1 || report.SeedWritten || report.SecretsTested ||
+		report.Backup != nil || report.Actions != (recoveryActions{}) || !slices.Contains(report.Excluded, "volumes") {
+		t.Fatal("wrong drill scope")
+	}
+	p := report.Phases
+	if !report.OverBudget || report.LimitSeconds != 1e-9 || p.Seed != 0 || p.Restore <= 0 || p.Election <= 0 ||
+		p.Replicate <= 0 || report.IsolatedSeconds < p.Restore+p.Election+p.Replicate {
+		t.Fatal("wrong drill timing")
+	}
+	out.Reset()
+	err = snapshotWithClient(t.Context(), &out, append(args, "-o", "json", "-max-duration", "1h"), noClient)
+	if err != nil || json.Unmarshal(out.Bytes(), &report) != nil || report.OverBudget || report.LimitSeconds != 3600 {
+		t.Fatal("drill within budget failed")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := snapshotWithClient(ctx, io.Discard, args, noClient); !errors.Is(err, context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
 	snapshotWrite(t, archive, original[:len(original)-1])
-	runSnapshot(t, false, args...)
+	out.Reset()
+	if err := snapshotWithClient(t.Context(), &out, append(args, "-o", "json"), noClient); err == nil || out.Len() != 0 {
+		t.Fatal("corrupt archive produced a report or succeeded")
+	}
 	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
 		t.Fatal("left plaintext behind")
 	}
@@ -118,12 +145,28 @@ func TestSnapshotRecover(t *testing.T) {
 	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
 		t.Fatal("created seed on invalid input")
 	}
+	runSnapshot(t, false, append(args, "-max-duration", "1s")...)
+	runSnapshot(t, false, append(args, "-o", "xml")...)
 	var out bytes.Buffer
 	if err := snapshotCmd(t.Context(), &out, args); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Secrets resealed: 1") || !strings.Contains(out.String(), "voters: 5") || strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) {
 		t.Fatal("invalid recovery report")
+	}
+	jsonDest := filepath.Join(t.TempDir(), "seed")
+	out.Reset()
+	if err := snapshotCmd(t.Context(), &out, append(args, "-dir", jsonDest, "-o", "json")); err != nil {
+		t.Fatal(err)
+	}
+	var report recoveryReport
+	if json.Unmarshal(out.Bytes(), &report) != nil || !report.SeedWritten || !report.SecretsTested ||
+		report.Actions.SecretsResealed != 1 || report.Voters != 5 || report.Phases.Seed <= 0 ||
+		strings.Contains(out.String(), "private-") || strings.Contains(out.String(), next) || strings.Contains(out.String(), peers[0]) {
+		t.Fatal("wrong replacement report or leaked data")
+	}
+	if idx, _, err := raft.DecodeCheckpoint(snapshotRead(t, filepath.Join(jsonDest, "snapshot.json"))); err != nil || idx != report.RecoveredIndex {
+		t.Fatal("reported index does not match seed")
 	}
 	runSnapshot(t, false, args...)
 	entries, err := os.ReadDir(dest)

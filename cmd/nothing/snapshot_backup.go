@@ -51,6 +51,7 @@ func backupClient(token string) (*api.Client, error) {
 type backupOptions struct {
 	dir, keyFile, tokenFile string
 	keep                    int
+	format                  string
 }
 
 func scheduledBackup(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
@@ -60,11 +61,13 @@ func scheduledBackup(ctx context.Context, out io.Writer, args []string, client f
 	fs.StringVar(&b.dir, "dir", "", "")
 	fs.StringVar(&b.keyFile, "key-file", "", "")
 	fs.StringVar(&b.tokenFile, "token-file", "", "")
+	fs.StringVar(&b.format, "o", "", "")
 	fs.IntVar(&b.keep, "keep", 0, "")
 	online := fs.Bool("online", false, "")
 	drill := fs.Bool("drill", false, "")
 	every := fs.Duration("every", 0, "")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || !*online || !*drill || b.keep < 1 || b.keyFile == "" || b.tokenFile == "" ||
+		(b.format != "" && b.format != "json") ||
 		b.dir == "" || filepath.Clean(b.dir) != b.dir || (*every != 0 && *every < time.Minute) {
 		return errors.New(snapshotUsage)
 	}
@@ -243,16 +246,17 @@ func (b backupOptions) run(ctx context.Context, out io.Writer, client func(strin
 	if err != nil {
 		return err
 	}
-	gap := "first"
+	backup := &backupReport{Started: start}
 	if len(points) > 0 {
 		prev := points[len(points)-1]
 		if index <= prev.index {
 			return errors.New("online checkpoint did not advance past the newest backup")
 		}
-		gap = start.Sub(prev.started).Round(time.Second).String()
+		gap := start.Sub(prev.started).Seconds()
+		backup.GapSeconds = &gap
 	}
 	name := fmt.Sprintf("nothing-auto-%020d-%s.enc", index, start.Format(backupTime))
-	var report bytes.Buffer
+	var report *recoveryReport
 	err = publishChecked(ctx, filepath.Join(b.dir, name), sealArchive(aead, raw), func(tmp string) error {
 		reopened, err := openArchive(tmp, aead, true)
 		if err != nil {
@@ -265,7 +269,8 @@ func (b backupOptions) run(ctx context.Context, out io.Writer, client func(strin
 		if err != nil {
 			return err
 		}
-		return (recoveryOptions{}).run(ctx, &report, "", index, data)
+		report, err = (recoveryOptions{}).run(ctx, "", index, data)
+		return err
 	})
 	if err != nil {
 		return err
@@ -285,6 +290,7 @@ func (b backupOptions) run(ctx context.Context, out io.Writer, client func(strin
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(out, "saved %s; checkpoint start %s; gap %s; kept %d; pruned %d\n%s", name, start.Format(time.RFC3339), gap, len(points)+1-prune, prune, report.String())
-	return err
+	backup.Archive, backup.Kept, backup.Pruned = name, len(points)+1-prune, prune
+	report.Backup = backup
+	return report.write(out, b.format, 0)
 }
