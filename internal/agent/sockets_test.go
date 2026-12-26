@@ -1,14 +1,19 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 )
@@ -137,6 +142,146 @@ func TestSocketSet(t *testing.T) {
 	}
 }
 
+func TestSocketTCPCounts(t *testing.T) {
+	c := &Config{DNS: &Listen{Listen: "127.0.0.1:5354"}, Ingress: &Listen{}, TCPRoutes: make([]TCPRoute, 16)}
+	for n := -1; n <= 20; n++ {
+		if c.socketCountOK(n) != (n == 3 || n == 19) {
+			t.Errorf("unexpected socket count check for %d", n)
+		}
+	}
+	c.TCPRoutes = append(c.TCPRoutes, TCPRoute{})
+	if c.socketCountOK(20) {
+		t.Fatal("accepted too many routes")
+	}
+	c.DNS.Listen, c.Ingress, c.TCPRoutes = "off", nil, c.TCPRoutes[:2]
+	if c.socketCountOK(0) || c.socketCountOK(1) || !c.socketCountOK(2) || c.socketCountOK(3) {
+		t.Fatal("wrong route-only socket count")
+	}
+}
+
+func TestSocketTCPRoutes(t *testing.T) {
+	c := &Config{Ingress: &Listen{}, TCPRoutes: []TCPRoute{{Listen: "127.0.0.1:15432"}, {Listen: "[::1]:15432"}}}
+	listener := func(addr string) *socketListener {
+		return &socketListener{newPipes(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort(addr))}
+	}
+	var s sockets
+	ingress := listener("[::]:8080")
+	if s.register(c, ingress) != nil || !s.complete(c) {
+		t.Fatal("legacy socket unit must not need TCP routes")
+	}
+	v4, v6 := listener(c.TCPRoutes[0].Listen), listener(c.TCPRoutes[1].Listen)
+	if s.register(c, v6) != nil || s.complete(c) {
+		t.Fatal("expected incomplete route set")
+	}
+	udp := &socketPacket{addr: &net.UDPAddr{IP: v4.addr.IP, Port: v4.addr.Port}}
+	if s.register(c, udp) == nil || !udp.closed {
+		t.Fatal("accepted or leaked UDP route")
+	}
+	for _, addr := range []string{"[::1]:15432", "[::1%lo]:15432", "[::]:15432", "0.0.0.0:15432", "127.0.0.2:15432", "127.0.0.1:15433", "10.0.0.1:15432"} {
+		extra := listener(addr)
+		if s.register(c, extra) == nil {
+			t.Fatal("accepted", addr)
+		}
+		select {
+		case <-extra.Done():
+		default:
+			t.Fatal("leaked", addr)
+		}
+	}
+	if s.register(c, v4) != nil || !s.complete(c) || s.routes[c.TCPRoutes[0].Listen] != v4 || s.routes[c.TCPRoutes[1].Listen] != v6 {
+		t.Fatal("missing or swapped TCP listeners")
+	}
+	s.close()
+	for _, ln := range []*socketListener{ingress, v4, v6} {
+		select {
+		case <-ln.Done():
+		default:
+			t.Fatal("leaked", ln.Addr())
+		}
+	}
+}
+
+func TestSocketTCPFirstWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		route := TCPRoute{Listen: "127.0.0.1:15432", Service: "pg", Port: "sql"}
+		ln := newPipes()
+		s := sockets{routes: map[string]net.Listener{route.Listen: ln}}
+		defer s.close()
+		var traffic upgradeTraffic
+		backend, server := net.Pipe()
+		defer server.Close()
+		p := &tcpProxy{route: route, traffic: &traffic, dial: func(_ context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp" || addr != "10.0.0.1:20001" {
+				t.Errorf("unexpected dial %s %s", network, addr)
+			}
+			return backend, nil
+		}}
+		var servers sync.WaitGroup
+		errc := make(chan error, 1)
+		update := s.serveRoutes(ctx, tcpProxies{p}, &servers, errc)
+		client, front := net.Pipe()
+		defer client.Close()
+		accepted := make(chan struct{})
+		go func() {
+			select {
+			case ln.Conns <- front:
+				close(accepted)
+			case <-ln.Done():
+				front.Close()
+			}
+		}()
+		nodes, ins := tcpView()
+		for _, confirmed := range []time.Time{{}, time.Now().Add(-15 * time.Second)} {
+			update(nodes, ins, confirmed)
+			synctest.Wait()
+			select {
+			case <-accepted:
+				t.Fatal("accepted without fresh endpoints")
+			default:
+			}
+		}
+		update(nodes, ins, time.Now())
+		synctest.Wait()
+		if traffic.idle(true) {
+			t.Fatal("queued connection didn't reach the proxy or block idle upgrade")
+		}
+		update(nil, nil, time.Now())
+		synctest.Wait()
+		if _, _, ok := p.pick(); ok || traffic.idle(true) {
+			t.Fatal("later watch must update targets without dropping the session")
+		}
+		client.Close()
+		synctest.Wait()
+		if !traffic.idle(true) {
+			t.Fatal("session still active")
+		}
+		cancel()
+		servers.Wait()
+		if err := <-errc; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestSocketTCPStopBeforeWatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	p := &tcpProxy{route: TCPRoute{Listen: "127.0.0.1:15432"}}
+	ln := newPipes()
+	s := sockets{routes: map[string]net.Listener{p.route.Listen: ln}}
+	var servers sync.WaitGroup
+	s.serveRoutes(ctx, tcpProxies{p}, &servers, make(chan error, 1))
+	cancel()
+	servers.Wait()
+	s.close()
+	select {
+	case <-ln.Done():
+	default:
+		t.Fatal("leaked queued listener")
+	}
+}
+
 func TestSocketWildcardDNS(t *testing.T) {
 	c := &Config{DNS: &Listen{Listen: ":5354"}}
 	var s sockets
@@ -175,6 +320,14 @@ func TestSocketHandoffConfig(t *testing.T) {
 	c.Ingress.Listen = ":9090"
 	if changed, err := handoffConfig(c, &s); err == nil && id == changed {
 		t.Fatal("missed ingress change")
+	}
+	c.Ingress.Listen = ""
+	c.TCPRoutes = []TCPRoute{{Listen: "127.0.0.1:15432", Service: "pg", Port: "sql"}}
+	if err := s.register(c, &socketListener{newPipes(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 15432}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handoffConfig(c, &s); err == nil {
+		t.Fatal("accepted handoff with activated TCP routes")
 	}
 }
 

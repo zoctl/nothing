@@ -102,6 +102,19 @@ labels: {zone: a}
 	}
 }
 
+func TestFreshDNSConfig(t *testing.T) {
+	const base = "name: n1\nadvertise: n1:1\nservers: [n1:1]\ntoken: x\n"
+	c, err := Parse([]byte(base + "dns: {listen: ':5354', requireFresh: true}"))
+	if err != nil || !c.DNS.RequireFresh {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"dns: {listen: 'off', requireFresh: true}", "ingress: {requireFresh: true}"} {
+		if _, err := Parse([]byte(base + bad)); err == nil || !strings.Contains(err.Error(), "requireFresh") {
+			t.Fatal(bad, err)
+		}
+	}
+}
+
 func TestSingleRoleConfig(t *testing.T) {
 	const base = "name: n1\nadvertise: n1:1\nservers: [n1:1]\ntoken: x\n"
 	c, err := Parse([]byte(base + "dns: {listen: ':5354', singleRoles: [primary.pg, leader.queue]}"))

@@ -12,10 +12,10 @@ import (
 
 // NeedsLeader tells the agent to keep requesting full leader views even
 // when no roles are currently held and no local work needs a confirmation.
-func (z *Zone) NeedsLeader() bool { return len(z.single) != 0 }
+func (z *Zone) NeedsLeader() bool { return z.requireFresh || len(z.single) != 0 }
 
 func (z *Zone) singleName(q string) string {
-	if !z.NeedsLeader() {
+	if len(z.single) == 0 {
 		return ""
 	}
 	if strings.HasPrefix(q, "_") {

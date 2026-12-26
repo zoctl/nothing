@@ -60,11 +60,12 @@ type table struct {
 
 // Zone holds the records and answers queries.
 type Zone struct {
-	domain string // "nothing."
-	ttl    uint32
-	single map[string]bool // role names requiring a recent, unambiguous answer
-	data   atomic.Pointer[table]
-	serial atomic.Uint32
+	requireFresh bool
+	domain       string // "nothing."
+	ttl          uint32
+	single       map[string]bool // role names requiring a recent, unambiguous answer
+	data         atomic.Pointer[table]
+	serial       atomic.Uint32
 
 	// What the records were last made from, to make them again only
 	// when it changed: most of what changes in a cluster (a restart
@@ -175,6 +176,13 @@ func New(domain string, ttl uint32, singleRoles ...string) *Zone {
 	return z
 }
 
+// NewFresh requires a recent leader view even for negative answers.
+func NewFresh(domain string, singleRoles ...string) *Zone {
+	z := New(domain, 0, singleRoles...)
+	z.requireFresh = true
+	return z
+}
+
 // Domain is the zone with its trailing dot.
 func (z *Zone) Domain() string { return z.domain }
 
@@ -225,8 +233,8 @@ func (z *Zone) UpdateFrom(nodes []*spec.Node, instances []*spec.Instance, confir
 		ips[n.Name] = a.Unmap()
 		add(n.Name+".node."+z.domain, a.Unmap())
 	}
-	if z.NeedsLeader() {
-		t.until = until
+	t.until = until
+	if len(z.single) != 0 {
 		t.single = z.singleHolders(nodes, instances, ips)
 	}
 	for _, in := range instances {
@@ -341,8 +349,9 @@ func (z *Zone) Handle(msg []byte, udp bool) []byte {
 	}
 	t := z.data.Load()
 	ttl := z.ttl
-	if name := z.singleName(q.name); name != "" {
-		if !t.single[name] || !time.Now().Before(t.until) {
+	name := z.singleName(q.name)
+	if z.requireFresh || name != "" {
+		if (name != "" && !t.single[name]) || !time.Now().Before(t.until) {
 			return reply(rcodeServFail, &q)
 		}
 		ttl = 0

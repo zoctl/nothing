@@ -10,6 +10,54 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+func TestFreshZone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		z := NewFresh("")
+		if !z.NeedsLeader() {
+			t.Fatal("fresh zone needs full watches")
+		}
+		nodes := []*spec.Node{{Meta: spec.Meta{Name: "n"}, Status: spec.NodeStatus{Ready: true, IP: "10.0.0.1"}}}
+		check := func(fresh bool) {
+			t.Helper()
+			for _, udp := range []bool{false, true} {
+				for _, name := range []string{"n.node.nothing.", "absent.nothing."} {
+					msg := z.Handle(query(name, typeA, false), udp)
+					a := parse(t, msg)
+					if !fresh {
+						if a.rcode != rcodeServFail || a.ns != 0 || len(a.answers) != 0 {
+							t.Fatal(name, a)
+						}
+						continue
+					}
+					_, off, _ := readQuestion(msg, 12)
+					_, off, err := readName(msg, off)
+					if err != nil || binary.BigEndian.Uint32(msg[off+4:]) != 0 {
+						t.Fatal("cacheable answer", name)
+					}
+					if name == "absent.nothing." {
+						if a.rcode != 3 || a.ns != 1 || binary.BigEndian.Uint32(msg[len(msg)-4:]) != 0 {
+							t.Fatal(a)
+						}
+					} else if a.rcode != 0 || strings.Join(a.answers, ",") != "10.0.0.1" {
+						t.Fatal(a)
+					}
+				}
+			}
+		}
+		check(false)
+		z.Update(nodes, nil)
+		check(false)
+		z.UpdateFrom(nodes, nil, time.Now())
+		check(true)
+		time.Sleep(15 * time.Second)
+		check(false)
+		z.UpdateFrom(nodes, nil, time.Now())
+		check(true)
+		z.Update(nodes, nil)
+		check(false)
+	})
+}
+
 func TestSingleRole(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		z := New("cluster.example.", 60, "primary.pg")

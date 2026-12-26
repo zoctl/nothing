@@ -187,8 +187,10 @@ Pool. Job selectors and resource requirements still have to match. Reruns
 copy the original policy but need a new worker.
 
 Publish artifacts before the Run ends. The worker then loses the assignments
-that keep its workspace and logs on disk. To manage a worker manually
-without a claim, omit `dedicatedWorker` and follow [one-run workers](cluster.md#one-run-workers).
+that keep its workspace and logs on disk. For the build example, [require an
+artifact mirror](#build-and-package) before using disposable workers. To manage
+a worker manually without a claim, omit `dedicatedWorker` and follow
+[one-run workers](cluster.md#one-run-workers).
 
 ## Starting one
 
@@ -293,11 +295,40 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
   `package` job's `sha256` output to retrieve it after run history expires.
   The example doesn't deploy or give builds access to deployment credentials.
 
+The example defaults to storage on a persistent worker. For disposable
+workers, install a `nothing` CLI with `artifact put -mirror` on each worker.
+Mount persistent storage at `/mnt/ci` and provision `/mnt/ci/app-artifacts`
+on that volume as a private `0700` directory owned by `builder`. Leave that
+subdirectory absent on the underlying disk. In your copy of `ci.yaml`,
+uncomment the `-mirror, /mnt/ci/app-artifacts,` line in `archive` before
+applying. Keep this path fixed in the Workflow, not a Run input. A missing
+or failed mirror now fails `archive` and the Run. `dedicatedWorker` alone
+doesn't enable mirroring.
+
+After the worker is gone, mount the volume on a trusted machine and use
+`nothing artifact get -dir /mnt/ci/app-artifacts "$sum" restored.zgap` with
+the saved digest. See [local artifacts](#local-artifacts) for filesystem
+requirements and retention.
+
 ## Stage a build
 
-`nothing stage` connects a retained `build` Run to a [staged Route](network.md#stage-a-canary).
+`nothing stage` connects a retained workspace Run to a [staged Route](network.md#stage-a-canary).
 Use the cluster token over verified HTTPS on a separate operator machine.
 Upgrade the CLI, servers and ingress agents first. A run token can't stage.
+
+By default the Workflow is `build`. For a variant, pass the same
+[selection](api.md#stage-build-selection) to `statement`, `publish`,
+`prepare` and `attach`, including approval requests. For example:
+
+```sh
+-workflow build-prod -jobs clone,verify,compile,pack,save -migration migrate
+```
+
+The five jobs replace the defaults below in order. `-migration` can also
+be used alone. It requires a separate successful job in the same Run
+before preparing or attaching a candidate. Review what the job ran.
+Staging doesn't run a migration or undo one on rollback. Sign the v2
+statement with those options to bind the selection to a package.
 
 1. Review the full commit, the Run's workflow generation and job definitions,
    and the `package` digest. The server checks the exact `ref` and success
@@ -484,6 +515,12 @@ nothing artifact gc -dir "$store" -older 720h -apply   # delete
   require a match before publishing, as the `archive` job does with
   `${jobs.package.outputs.sha256}`. Another put of the same content
   replaces the stored copy and restarts its retention period.
+- `put -mirror DIR` locks both existing private stores before writing. It
+  copies the local artifact to the second store, checking the bytes against
+  the local digest, and prints that digest once both writes are synced. A
+  retry refreshes both copies. A corrupt mirror entry fails the put instead
+  of being replaced. Inspect it before retrying. The two writes aren't one
+  transaction: a failure can leave a local copy or even both copies.
 - `get` checks the bytes against the full lowercase digest before
   creating a private file at a new path. It won't overwrite a file or
   restore permissions. Keep the expected digest somewhere you trust:
@@ -492,13 +529,19 @@ nothing artifact gc -dir "$store" -older 720h -apply   # delete
   `gc` shows only entries older than the positive duration. `-apply`
   selects again at execution time and deletes those entries. A read
   doesn't reset their age. There are no pins, even for runs waiting
-  for approval. Allow for that when choosing the cutoff. An interruption
+  for approval. Run `gc` separately on each store and allow time for
+  approval, release and recovery when choosing each cutoff. An interruption
   can leave a partial deletion or a temporary `.artifact-*` file.
 - All four commands take an exclusive directory lock and fail if busy.
-  Keep the store and its parents under trusted control, separate from
-  credentials and backups. Anyone running as the builder can read,
-  change or delete the files. They're not replicated: losing the disk
-  loses them. Copy releases elsewhere before relying on them.
+  Use distinct stores on trusted filesystems with working directory locks,
+  atomic rename and file and directory sync. The CLI rejects the same directory
+  but can't tell whether a volume is mounted, durable or on a separate disk.
+  Verify the mount before starting the worker and keep it stable through the
+  Run. The CLI doesn't mount, provision or continuously replicate storage.
+- Keep both stores and their parents under trusted control, separate from
+  credentials and backups. Anyone running as the builder can read, change
+  or delete both copies. Don't share a mirror across trust boundaries.
+  Keep independent backups and publish releases outside the builder's reach.
 
 ## Push grants
 

@@ -20,11 +20,12 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-const stageUsage = `nothing stage statement -run build-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN FILE
-  nothing stage publish -run build-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN
+const stageUsage = `nothing stage statement -run WORKFLOW-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN FILE
+  nothing stage publish -run WORKFLOW-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN
                         -public-key BASE64 -signature BASE64 -dir ROOT FILE
-  nothing stage prepare|attach -run build-N -commit SHA -route NAME -host ARTIFACTS [-signature BASE64]
-                        [-ingress NODE,... [-progress-deadline 30m]] [-approve PLAN]`
+  nothing stage prepare|attach -run WORKFLOW-N -commit SHA -route NAME -host ARTIFACTS [-signature BASE64]
+                        [-ingress NODE,... [-progress-deadline 30m]] [-approve PLAN]
+  All stage commands:   [-workflow NAME] [-jobs checkout,test,build,package,archive] [-migration JOB]`
 
 func stageCmd(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
 	usage := errors.New("usage: " + stageUsage)
@@ -47,6 +48,15 @@ func stageCmd(ctx context.Context, out io.Writer, args []string, client func(str
 			return nil
 		}
 	}
+	fs.Func("workflow", "build Workflow", once(&p.Workflow))
+	fs.Func("migration", "required migration job", once(&p.Migration))
+	fs.Func("jobs", "checkout,test,build,package,archive job names", func(v string) error {
+		if p.Jobs != nil {
+			return usage
+		}
+		p.Jobs = strings.Split(v, ",")
+		return nil
+	})
 	if p.Action == "statement" || p.Action == "publish" {
 		publish := p.Action == "publish"
 		p.Action = "prepare"

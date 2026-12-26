@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -71,9 +72,24 @@ func StageToken(token, name, digest string, ttl time.Duration) (string, error) {
 
 // Statement binds one package to one build and destination. The same
 // signature covers both phases; the two leader approvals remain distinct.
-// Validated names and digests cannot contain spaces or line breaks.
+// Validated names cannot contain spaces, commas or line breaks. Sign explicit
+// options, even if they select the defaults, in a fixed order.
 func (p StagePlan) Statement() []byte {
-	return fmt.Appendf(nil, "nothing stage v1\nrun %s\nuid %d\nworkflowGeneration %d\ncommit %s\nsha256 %s\nhost %s\nroute %s\n", p.Run, p.RunUID, p.WorkflowGeneration, p.Commit, p.SHA256, p.Host, p.Route)
+	version := 1
+	if p.Workflow != "" || p.Jobs != nil || p.Migration != "" {
+		version = 2
+	}
+	b := fmt.Appendf(nil, "nothing stage v%d\nrun %s\nuid %d\nworkflowGeneration %d\ncommit %s\nsha256 %s\nhost %s\nroute %s\n", version, p.Run, p.RunUID, p.WorkflowGeneration, p.Commit, p.SHA256, p.Host, p.Route)
+	if p.Workflow != "" {
+		b = fmt.Appendf(b, "workflow %s\n", p.Workflow)
+	}
+	if p.Jobs != nil {
+		b = fmt.Appendf(b, "jobs %s\n", strings.Join(p.Jobs, ","))
+	}
+	if p.Migration != "" {
+		b = fmt.Appendf(b, "migration %s\n", p.Migration)
+	}
+	return b
 }
 
 func (s *StageSigner) verify(p StagePlan) error {
@@ -89,7 +105,8 @@ func (s *StageSigner) verify(p StagePlan) error {
 // VerifySignature always requires a signed statement, even when used offline.
 // The caller supplies validated statement fields and the actual package digest.
 func (s StageSigner) VerifySignature(p StagePlan) error {
-	if key := s.key(); key == nil || !ed25519.Verify(key, p.Statement(), stageSignature(p.Signature)) {
+	key := s.key()
+	if _, _, ok := p.buildSelection(); !ok || key == nil || !ed25519.Verify(key, p.Statement(), stageSignature(p.Signature)) {
 		return errors.New("need a valid signature for this build and destination")
 	}
 	return nil

@@ -70,4 +70,7 @@ spec:
       run:
         user: builder
         exec: nothing
-        args: [artifact, put, -dir, /var/lib/app-artifacts, -sha256, "${jobs.package.outputs.sha256}", "${workspace}/app.zgap"]
+        # For disposable workers, mount the store and uncomment -mirror before applying.
+        args: [artifact, put, -dir, /var/lib/app-artifacts,
+               # -mirror, /mnt/ci/app-artifacts,
+               -sha256, "${jobs.package.outputs.sha256}", "${workspace}/app.zgap"]

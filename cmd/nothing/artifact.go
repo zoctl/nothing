@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const artifactUsage = `nothing artifact put -dir DIR [-sha256 HEX] FILE
+const artifactUsage = `nothing artifact put -dir DIR [-mirror DIR] [-sha256 HEX] FILE
   nothing artifact get -dir DIR HEX NEW
   nothing artifact ls -dir DIR
   nothing artifact gc -dir DIR -older D [-apply]`
@@ -34,11 +34,18 @@ func artifact(ctx context.Context, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("artifact", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "")
-	var want string
+	var want, mirror string
 	var older time.Duration
 	var apply bool
 	switch op {
 	case "put":
+		fs.Func("mirror", "", func(s string) error {
+			if mirror != "" || s == "" || filepath.Clean(s) != s {
+				return errors.New("expected one mirror directory")
+			}
+			mirror = s
+			return nil
+		})
 		fs.Func("sha256", "", func(s string) error {
 			if want != "" || !artifactDigest.MatchString(s) {
 				return errors.New("expected one lowercase SHA-256 digest")
@@ -72,9 +79,22 @@ func artifact(ctx context.Context, out io.Writer, args []string) error {
 	defer d.Close()
 	switch op {
 	case "put":
+		var m *os.File
+		if mirror != "" {
+			m, err = lockArtifactMirror(d, mirror)
+			if err != nil {
+				return err
+			}
+			defer m.Close()
+		}
 		sum, err := copyArtifact(ctx, fs.Arg(0), d, "", want)
 		if err != nil {
 			return err
+		}
+		if m != nil {
+			if err := mirrorArtifact(ctx, d, m, sum); err != nil {
+				return fmt.Errorf("artifact mirror: %w", err)
+			}
 		}
 		_, err = fmt.Fprintln(out, sum)
 		return err
@@ -102,9 +122,34 @@ func artifact(ctx context.Context, out io.Writer, args []string) error {
 	}
 }
 
-// Stage a private copy beside its destination. A put can refresh the same
-// digest's retention clock; a get must never overwrite a caller's file.
-func copyArtifact(ctx context.Context, src string, dir *os.File, dst, want string) (string, error) {
+func lockArtifactMirror(store *os.File, path string) (*os.File, error) {
+	local, err := store.Stat()
+	if err != nil {
+		return nil, err
+	}
+	other, err := privateDirInfo(path, "artifact mirror")
+	if err != nil {
+		return nil, err
+	}
+	if os.SameFile(local, other) {
+		return nil, errors.New("artifact mirror must differ from the local store")
+	}
+	return lockPrivateDir(path, "artifact mirror")
+}
+
+func mirrorArtifact(ctx context.Context, store, mirror *os.File, sum string) error {
+	name := artifactPrefix + sum
+	// Don't silently replace a damaged persistent copy when refreshing retention.
+	_, err := streamArtifact(ctx, filepath.Join(mirror.Name(), name), io.Discard, sum)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Use the locked local copy, not a second read of the build output.
+	_, err = copyArtifact(ctx, filepath.Join(store.Name(), name), mirror, "", sum)
+	return err
+}
+
+func streamArtifact(ctx context.Context, src string, dst io.Writer, want string) (string, error) {
 	st, err := os.Lstat(src)
 	if err != nil {
 		return "", err
@@ -120,13 +165,8 @@ func copyArtifact(ctx context.Context, src string, dir *os.File, dst, want strin
 	if info, err := in.Stat(); err != nil || !os.SameFile(info, st) {
 		return "", errors.New("artifact source changed while opening")
 	}
-	tmp, err := os.CreateTemp(dir.Name(), ".artifact-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(tmp.Name())
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(artifactReader{ctx, in}, st.Size()+1))
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(artifactReader{ctx, in}, st.Size()+1))
 	if err == nil && n != st.Size() {
 		err = errors.New("artifact source changed size")
 	}
@@ -134,6 +174,18 @@ func copyArtifact(ctx context.Context, src string, dir *os.File, dst, want strin
 	if err == nil && want != "" && sum != want {
 		err = errors.New("artifact SHA-256 mismatch")
 	}
+	return sum, err
+}
+
+// Stage a private copy beside its destination. A put can refresh the same
+// digest's retention clock; a get must never overwrite a caller's file.
+func copyArtifact(ctx context.Context, src string, dir *os.File, dst, want string) (string, error) {
+	tmp, err := os.CreateTemp(dir.Name(), ".artifact-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	sum, err := streamArtifact(ctx, src, tmp, want)
 	if err == nil {
 		err = tmp.Sync()
 	}

@@ -88,6 +88,113 @@ func TestArtifact(t *testing.T) {
 	}
 }
 
+func TestArtifactMirror(t *testing.T) {
+	store, mirror := artifactStore(t), artifactStore(t)
+	const body = "build output"
+	src := write(t, "app.zgap", body)
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	entry := filepath.Join(mirror, artifactPrefix+sum)
+	put := func() {
+		t.Helper()
+		var out bytes.Buffer
+		args := []string{"put", "-dir", store, "-mirror", mirror, "-sha256", sum, src}
+		if err := dispatch(t.Context(), &out, "artifact", args); err != nil || out.String() != sum+"\n" {
+			t.Fatalf("mirrored put: %v %q", err, out.String())
+		}
+	}
+	put()
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(entry, old, old); err != nil {
+		t.Fatal(err)
+	}
+	put()
+	local, err := os.Stat(filepath.Join(store, artifactPrefix+sum))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := os.Stat(entry)
+	if err != nil || os.SameFile(local, remote) || remote.Mode().Perm() != 0600 || !remote.ModTime().After(old) {
+		t.Fatalf("expected independent, refreshed mirror: %v %v", remote, err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(store); err != nil {
+		t.Fatal(err)
+	}
+	if err := artifact(t.Context(), io.Discard, []string{"get", "-dir", mirror, sum, src}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(src); err != nil || string(b) != body {
+		t.Fatalf("restore after worker loss: %q %v", b, err)
+	}
+}
+
+func TestArtifactMirrorRefusals(t *testing.T) {
+	store, mirror := artifactStore(t), artifactStore(t)
+	src := write(t, "app", "contents")
+	missing := filepath.Join(t.TempDir(), "missing")
+	shared := artifactStore(t)
+	if err := os.Chmod(shared, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(mirror, link); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.Symlink(filepath.Dir(store), parent); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(path string, flags ...string) {
+		t.Helper()
+		args := append([]string{"put", "-dir", store, "-mirror", path}, flags...)
+		var out bytes.Buffer
+		if err := artifact(t.Context(), &out, append(args, src)); err == nil || out.Len() != 0 {
+			t.Fatalf("accepted %v: %v %q", args, err, out.String())
+		}
+	}
+	for _, path := range []string{"", missing, shared, src, link, mirror + "/.", store, filepath.Join(parent, filepath.Base(store))} {
+		refuse(path)
+	}
+	refuse(mirror, "-mirror", mirror)
+	refuse(mirror, "-sha256", strings.Repeat("0", 64))
+	lock, err := lockPrivateDir(mirror, "artifact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(mirror)
+	lock.Close()
+	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created missing mirror: %v", err)
+	}
+	for _, dir := range []string{store, mirror} {
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatalf("failed preflight or digest check left files: %v %v", files, err)
+		}
+	}
+
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("contents")))
+	entry := filepath.Join(mirror, artifactPrefix+sum)
+	if err := os.WriteFile(entry, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refuse(mirror)
+	if b, err := os.ReadFile(entry); err != nil || string(b) != "corrupt" {
+		t.Fatalf("overwrote corrupt mirror entry: %q %v", b, err)
+	}
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, entry); err != nil {
+		t.Fatal(err)
+	}
+	refuse(mirror)
+	if target, err := os.Readlink(entry); err != nil || target != src {
+		t.Fatalf("replaced mirror symlink: %q %v", target, err)
+	}
+}
+
 func TestArtifactRetention(t *testing.T) {
 	dir := artifactStore(t)
 	var out bytes.Buffer

@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -28,17 +27,26 @@ type TCPRoute struct {
 	MaxAge          spec.Duration `json:"maxAge,omitempty"`
 }
 
+const (
+	maxTCPRoutes = 16
+	tcpWatchTTL  = 15 * time.Second
+)
+
+func validTCPListen(ap netip.AddrPort) bool {
+	loopback := ap.Addr().String() == "127.0.0.1" || ap.Addr() == netip.IPv6Loopback()
+	dynamic := ap.Port() >= ctrl.PortMin && ap.Port() <= ctrl.PortMax
+	return loopback && ap.Port() >= 1024 && !dynamic
+}
+
 func validateTCP(routes []TCPRoute) error {
-	if len(routes) > 16 {
-		return errors.New("tcpRoutes: at most 16 listeners")
+	if len(routes) > maxTCPRoutes {
+		return fmt.Errorf("tcpRoutes: at most %d listeners", maxTCPRoutes)
 	}
 	seen := map[netip.AddrPort]bool{}
 	for i, r := range routes {
 		ap, err := netip.ParseAddrPort(r.Listen)
-		loopback := ap.Addr().String() == "127.0.0.1" || ap.Addr() == netip.IPv6Loopback()
-		dynamic := ap.Port() >= ctrl.PortMin && ap.Port() <= ctrl.PortMax
 		switch {
-		case err != nil || ap.String() != r.Listen || !loopback || ap.Port() < 1024 || dynamic || seen[ap]:
+		case err != nil || ap.String() != r.Listen || !validTCPListen(ap) || seen[ap]:
 			return fmt.Errorf("tcpRoutes[%d]: listen needs a distinct 127.0.0.1 or [::1] port above 1023 outside the dynamic range", i)
 		case spec.ValidName(r.Service, 50) != nil || spec.ValidName(r.Port, 15) != nil || r.SingleRole != "" && spec.ValidName(r.SingleRole, 63) != nil:
 			return fmt.Errorf("tcpRoutes[%d]: need a Service, named port and valid optional singleRole", i)
@@ -112,7 +120,7 @@ func (ps tcpProxies) update(nodes []*spec.Node, instances []*spec.Instance, conf
 		}
 		// Watch order need not be stable between picks.
 		slices.SortFunc(targets, func(a, b tcpTarget) int { return cmp.Compare(a.name, b.name) })
-		p.replace(targets, confirmed.Add(15*time.Second))
+		p.replace(targets, confirmed.Add(tcpWatchTTL))
 	}
 }
 

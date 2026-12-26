@@ -1,7 +1,7 @@
 # DNS and the ingress
 
 On Linux, [systemd socket activation](cluster.md#keep-dns-and-ingress-sockets-open)
-can keep DNS and HTTP or HTTPS ingress ports bound during supervisor restarts.
+can keep DNS, HTTP or HTTPS ingress and local TCP ports bound during supervisor restarts.
 
 ## DNS
 
@@ -69,7 +69,15 @@ This changes the supervisor's whole watch. It requests full views from
 the leader after changes and polls with at most a five-second wait even
 when idle. That costs more than follower reads and deltas. A configured
 role fails closed 15 seconds after the start of the last successful full
-leader read. Other names can still answer from the last view.
+leader read. Other names can still answer from the last view by default.
+
+Set `dns: {listen: '127.0.0.1:5354', requireFresh: true}` to require this
+same leader watch for the entire zone, with or without `singleRoles`.
+All in-zone answers have TTL zero. Until a confirmed view arrives, after
+an unconfirmed update or at the 15s deadline, even negative lookups return
+`SERVFAIL`. Only `singleRoles` checks for a unique holder. This trades
+availability during partitions and extra DNS and watch traffic for a
+bound on stale answers. Upgrade both parts of a split agent first.
 
 This bounds the age of the watch, not of the probe result. DNS doesn't
 fence a former primary. Clients and resolvers can ignore TTLs or serve
@@ -115,8 +123,10 @@ Scoped workers can't serve these routes.
   (default 64, up to 1024). Excess connections close. `maxAge` limits
   total lifetime including dial (default 1h, 1s to 24h). Both default on
   zero. A half-close still allows a reply. A manual restart closes all
-  sessions and listeners. [Idle upgrades](cluster.md#upgrade-an-idle-supervisor)
-  wait for sessions and dials to finish before closing the listeners.
+  accepted sessions. [Idle upgrades](cluster.md#upgrade-an-idle-supervisor)
+  wait for sessions and dials to finish. Listeners close unless systemd
+  holds them. Activated listeners queue new connections until the first
+  fresh leader watch, subject to backlog and client timeouts.
 - By default, sessions stay on their original backend across watch expiry,
   role changes and drain. With `singleRole`, set `closeOnRoleLoss: true`
   to cancel pending dials and close both ends of existing sessions when

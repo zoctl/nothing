@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,41 @@ import (
 	"github.com/zoctl/nothing/internal/server"
 	"github.com/zoctl/nothing/internal/spec"
 )
+
+func buildWorkflowExample(t *testing.T, mirrored bool) *spec.Typed[spec.WorkflowSpec, spec.WorkflowStatus] {
+	t.Helper()
+	data, err := os.ReadFile("../../examples/ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mirrored {
+		data = bytes.Replace(data, []byte("# -mirror,"), []byte("-mirror,"), 1)
+	}
+	objects, err := spec.ParseYAML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](objects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestBuildWorkflowArchive(t *testing.T) {
+	for _, mirrored := range []bool{false, true} {
+		w := buildWorkflowExample(t, mirrored)
+		run := w.Spec.Jobs["archive"].Run
+		want := []string{"artifact", "put", "-dir", "/var/lib/app-artifacts"}
+		if mirrored {
+			want = append(want, "-mirror", "/mnt/ci/app-artifacts")
+		}
+		want = append(want, "-sha256", "${jobs.package.outputs.sha256}", "${workspace}/app.zgap")
+		if run.Exec != "nothing" || !slices.Equal(run.Args, want) {
+			t.Fatalf("mirrored=%t: unexpected archive command: %s %q", mirrored, run.Exec, run.Args)
+		}
+	}
+}
 
 // Exercise the shipped workflow with real tools and a temporary offline install.
 // The optional tools need permission to start everything's own OS sandbox.
@@ -79,18 +115,8 @@ components:
 	git("commit", "-q", "--allow-empty", "-m", "not on main")
 	other := git("rev-parse", "HEAD")
 
-	data, err := os.ReadFile("../../examples/ci.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	objects, err := spec.ParseYAML(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](objects[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := buildWorkflowExample(t, true)
+	mirror := filepath.Join(t.TempDir(), "app-artifacts")
 	store := t.TempDir()
 	if err := os.Chmod(store, 0700); err != nil {
 		t.Fatal(err)
@@ -122,11 +148,12 @@ components:
 			}
 			j.Run.Env["EVERYTHING_CACHE"] = cache
 		case "archive":
-			if j.Run.Exec != "nothing" || len(j.Run.Args) < 4 || j.Run.Args[3] != "/var/lib/app-artifacts" {
+			if j.Run.Exec != "nothing" || len(j.Run.Args) < 6 || j.Run.Args[3] != "/var/lib/app-artifacts" || j.Run.Args[5] != "/mnt/ci/app-artifacts" {
 				t.Fatal("unexpected archive job")
 			}
 			j.Run.Exec = cli
 			j.Run.Args[3] = store
+			j.Run.Args[5] = mirror
 		}
 		w.Spec.Jobs[name] = j
 	}
@@ -157,6 +184,7 @@ spec:
 		{ref: good[:12], failed: "checkout"},
 		{ref: other, failed: "checkout"},
 		{ref: bad, failed: "test"},
+		{ref: good, failed: "archive"}, // no mount
 		{ref: good},
 		{ref: good, cached: true},
 	} {
@@ -166,7 +194,10 @@ spec:
 		if tc.failed != "" {
 			want = spec.RunFailed
 		}
-		if r.Status.Phase != want || tc.failed != "" && (r.Status.Jobs[tc.failed].Phase != spec.JobFailed || r.Status.Jobs["package"].Phase != spec.JobSkipped) {
+		wantSkipped := tc.failed == "checkout" || tc.failed == "test"
+		if r.Status.Phase != want ||
+			tc.failed != "" && r.Status.Jobs[tc.failed].Phase != spec.JobFailed ||
+			wantSkipped && r.Status.Jobs["package"].Phase != spec.JobSkipped {
 			for job := range w.Spec.Jobs {
 				for _, in := range c.instances("Job/" + spec.RunJobName(name, job, 0)) {
 					t.Logf("%s: %s", job, c.logs(in.Name))
@@ -176,7 +207,7 @@ spec:
 		}
 		if tc.ref == good || tc.ref == bad {
 			state := "success"
-			if tc.ref == bad {
+			if tc.failed != "" {
 				state = "failure"
 			}
 			checkStatusPreview(t, cli, r, tc.ref, state)
@@ -196,14 +227,35 @@ spec:
 			if entries, err := os.ReadDir(store); err != nil || len(entries) != 0 {
 				t.Fatalf("unexpected artifacts after failure: %v %v", entries, err)
 			}
+			if _, err := os.Stat(mirror); !os.IsNotExist(err) {
+				t.Fatalf("created missing mirror: %v", err)
+			}
+			if tc.failed == "archive" {
+				// Simulate mounting the persistent volume for the subsequent runs.
+				if err := os.Mkdir(mirror, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			continue
 		}
-		pkg, err := os.ReadFile(filepath.Join(c.dir, "n1", "workspaces", name, "app.zgap"))
+		pkgPath := filepath.Join(c.dir, "n1", "workspaces", name, "app.zgap")
+		pkg, err := os.ReadFile(pkgPath)
 		if err != nil || len(pkg) == 0 || r.Status.Jobs["package"].Outputs["sha256"] != fmt.Sprintf("%x", sha256.Sum256(pkg)) {
 			t.Fatalf("%s: package or digest missing: %v", name, err)
 		}
 		dst := filepath.Join(t.TempDir(), "app.zgap")
-		get := exec.CommandContext(t.Context(), cli, "artifact", "get", "-dir", store, r.Status.Jobs["package"].Outputs["sha256"], dst)
+		from := store
+		if tc.cached {
+			// Restore for staging with neither the workspace package nor local store.
+			if err := os.Remove(pkgPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(store); err != nil {
+				t.Fatal(err)
+			}
+			from = mirror
+		}
+		get := exec.CommandContext(t.Context(), cli, "artifact", "get", "-dir", from, r.Status.Jobs["package"].Outputs["sha256"], dst)
 		if b, err := get.CombinedOutput(); err != nil {
 			t.Fatalf("artifact get: %v: %s", err, b)
 		}

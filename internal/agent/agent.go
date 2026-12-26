@@ -138,11 +138,12 @@ type TLS struct {
 }
 
 type Listen struct {
-	Listen      string     `json:"listen"`
-	Domain      string     `json:"domain,omitempty"`      // DNS only: nothing
-	H2C         bool       `json:"h2c,omitempty"`         // ingress only: HTTP/2 without TLS
-	TLS         IngressTLS `json:"tls,omitzero"`          // ingress only, independent of cluster TLS
-	SingleRoles []string   `json:"singleRoles,omitempty"` // DNS only: ROLE.SERVICE
+	Listen       string     `json:"listen"`
+	Domain       string     `json:"domain,omitempty"`       // DNS only: nothing
+	H2C          bool       `json:"h2c,omitempty"`          // ingress only: HTTP/2 without TLS
+	TLS          IngressTLS `json:"tls,omitzero"`           // ingress only, independent of cluster TLS
+	SingleRoles  []string   `json:"singleRoles,omitempty"`  // DNS only: ROLE.SERVICE
+	RequireFresh bool       `json:"requireFresh,omitempty"` // DNS only: entire zone
 }
 
 type IngressTLS struct {
@@ -337,6 +338,9 @@ func (c *Config) fill() error {
 	}
 	if l := c.Ingress; l != nil && l.H2C && l.TLS != (IngressTLS{}) {
 		return errors.New("ingress.tls conflicts with h2c")
+	}
+	if c.Ingress != nil && c.Ingress.RequireFresh || c.DNS.RequireFresh && (c.DNS.Listen == "" || c.DNS.Listen == "off") {
+		return errors.New("requireFresh needs an enabled DNS listener and is not supported on ingress")
 	}
 	if len(c.DNS.SingleRoles) > 0 {
 		if c.DNS.Listen == "" || c.DNS.Listen == "off" {
@@ -665,7 +669,11 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 			router = ingress.New(ingress.Config{Node: c.Name, Logf: logf, HealthContext: ctx})
 			ingressSrv = c.Ingress.ingressServer(router)
 		}
-		zone = dns.New(c.DNS.Domain, 0, c.DNS.SingleRoles...)
+		if c.DNS.RequireFresh {
+			zone = dns.NewFresh(c.DNS.Domain, c.DNS.SingleRoles...)
+		} else {
+			zone = dns.New(c.DNS.Domain, 0, c.DNS.SingleRoles...)
+		}
 		var rts []node.Runtime
 		rts, later = c.runtimes(ctx, logf)
 		// A nil list would make node.New auto-detect other runtimes.
@@ -705,22 +713,28 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		if len(c.TCPRoutes) > 0 {
 			var proxies tcpProxies
 			for _, r := range c.TCPRoutes {
-				ln, err := net.Listen("tcp", r.Listen)
-				if err != nil {
-					return fmt.Errorf("tcpRoutes: %w", err)
-				}
 				p := &tcpProxy{route: r, dial: (&net.Dialer{}).DialContext, traffic: traffic}
 				proxies = append(proxies, p)
-				tcpServers.Go(func() { errc <- p.serve(ctx, ln) })
 				logf("TCP %s to Service/%s port %s", r.Listen, r.Service, r.Port)
 			}
-			ncfg.OnEndpoints = proxies.update
+			if activated != nil && len(activated.routes) != 0 {
+				ncfg.OnEndpoints = activated.serveRoutes(ctx, proxies, &tcpServers, errc)
+			} else {
+				for _, p := range proxies {
+					ln, err := net.Listen("tcp", p.route.Listen)
+					if err != nil {
+						return fmt.Errorf("tcpRoutes: %w", err)
+					}
+					tcpServers.Go(func() { errc <- p.serve(ctx, ln) })
+				}
+				ncfg.OnEndpoints = proxies.update
+			}
 		}
 		if router != nil {
 			ncfg.OnSync = router.Update
 			ncfg.CanaryReports = router.CanaryReports
 		}
-		if activated != nil {
+		if activated != nil && (activated.udp != nil || activated.ingress != nil) {
 			ncfg.OnSync = afterFirstWatch(ncfg.OnSync, func() {
 				if ctx.Err() != nil {
 					return
@@ -731,7 +745,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 				if activated.ingress != nil {
 					go func() { errc <- serve(ingressSrv, activated.ingress, ingressTLS, false) }()
 				}
-				logf("serving systemd sockets after first watch")
+				logf("serving systemd DNS or ingress sockets after first watch")
 			})
 		}
 		if part == "supervisor" {

@@ -14,7 +14,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
 | `POST /v1/previews/close` | Cluster token over HTTPS. [Close one preview](workflows.md#close-a-preview-early) with JSON `name`, `uid` (decimal string) and `previewUntil` from creation. No query, 4 KiB maximum. Returns those fields and `closed: true` when committed, or 409 for a missing or changed preview. |
-| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array) and optional `progressDeadline` (duration greater than `4m`). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
+| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host`, optional [build selection](#stage-build-selection) and, for attachment only, `ingress` (array) and optional `progressDeadline` (duration greater than `4m`). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
 | `POST /v1/stage/{deployment}` | [One signed stage action](workflows.md#delegate-a-signed-stage-action) over HTTPS with the cluster token or a named promoter. Use the preview's `deployment` and the same JSON with `signature` and `approval`. Requires `stageSigner`. A changed request returns 403. |
 | `POST /v1/preempt` | Cluster token over HTTPS. JSON `service` and `instance` preview [one stop](cli.md#manual-preemption). Repeat with the returned `approval` to request it. No query, 4 KiB maximum. Returns the plan with `requested` false or true, or 409 for a blocked or stale plan. |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
@@ -254,6 +254,44 @@ aggregate counts, not task names, templates, keys or values. For all three
 reads a follower forwards the credential over HTTPS for the leader to
 verify again. These grants don't work with plain HTTP fallback.
 
+## Stage build selection
+
+`POST /v1/stage` and `POST /v1/stage/{deployment}` accept three optional
+fields on both `prepare` and `attach`:
+
+- `workflow`: Workflow name (default `build`). For example, Run 7 of
+  `build-prod` must be named `build-prod-7`, have owner `Workflow/build-prod`
+  and specify `build-prod` in `spec.workflow`.
+- `jobs`: five distinct job names in checkout, test, build, package and
+  archive order. The default is `["checkout","test","build","package","archive"]`.
+  The fourth job's `sha256` output must be a nonzero SHA-256 digest in
+  lowercase hex.
+- `migration`: a sixth, distinct job name. Staging checks its success. It
+  doesn't run migrations or undo them on traffic rollback.
+
+All selected jobs must exist in the same successful workspace Run for the
+exact commit (`inputs.ref`). The leader checks the Run's saved job definitions
+and status, not the current Workflow. Wait-only, skipped and failed jobs don't
+count. Review the definitions and package independently.
+
+Pass the same `-workflow`, `-jobs` (comma-separated, no spaces) and `-migration`
+options to `stage statement`, `publish`, `prepare` and `attach`. With no options
+the statement stays `nothing stage v1`. Any selection, including explicit
+defaults, changes the first line to `nothing stage v2`. After the unchanged
+`run`, `uid`, `workflowGeneration`, `commit`, `sha256`, `host` and `route`
+lines, append only the supplied fields in this order, one space between label
+and value and a newline after each line:
+
+```text
+workflow build-prod
+jobs clone,verify,compile,pack,save
+migration migrate
+```
+
+Use the operator's trusted `stageSigner.publicKey` for `publish`, never a key
+from the build. Both the leader approval and the deployment digest bind the
+selection. Repeat it unchanged when approving each action.
+
 ## Named promoters
 
 A `promoter-v1.` bearer credential signs a name, issue and expiry times
@@ -267,8 +305,9 @@ leading zeros and no query. Only deploy and stage take a body. Both require
 base64 encoding of the exact YAML file (up to 1 MiB decoded, 1398106 bytes
 on the wire). Its digest is lowercase SHA-256 of the decoded bytes. Stage
 takes up to 4096 bytes. Its path includes the lowercase SHA-256 of the approved
-request encoded as compact JSON in field order `action`, `run`, `commit`,
-`route`, `host`, `ingress` (omit if empty), `progressDeadline` (omit if
+request encoded as compact JSON in field order `action`, `run`,
+`workflow`, `jobs`, `migration` (omit each unset field), `commit`, `route`,
+`host`, `ingress` (omit if empty), `progressDeadline` (omit if
 unset, otherwise use Go duration formatting, e.g. `30m0s`), `signature`,
 `approval`.
 The server decodes and re-encodes the request before checking that digest.

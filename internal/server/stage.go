@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
@@ -23,6 +24,9 @@ const StagePath = "/v1/stage"
 type StageRequest struct {
 	Action           string         `json:"action"`
 	Run              string         `json:"run"`
+	Workflow         string         `json:"workflow,omitempty"`
+	Jobs             []string       `json:"jobs,omitempty"`
+	Migration        string         `json:"migration,omitempty"`
 	Commit           string         `json:"commit"`
 	Route            string         `json:"route"`
 	Host             string         `json:"host"`
@@ -34,7 +38,31 @@ type StageRequest struct {
 
 const stageObservation = spec.Duration(2 * time.Minute)
 
+// Resolve defaults without adding them to legacy plans or signatures.
+func (p StageRequest) buildSelection() (string, []string, bool) {
+	workflow := cmp.Or(p.Workflow, "build")
+	jobs := p.Jobs
+	if jobs == nil {
+		jobs = []string{"checkout", "test", "build", "package", "archive"}
+	}
+	if spec.ValidName(workflow, spec.MaxWorkflowName) != nil || len(jobs) != 5 {
+		return "", nil, false
+	}
+	if p.Migration != "" {
+		jobs = slices.Concat(jobs, []string{p.Migration})
+	}
+	for i, name := range jobs {
+		if spec.ValidName(name, spec.MaxWorkflowJobName) != nil || slices.Contains(jobs[:i], name) {
+			return "", nil, false
+		}
+	}
+	return workflow, jobs, true
+}
+
 func (p StageRequest) Valid() bool {
+	if _, _, ok := p.buildSelection(); !ok {
+		return false
+	}
 	if d := p.ProgressDeadline; d != nil && (p.Action != "attach" || *d <= 2*stageObservation) {
 		return false
 	}
@@ -77,9 +105,13 @@ type StagePlan struct {
 	Applied            bool                 `json:"applied"`
 }
 
+func validStageDigest(digest string) bool {
+	return hex256(digest) && strings.Trim(digest, "0") != ""
+}
+
 // The CLI regenerates the expected Service and policy before showing the plan.
 func (p StagePlan) CandidateService() (*spec.Object, error) {
-	if !p.Valid() || p.RunUID == 0 || !hex256(p.SHA256) || strings.Trim(p.SHA256, "0") == "" ||
+	if !p.Valid() || p.RunUID == 0 || !validStageDigest(p.SHA256) ||
 		p.Candidate != fmt.Sprintf("ci-%s-%d", p.Route, p.RunUID) {
 		return nil, errors.New("invalid build candidate")
 	}
@@ -166,25 +198,30 @@ func (s *Server) stage(w http.ResponseWriter, r *http.Request, term uint64, _ bo
 
 func buildCandidate(p StageRequest, o *spec.Object) (StagePlan, error) {
 	bad := errors.New("need a successful build Run for this commit with an archived package")
-	if o == nil {
+	workflow, jobs, ok := p.buildSelection()
+	if o == nil || !ok {
 		return StagePlan{}, bad
 	}
 	r, err := spec.Decode[spec.WorkflowRunSpec, spec.WorkflowRunStatus](o)
-	if err != nil || o.Kind != spec.KindRun || o.Name != p.Run || r.Owner != "Workflow/build" || r.Spec.Workflow != "build" ||
-		r.Spec.Number < 1 || r.Name != spec.RunName("build", r.Spec.Number) || r.Spec.Generation == 0 || !r.Spec.Workspace ||
+	if err != nil || o.Kind != spec.KindRun || o.Name != p.Run || r.Owner != "Workflow/"+workflow || r.Spec.Workflow != workflow ||
+		r.Spec.Number < 1 || r.Name != spec.RunName(workflow, r.Spec.Number) || r.Spec.Generation == 0 || !r.Spec.Workspace ||
 		r.Spec.Inputs["ref"] != p.Commit || r.Spec.Cancel || r.Status.Phase != spec.RunSucceeded || r.Status.Finished.IsZero() {
 		return StagePlan{}, bad
 	}
-	for _, name := range []string{"checkout", "test", "build", "package", "archive"} {
+	for _, name := range jobs {
 		j, ok := r.Spec.Jobs[name]
 		st := r.Status.Jobs[name]
 		if !ok || j.Wait != "" || st == nil || st.Phase != spec.JobSucceeded {
 			return StagePlan{}, bad
 		}
 	}
+	digest := r.Status.Jobs[jobs[3]].Outputs["sha256"]
+	if !validStageDigest(digest) {
+		return StagePlan{}, bad
+	}
 	plan := StagePlan{
 		StageRequest: p, RunUID: r.UID, WorkflowGeneration: r.Spec.Generation,
-		SHA256: r.Status.Jobs["package"].Outputs["sha256"], Candidate: fmt.Sprintf("ci-%s-%d", p.Route, r.UID),
+		SHA256: digest, Candidate: fmt.Sprintf("ci-%s-%d", p.Route, r.UID),
 	}
 	plan.Approval = ""
 	return plan, nil

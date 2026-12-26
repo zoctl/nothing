@@ -82,6 +82,17 @@ func TestStageCommand(t *testing.T) {
 	if run("-ingress", "a,b", "-progress-deadline", "30m", "-progress-deadline", "45m") == nil || calls != 0 {
 		t.Fatal("accepted repeated deadline")
 	}
+	const jobs = "clone,verify,compile,pack,save"
+	for _, flags := range [][]string{
+		{"-workflow", ""}, {"-workflow", "build/prod"}, {"-workflow", "build", "-workflow", "build"},
+		{"-jobs", "a,b,c,d"}, {"-jobs", "a,b,c,d,e,f"}, {"-jobs", "a,b,c,d,a"}, {"-jobs", "a,b,,d,e"},
+		{"-jobs", jobs, "-jobs", jobs}, {"-jobs", jobs, "-migration", "pack"}, {"-migration", "test"},
+		{"-migration", "bad name"}, {"-migration", "one", "-migration", "two"},
+	} {
+		if run(append([]string{"-ingress", "a,b"}, flags...)...) == nil || calls != 0 {
+			t.Fatalf("accepted invalid selection %q", flags)
+		}
+	}
 	if err := run("-ingress", "a,b"); err != nil || !strings.Contains(out.String(), approval) {
 		t.Fatal("preview", err)
 	}
@@ -99,9 +110,21 @@ func TestStageCommand(t *testing.T) {
 	if err := run("-ingress", "a,b", "-progress-deadline", "30m", "-approve", approval); err != nil || strings.Count(out.String(), `"30m0s"`) != 2 {
 		t.Fatal("timed attach", err)
 	}
+	var plan server.StagePlan
+	if err := run("-ingress", "a,b", "-workflow", "build", "-jobs", jobs, "-migration", "migrate", "-approve", approval); err != nil ||
+		json.Unmarshal(out.Bytes(), &plan) != nil || plan.Workflow != "build" || strings.Join(plan.Jobs, ",") != jobs || plan.Migration != "migrate" {
+		t.Fatal("variant attach", err, out.String())
+	}
 }
 
 func TestStagePublish(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkStagePublish(t, "build-7") })
+	t.Run("variant", func(t *testing.T) {
+		checkStagePublish(t, "build-prod-7", "-workflow", "build-prod", "-jobs", "clone,verify,compile,pack,save", "-migration", "migrate")
+	})
+}
+
+func checkStagePublish(t *testing.T, runName string, options ...string) {
 	parent := artifactStore(t)
 	root := filepath.Join(parent, "www")
 	if err := os.Mkdir(root, 0755); err != nil {
@@ -109,7 +132,8 @@ func TestStagePublish(t *testing.T) {
 	}
 	const body = "reviewed package"
 	path := write(t, "app.zgap", body)
-	args := []string{"-run", "build-7", "-commit", strings.Repeat("b", 40), "-route", "web", "-host", "files.example.com", "-uid", "12", "-generation", "3"}
+	args := []string{"-run", runName, "-commit", strings.Repeat("b", 40), "-route", "web", "-host", "files.example.com", "-uid", "12", "-generation", "3"}
+	args = append(args, options...)
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +162,7 @@ func TestStagePublish(t *testing.T) {
 		}
 	}
 	for _, extra := range [][]string{
-		{"-uid", "13"}, {"-route", "other"}, {"-host", "other.example.com"},
+		{"-uid", "13"}, {"-route", "other"}, {"-host", "other.example.com"}, {"-migration", "other"},
 		{"-public-key", base64.StdEncoding.EncodeToString(der)}, {"-dir", root}, {"-approve", "x"}, {"-signature", sig},
 	} {
 		if run(t.Context(), path, extra...) == nil {
@@ -150,7 +174,16 @@ func TestStagePublish(t *testing.T) {
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
+	other, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDER, err := x509.MarshalPKIXPublicKey(other)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ flag, value string }{
+		{"-public-key", base64.StdEncoding.EncodeToString(otherDER)},
 		{"-dir", link}, {"-dir", "."}, {"-dir", parent + "/../www"}, {"-public-key", "invalid"},
 		{"-signature", base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))},
 	} {
@@ -221,6 +254,12 @@ func TestStageStatement(t *testing.T) {
 	want := "nothing stage v1\nrun build-7\nuid 12\nworkflowGeneration 3\ncommit " + sha + "\nsha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nhost files.example.com\nroute web\n"
 	if out.String() != want {
 		t.Fatal("wrong statement", out.String())
+	}
+	out.Reset()
+	variant := append(args, "-workflow", "build", "-jobs", "clone,verify,compile,pack,save", "-migration", "migrate", path)
+	want = strings.Replace(want, "stage v1", "stage v2", 1) + "workflow build\njobs clone,verify,compile,pack,save\nmigration migrate\n"
+	if err := stageCmd(t.Context(), &out, variant, nil); err != nil || out.String() != want {
+		t.Fatal("wrong variant statement", err, out.String())
 	}
 	if err := os.Symlink(path, path+".link"); err != nil {
 		t.Fatal(err)

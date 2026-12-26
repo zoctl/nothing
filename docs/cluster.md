@@ -42,7 +42,7 @@ ingress: {listen: ":8080"}
 | `runtimes` | limit to some of `exec`, `containerd`, `container`; every one found when empty |
 | `containerd` | `ctr` (found on `PATH`), `namespace` (`k8s.io`, where zgap imports images) |
 | `container` | `cli`: Apple's `container`, found on `PATH`; needs `container system start`, and is added when it answers if that comes after the agent starts. `user`: for an agent run as root (a launchd daemon), the user whose login session runs the container services; the CLI runs as them through `launchctl asuser` and `sudo`, and they get the instance directories |
-| `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`), optional [`singleRoles`](network.md#single-holder-roles) for names like `primary.pg` |
+| `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`), optional [`singleRoles`](network.md#single-holder-roles) for names like `primary.pg`, `requireFresh: true` for a 15s leader watch limit and zero TTL across the zone |
 | `ingress` | `listen`, optional [`tls`](network.md#https-ingress) for HTTPS or `h2c: true` for [cleartext HTTP/2 and gRPC](network.md#route-grpc); no ingress when absent |
 | `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, with optional disconnect on role loss; independent of `ingress`, not on scoped workers |
 | `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only. Optional [`renew`](tls.md#scheduled-renewal) for the node certificate |
@@ -459,7 +459,16 @@ its first full watch and has updated DNS and ingress. Starting offline
 workloads doesn't open the queues. Without a leader, requests can time
 out. Queues are finite and accepted connections don't transfer. This
 neither preserves workloads nor makes a restart interruption-free.
-`tcpRoutes` listeners aren't socket activated. Leave them out of the socket unit.
+
+For [local TCP routes](network.md#local-tcp-routes), either leave all
+`tcpRoutes` out of the socket unit (the supervisor binds them as before)
+or add one `ListenStream=` per route, for example
+`ListenStream=127.0.0.1:15432`. Match each loopback address and port
+exactly. The supervisor starts accepting on those sockets only after a
+fresh leader watch has updated the endpoints. A watch with no ready
+backend still counts. Pending dials and active sessions still block
+[idle upgrades](#upgrade-an-idle-supervisor). Neither planned handoff nor
+rescue supports `tcpRoutes`, even with socket activation.
 
 For `dns.listen: 127.0.0.1:5354` and `ingress.listen: ":8080"`, create
 `/etc/systemd/system/nothing-supervisor.socket`:
@@ -477,8 +486,10 @@ Service=nothing-supervisor.service
 On an IPv4-only host use `ListenStream=0.0.0.0:8080` and omit
 `BindIPv6Only`. Match the configured ports and addresses. Use canonical
 IP literals or `:port` for a wildcard. Omit both DNS sockets if DNS is
-off, or the ingress socket if ingress is absent. Missing, extra or
-mismatched sockets fail startup. Don't enable this on scoped workers.
+off, or the ingress socket if ingress is absent. The unit can contain
+just TCP routes if DNS and ingress are both off. Missing, duplicate,
+extra or mismatched sockets fail startup. Don't enable this on scoped
+workers.
 
 Create `/etc/systemd/system/nothing-supervisor.service.d/sockets.conf`:
 
@@ -503,13 +514,16 @@ systemctl start nothing-supervisor.service
 systemctl status nothing-supervisor.socket nothing-supervisor.service
 ```
 
-Check DNS and a real Route. For later upgrades restart only the service,
-or use the signal above for a [planned handoff](#hand-off-one-running-service).
+Check the listeners you configured against real backends. For later
+upgrades restart only the service, or on eligible nodes without TCP
+routes use the signal above for a [planned handoff](#hand-off-one-running-service).
 Stopping just the service leaves traffic able to start it again. For
 maintenance, stop both with `systemctl stop nothing-supervisor.socket
-nothing-supervisor.service`. Do that before changing ports or reverting
-to an older binary without socket support. To revert, remove both files
-above, reload systemd and start the service again.
+nothing-supervisor.service`. Stop both before changing the socket unit
+or reverting to an older binary. For a binary that only supports DNS
+and ingress sockets, remove the TCP route `ListenStream=` lines. If
+that leaves no sockets, or to turn off activation entirely, remove both
+files above. Reload systemd and start the service again.
 
 ## Partitions
 

@@ -53,6 +53,51 @@ func TestStageRejectsBadBuild(t *testing.T) {
 	}
 }
 
+func TestStageVariant(t *testing.T) {
+	p, _ := stageFixture()
+	p.Workflow, p.Run, p.Migration = "build-prod", "build-prod-7", "migrate"
+	p.Jobs = []string{"clone", "verify", "compile", "pack", "save"}
+	digest := strings.Repeat("d", 64)
+	fixture := func() *spec.WorkflowRun {
+		_, r := stageFixture()
+		r.Name, r.UID, r.Owner, r.Spec.Workflow = p.Run, 10, "Workflow/build-prod", p.Workflow
+		for _, name := range []string{"clone", "verify", "compile", "pack", "save", "migrate"} {
+			r.Spec.Jobs[name] = spec.WorkflowJob{}
+			r.Status.Jobs[name] = &spec.RunJobStatus{Phase: spec.JobSucceeded}
+		}
+		// Leave the default package job in place with a different digest.
+		r.Status.Jobs["pack"].Outputs = spec.StringMap{"sha256": digest}
+		return r
+	}
+	plan, err := buildCandidate(p, fixture().Object())
+	if err != nil || plan.SHA256 != digest || plan.Workflow != p.Workflow || plan.Migration != p.Migration {
+		t.Fatal("wrong variant", plan, err)
+	}
+	if _, err := plan.CandidateService(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*spec.WorkflowRun){
+		"owner":             func(r *spec.WorkflowRun) { r.Owner = "Workflow/build" },
+		"workflow":          func(r *spec.WorkflowRun) { r.Spec.Workflow = "build" },
+		"number":            func(r *spec.WorkflowRun) { r.Spec.Number++ },
+		"missing archive":   func(r *spec.WorkflowRun) { delete(r.Spec.Jobs, "save") },
+		"skipped test":      func(r *spec.WorkflowRun) { r.Status.Jobs["verify"].Phase = spec.JobSkipped },
+		"missing digest":    func(r *spec.WorkflowRun) { r.Status.Jobs["pack"].Outputs = nil },
+		"zero digest":       func(r *spec.WorkflowRun) { r.Status.Jobs["pack"].Outputs["sha256"] = strings.Repeat("0", 64) },
+		"missing migration": func(r *spec.WorkflowRun) { delete(r.Spec.Jobs, "migrate") },
+		"missing status":    func(r *spec.WorkflowRun) { delete(r.Status.Jobs, "migrate") },
+		"wait migration":    func(r *spec.WorkflowRun) { r.Spec.Jobs["migrate"] = spec.WorkflowJob{Wait: "1m"} },
+		"skipped migration": func(r *spec.WorkflowRun) { r.Status.Jobs["migrate"].Phase = spec.JobSkipped },
+		"failed migration":  func(r *spec.WorkflowRun) { r.Status.Jobs["migrate"].Phase = spec.JobFailed },
+	} {
+		r := fixture()
+		change(r)
+		if _, err := buildCandidate(p, r.Object()); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
 func TestStageApproval(t *testing.T) {
 	t.Run("unsigned", func(t *testing.T) { checkStageApproval(t, nil, nil) })
 	t.Run("signed", func(t *testing.T) {
@@ -129,6 +174,8 @@ spec:
 			t.Fatal(err)
 		}
 	}
+	r.Spec.Jobs["migrate"] = spec.WorkflowJob{}
+	r.Status.Jobs["migrate"] = &spec.RunJobStatus{Phase: spec.JobSucceeded}
 	put(r.Object())
 	bad := p
 	bad.Signature = "invalid"
@@ -168,6 +215,39 @@ spec:
 	changed.Host = "other.example.com"
 	request(changed, 409)
 	term := s.raft.ReadyTerm()
+	// Even explicit defaults must be bound. Omitting any one option still
+	// selects a successful build with the same digest and Service.
+	variant := p
+	variant.Approval, variant.Workflow, variant.Migration = "", "build", "migrate"
+	variant.Jobs = []string{"checkout", "test", "build", "package", "archive"}
+	if signer != nil {
+		request(variant, 409) // v1 signature
+		build := plan
+		build.StageRequest = variant
+		variant.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, build.Statement()))
+	}
+	reviewed := request(variant, 200)
+	variant.Approval = reviewed.Approval
+	if _, _, err := s.stageBatch(variant, term); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*StageRequest){
+		func(v *StageRequest) { v.Workflow = "" },
+		func(v *StageRequest) { v.Jobs = nil },
+		func(v *StageRequest) { v.Jobs = []string{"test", "checkout", "build", "package", "archive"} },
+		func(v *StageRequest) { v.Migration = "" },
+	} {
+		changed := variant
+		change(&changed)
+		request(changed, 409)
+		if signer != nil {
+			modified := reviewed
+			modified.StageRequest = changed
+			if signer.VerifySignature(modified) == nil || changed.Deployment() == reviewed.Deployment {
+				t.Fatal("signature or grant survived changed build selection")
+			}
+		}
+	}
 	if _, _, err := s.stageBatch(p, term+1); err == nil {
 		t.Fatal("approval survived election")
 	}
