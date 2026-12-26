@@ -23,6 +23,11 @@ one before anything is made public. Only the latest release is fixed.
   Prefer [push grants](docs/workflows.md#push-grants) for hooks. These
   expire and pin one Workflow UID and generation, but the holder can
   choose any full Git ID. Verify the commit before executing its code.
+  A [preview hook grant](docs/workflows.md#github-pull-request-hook) can
+  create only the approved Service, Route and lifetime. Anyone holding it
+  can bypass the webhook checks and repeat creation after cleanup until
+  the grant expires or is revoked. Use a separate preview cluster and
+  trusted images only.
 - [Service namespaces](docs/cluster.md#service-namespaces) group names for
   quotas. `apply -n` and `get -n` help administrators target those names,
   not isolate tenants. Reservation quotas don't cap actual resource use.
@@ -54,7 +59,8 @@ one before anything is made public. Only the latest release is fixed.
   these operators like cluster administrators. Use a single reviewed
   deployment instead when the recipient shouldn't choose the code.
 - [Operator roles](docs/cluster.md#operator-roles) are mandatory for
-  namespace administrators and optional for named observers and promoters.
+  namespace administrators, hook grants and service accounts, and optional
+  for other named observers and promoters.
   Without `operatorRolesFile` there's no per-token revocation. With it,
   distribute revocations to every server, including
   new and recovering ones. Use a different cluster token per cluster and

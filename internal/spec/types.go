@@ -252,6 +252,7 @@ type DrainProbe struct {
 // first node with Stable.
 type ServiceSpec struct {
 	Template
+	Autoscale     *Autoscale `json:"autoscale,omitempty"`
 	PriorityClass string     `json:"priorityClass,omitempty"`
 	Preemptible   bool       `json:"preemptible,omitempty"`
 	Replicas      *int       `json:"replicas,omitempty"`

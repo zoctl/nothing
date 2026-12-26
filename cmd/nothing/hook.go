@@ -27,7 +27,8 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-const hookUsage = "nothing hook -socket PATH -state DIR -repo OWNER/REPO -branch BRANCH -workflow WORKFLOW"
+const hookPushUsage = "nothing hook -socket PATH -state DIR -repo OWNER/REPO -branch BRANCH -workflow WORKFLOW"
+const hookUsage = hookPreviewUsage + "\n  " + hookPushUsage
 
 var (
 	hookRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
@@ -38,9 +39,10 @@ type pushHook struct {
 	repo, branch, workflow, state string
 	secret                        []byte
 	client                        *api.Client
+	preview                       *hookPreview
 }
 
-const hookMintUsage = "nothing hook mint [-ttl 1h] workflow/NAME/UID/GENERATION ACTOR"
+const hookMintUsage = "nothing hook mint [-ttl 1h] (workflow/NAME/UID/GENERATION | preview/APP/APPROVAL) ACTOR"
 
 func mintHook(out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("hook mint", flag.ContinueOnError)
@@ -66,6 +68,17 @@ func hookCmd(ctx context.Context, out io.Writer, args []string) error {
 		return mintHook(out, args[1:])
 	}
 	var h pushHook
+	if len(args) > 0 && args[0] == "preview" {
+		socket, err := h.parsePreview(args[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			_, err = fmt.Fprintln(out, hookPreviewUsage)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		return h.listen(ctx, socket, hookPreviewClient)
+	}
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	socket := fs.String("socket", "", "Unix socket")
@@ -80,10 +93,14 @@ func hookCmd(ctx context.Context, out io.Writer, args []string) error {
 	} else if err != nil || fs.NArg() != 0 || !hookRepo.MatchString(h.repo) ||
 		h.branch == "" || strings.ContainsAny(h.branch, " *?[:~^\\") ||
 		spec.ValidName(h.workflow, spec.MaxWorkflowName) != nil {
-		return errors.New("usage: " + hookUsage)
+		return errors.New("usage: " + hookPushUsage)
 	}
-	if !filepath.IsAbs(*socket) || filepath.Clean(*socket) != *socket ||
-		!hookDir(filepath.Dir(*socket), 0027) || !hookDir(h.state, 0077) {
+	return h.listen(ctx, *socket, hookClient)
+}
+
+func (h *pushHook) listen(ctx context.Context, socket string, client func() (*api.Client, error)) error {
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket ||
+		!hookDir(filepath.Dir(socket), 0027) || !hookDir(h.state, 0077) {
 		return errors.New("hook needs absolute paths, a socket directory at most 0750 and a state directory at most 0700")
 	}
 	h.secret = []byte(os.Getenv("NOTHING_HOOK_SECRET"))
@@ -91,23 +108,28 @@ func hookCmd(ctx context.Context, out io.Writer, args []string) error {
 		return errors.New("hook needs NOTHING_HOOK_SECRET (at least 32 bytes)")
 	}
 	var err error
-	h.client, err = hookClient()
+	h.client, err = client()
 	if err != nil {
 		return err
 	}
 	if target := server.PushWorkflow(h.client.Token); target != "" && target != h.workflow {
 		return errors.New("push grant is for another Workflow")
 	}
-	l, err := net.Listen("unix", *socket)
+	if h.preview != nil {
+		if app, digest := server.PreviewTarget(h.client.Token); app != h.preview.request.App || digest != h.preview.request.Approval {
+			return errors.New("preview grant is for another plan")
+		}
+	}
+	l, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	if err := os.Chmod(*socket, 0660); err != nil {
+	if err := os.Chmod(socket, 0660); err != nil {
 		return err
 	}
 	s := &http.Server{
-		Handler: &h, MaxHeaderBytes: 16 << 10,
+		Handler: h, MaxHeaderBytes: 16 << 10,
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
 		WriteTimeout: 9 * time.Second, IdleTimeout: 10 * time.Second,
 	}
@@ -130,9 +152,13 @@ func hookClient() (*api.Client, error) {
 	token := os.Getenv("NOTHING_RUN_TOKEN")
 	b, err := hex.DecodeString(token)
 	legacy := err == nil && len(b) == sha256.Size
-	if !legacy && server.PushWorkflow(token) == "" || os.Getenv("NOTHING_TOKEN") != "" || token == os.Getenv("NOTHING_HOOK_SECRET") {
-		return nil, errors.New("hook needs a separate NOTHING_RUN_TOKEN and NOTHING_TOKEN unset")
+	if !legacy && server.PushWorkflow(token) == "" || os.Getenv("NOTHING_TOKEN") != "" || os.Getenv("NOTHING_PREVIEW_TOKEN") != "" || token == os.Getenv("NOTHING_HOOK_SECRET") {
+		return nil, errors.New("hook needs a separate NOTHING_RUN_TOKEN with NOTHING_TOKEN and NOTHING_PREVIEW_TOKEN unset")
 	}
+	return hookHTTPS(token)
+}
+
+func hookHTTPS(token string) (*api.Client, error) {
 	addr := os.Getenv("NOTHING_ADDR")
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.Contains(addr, ",") || addr != "https://"+u.Host {
@@ -150,7 +176,7 @@ func hookClient() (*api.Client, error) {
 	return &api.Client{Addrs: []string{addr}, Token: token, HTTP: c}, nil
 }
 
-// The run can survive our host crashing. Persist the claim first.
+// The cluster write can survive our host crashing. Persist the claim first.
 func syncMarker(f *os.File, dir string) error {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
@@ -169,7 +195,15 @@ func (h *pushHook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	event := r.Header.Values("X-GitHub-Event")
-	if err != nil || media != "application/json" || len(event) != 1 || event[0] != "push" {
+	want := "push"
+	if h.preview != nil {
+		want = "pull_request"
+		if len(r.Header.Values("Content-Type")) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+	if err != nil || media != "application/json" || len(event) != 1 || event[0] != want {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -188,6 +222,10 @@ func (h *pushHook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sig := r.Header.Values("X-Hub-Signature-256")
 	if len(sig) != 1 || !hmac.Equal([]byte(sig[0]), []byte("sha256="+hex.EncodeToString(mac.Sum(nil)))) {
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if h.preview != nil {
+		h.servePreview(w, r, body)
 		return
 	}
 	var push struct {
@@ -213,17 +251,7 @@ func (h *pushHook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	// GitHub signs the body, not X-GitHub-Delivery. Claim it before the
-	// POST and keep the marker even if the run's outcome is unknown.
-	digest := sha256.Sum256(body)
-	path := filepath.Join(h.state, hex.EncodeToString(digest[:]))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		w.WriteHeader(http.StatusConflict)
-		return
-	}
-	if err != nil || syncMarker(f, h.state) != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
+	if !h.claim(w, body) {
 		return
 	}
 	if err := startPush(r.Context(), h.client, h.workflow, push.After, ""); err != nil {
@@ -231,6 +259,23 @@ func (h *pushHook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// GitHub signs the body, not X-GitHub-Delivery. Claim it before the
+// POST and keep the marker even if the outcome is unknown.
+func (h *pushHook) claim(w http.ResponseWriter, body []byte) bool {
+	digest := sha256.Sum256(body)
+	path := filepath.Join(h.state, hex.EncodeToString(digest[:]))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		w.WriteHeader(http.StatusConflict)
+		return false
+	}
+	if err != nil || syncMarker(f, h.state) != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return false
+	}
+	return true
 }
 
 func startPush(ctx context.Context, c *api.Client, workflow, commit, key string) error {

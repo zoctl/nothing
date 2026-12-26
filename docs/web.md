@@ -323,28 +323,50 @@ doesn't mean every service stays available.
 Open Repositories to see a [Git set's policy](cli.md#repository-policy),
 approved commit and related live objects. Each member links back to its
 policy. Editing a policy doesn't start a fetch or redirect a running
-writer. It invalidates the writer's pin. The console comparison uses its
-own local checkout, not the Repository URL.
+writer. It invalidates the writer's pin. The console comparison never uses
+that policy's URL or branch.
 
-To see which fields differ from a trusted local checkout, give `nothing web`
-`-git-repo`, `-git-dir` and `-git-set`. Omit them to leave the button and
-endpoint disabled.
+To enable Git drift, give `nothing web` one source, a repository-relative
+`-git-dir` and a `-git-set` label. Omit the Git flags to leave the button
+and endpoint disabled. The [Git drift](cli.md#git-drift) requirements and
+manifest limits apply to both sources.
+
+For a trusted local checkout, use an absolute path:
 
 ```sh
 nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
   -git-repo /srv/deploy -git-dir manifests -git-set prod
 ```
 
-Use an absolute checkout path and a repository-relative manifest directory.
-Give the UI user read access only. Protect the checkout, including `.git`
-and its config, from untrusted writers. The [Git drift](cli.md#git-drift)
-requirements and manifest limits apply. Update the checkout separately.
+The console reads committed `HEAD` without fetching. Give the UI user read
+access only. Protect the checkout, including `.git` and its config, from
+untrusted writers. Update it separately.
 
-Open Git drift on Overview or an object in the set. Each open or Refresh
-reads one local `HEAD` and lists Services, Routes, Configs, Schedules and
-Workflows on one server that reports startup catch-up. No periodic Git
-reads, fetches, working tree changes, dry applies or writes. The browser
-can't choose another source. Only one comparison runs at a time.
+For a remote branch, replace `-git-repo` with `-git-remote` and `-git-branch`:
+
+```sh
+nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
+  -git-remote https://github.com/example/deploy.git -git-branch main \
+  -git-dir manifests -git-set prod
+```
+
+Use a reviewed anonymous HTTPS URL without credentials, query, fragment or
+redirects. SSH isn't supported. Give a short branch name like `release/1`,
+not a tag, commit or `refs/heads/` path. Limit outbound access and budget
+disk and bandwidth for the whole shallow fetch, not just `-git-dir`.
+
+Each open or Refresh fetches that branch into a fresh private directory,
+without checking out files or following submodules. The console reads the
+manifests and confirms the remote tip before reading live objects. The
+fetch, read and tip check share a 10-second timeout within the 15-second
+request. The console discards the snapshot even on failure. If the tip
+moved or the read failed, refresh to retry. There's no cached fallback.
+
+Open Git drift on Overview or an object in the set. With either source,
+the console lists Services, Routes, Configs, Schedules and Workflows on one
+server that reports startup catch-up. The browser can't choose a source,
+branch, directory or set. Only one comparison runs at a time. No periodic
+Git reads, working tree changes, dry applies or cluster writes.
 
 - Changed lists field paths only by default. Labels, maps and lists each
   count as a whole. Unknown fields show as a change to their enclosing object.
@@ -365,19 +387,20 @@ environment variables, inputs, labels or Config data.
 
 The reads can lag or span changes. This isn't an approval or a check that
 an apply would succeed. Run [`nothing sync --preview`](cli.md#git-sync)
-against the same checkout and review the commit before approving it.
+against the same checkout or remote branch and review the commit before
+approving it.
 
 ### Propose a change on GitHub
 
-Add `-git-github OWNER/REPO:BASE` to the command above, for example
+Add `-git-github OWNER/REPO:BASE` to either command above, for example
 `-git-github example/deploy:main`. For objects in that set, Git drift &
 propose PR replaces the Edit and Delete buttons. This is a UI preference,
 not a permission check. Other actions, including rollback, still change
 live state and the console still has cluster root access.
 
 1. Open Git drift. View manifests links to `-git-dir` at the exact commit
-   compared. The checkout must belong to that GitHub repository and the
-   commit must be available there. The console doesn't check either.
+   compared. Make sure the source matches that GitHub repository and the
+   commit is available there. The console doesn't check either.
 2. Edit in Git and push a topic branch to the same repository. Use simple
    branch names like `deploy/web-2` (letters, digits, `_`, `-`, `.`, `/`).
 3. Enter the pushed branch in the report. Compare opens GitHub in a new
@@ -385,8 +408,8 @@ live state and the console still has cluster root access.
    The browser link compares current tips, not the commit in the report.
    Alternatively, use the displayed [`nothing pr`](cli.md#open-a-draft-pr)
    command on a separate machine to preview and approve a draft based on
-   this checkout's commit. Never put a GitHub token in the console.
-4. After merge, update the local checkout and review `nothing sync --preview`.
+   the compared commit. Never put a GitHub token in the console.
+4. After merge, update any local checkout and review `nothing sync --preview`.
    Creating or merging the PR doesn't run sync.
 
 The links use your browser's GitHub session. No GitHub credential goes

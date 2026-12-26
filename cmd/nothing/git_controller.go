@@ -35,18 +35,22 @@ func (g gitController) watch(ctx context.Context, pins []agent.GitRepository) {
 		g.logf("git controller: invalid server credentials or HTTPS address")
 		return
 	}
+	watchTerms(ctx, g.readyTerm, pins, g.follow)
+}
+
+func watchTerms[P any](ctx context.Context, ready func() uint64, pins []P, follow func(context.Context, uint64, P)) {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		term := g.readyTerm()
+		term := ready()
 		leader, cancel := context.WithCancel(ctx)
 		var passes sync.WaitGroup
 		if term != 0 {
 			for _, pin := range pins {
-				passes.Go(func() { g.follow(leader, term, pin) })
+				passes.Go(func() { follow(leader, term, pin) })
 			}
 		}
-		for ctx.Err() == nil && g.readyTerm() == term {
+		for ctx.Err() == nil && ready() == term {
 			select {
 			case <-ctx.Done():
 			case <-tick.C:
@@ -108,16 +112,20 @@ type gitPass struct {
 }
 
 func (p *gitPass) RoundTrip(r *http.Request) (*http.Response, error) {
+	return controllerRequest(p.base, r, p.current(), p.approved, "git-controller")
+}
+
+func controllerRequest(base http.RoundTripper, r *http.Request, current, approved bool, controller string) (*http.Response, error) {
 	write := r.Method == http.MethodPost && r.URL.Query().Get("dry") != "1"
-	if !p.current() || write && (!p.approved || r.URL.Path != "/v1/apply-checked") {
+	if !current || write && (!approved || r.URL.Path != "/v1/apply-checked") {
 		if r.Body != nil {
 			r.Body.Close()
 		}
-		return nil, errors.New("Git pass no longer confirmed")
+		return nil, errors.New("controller pass no longer confirmed")
 	}
 	req := r.Clone(r.Context())
-	req.Header.Set("X-Nothing-Forwarded", "git-controller")
-	return p.base.RoundTrip(req)
+	req.Header.Set("X-Nothing-Forwarded", controller)
+	return base.RoundTrip(req)
 }
 
 func (p *gitPass) run(ctx context.Context, out io.Writer, c *api.Client, src gitSource, mode gitMode) error {

@@ -21,6 +21,7 @@ type pushGrant struct {
 	name            string
 	expires         int64
 	uid, generation uint64
+	app, preview    string // exact approval, mutually exclusive with a Workflow pin
 }
 
 func pushPath(workflow string) string { return "/v1/workflows/" + workflow + "/push" }
@@ -43,6 +44,25 @@ func pushScope(scope string) (string, pushGrant) {
 	return f[1], g
 }
 
+// A preview hook is authorized for one plan, not any image from the repository.
+func previewScope(scope string) (string, string) {
+	rest, ok := strings.CutPrefix(scope, "preview/")
+	app, digest, _ := strings.Cut(rest, "/")
+	if !ok || spec.ValidName(app, 20) != nil || !hex256(digest) {
+		return "", ""
+	}
+	return app, digest
+}
+
+// PreviewTarget only checks the advertised scope. The leader checks the signature.
+func PreviewTarget(credential string) (string, string) {
+	if !strings.HasPrefix(credential, api.PushPrefix) || len(credential) > 320 {
+		return "", ""
+	}
+	_, scope, _ := strings.Cut(credential, "~")
+	return previewScope(scope)
+}
+
 func PushToken(token, name, scope string, ttl time.Duration) (string, error) {
 	if !clusterKey(token) {
 		return "", errors.New("hook mint requires the cluster token")
@@ -50,8 +70,9 @@ func PushToken(token, name, scope string, ttl time.Duration) (string, error) {
 	if spec.ValidName(name, 63) != nil {
 		return "", errors.New("hook name must be a lower-case DNS label of up to 63 characters")
 	}
-	if workflow, _ := pushScope(scope); workflow == "" {
-		return "", errors.New("expected workflow/NAME/UID/GENERATION")
+	app, _ := previewScope(scope)
+	if workflow, _ := pushScope(scope); workflow == "" && app == "" {
+		return "", errors.New("expected workflow/NAME/UID/GENERATION or preview/APP/APPROVAL")
 	}
 	if ttl < time.Second || ttl > maxPushTTL || ttl%time.Second != 0 {
 		return "", errors.New("hook ttl must be whole seconds from 1s to 24h")
@@ -74,19 +95,23 @@ func (s *Server) pushPolicy(r *http.Request, credential string) (grant, error) {
 	invalid := errors.New("invalid push request")
 	if !s.cfg.Audit || !s.delegationTLS() || r.TLS == nil || len(r.Header.Values("Authorization")) != 1 ||
 		r.Method != "POST" || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		r.ContentLength < 0 || r.ContentLength > 128 || len(r.TransferEncoding) != 0 || len(credential) > 320 {
+		r.ContentLength < 0 || r.ContentLength > 4096 || len(r.TransferEncoding) != 0 || len(credential) > 320 {
 		return grant{}, invalid
 	}
 	base, scope, _ := strings.Cut(credential, "~")
 	workflow, g := pushScope(scope)
-	if workflow == "" || r.URL.Path != pushPath(workflow) {
+	permission := "push/" + workflow
+	if app, digest := previewScope(scope); app != "" && r.URL.Path == PreviewPath {
+		g.app, g.preview = app, digest
+		permission = "preview/" + app
+	} else if workflow == "" || r.URL.Path != pushPath(workflow) || r.ContentLength > 128 {
 		return grant{}, invalid
 	}
 	g.name, g.expires = verifyNamed(s.cfg.Token, base, api.PushPrefix, "~"+scope, time.Now().Unix(), maxPushTTL)
 	if g.name == "" {
 		return grant{}, invalid
 	}
-	return grant{push: g, permission: "push/" + workflow}, nil
+	return grant{push: g, permission: permission}, nil
 }
 
 func (g pushGrant) sameBuild(run *spec.WorkflowRun, wf *spec.Workflow, commit string) bool {

@@ -380,6 +380,11 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		check = func() error {
+			if members != nil {
+				if err := s.checkScaleRoutes(objs[0].Name); err != nil {
+					return err
+				}
+			}
 			if gitset != "" {
 				if err := s.checkRepository(gitset, repository, commit, dry); err != nil {
 					return err

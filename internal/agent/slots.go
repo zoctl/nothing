@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zoctl/nothing/internal/node"
 	"github.com/zoctl/nothing/internal/server"
 )
 
@@ -204,6 +205,12 @@ func RunTrial(ctx context.Context, dir, config, version string, notify bool) err
 	}
 	if c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || !c.RequireEmptyCgroup {
 		return errors.New("supervisor trial requires cluster TLS without plain, a full node and requireEmptyCgroup")
+	}
+	if c.TrialSoak != "" {
+		if !notify {
+			return errors.New("trialSoak requires -slot-notify and a systemd startup timeout")
+		}
+		ctx = node.WithTrialSoak(ctx, duration(c.TrialSoak, 0))
 	}
 	return runPart(ctx, c, version, "supervisor", func(ctx context.Context) error {
 		if err := acceptSlot(ctx, dir, runningBinary(), address); err != nil {

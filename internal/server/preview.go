@@ -162,6 +162,10 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid or unapproved preview plan"))
 		return
 	}
+	if g, hook := r.Context().Value(pushKey{}).(pushGrant); hook && (g.preview != plan.Approval || g.preview == "" || g.app != p.App) {
+		writeErr(w, 403, errors.New("preview grant does not match plan"))
+		return
+	}
 	batch, err := s.createPreview(plan, time.Now().UTC())
 	if err != nil {
 		writeErr(w, errCode(err), err)

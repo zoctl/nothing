@@ -100,7 +100,10 @@ func (p *scalePolicy) decide(n, minAvailable int, obs scaleObservation, now time
 		fmt.Fprintf(&detail, ", minimum %d at %s", floor, minute.Format(time.RFC3339))
 	}
 	limit := n + min(p.growth, p.ceiling-n)
-	next := max(floor, scaleTotal(n, limit, obs.cpu*float64(n)/float64(p.target)))
+	next := max(floor, n-1)
+	if p.target > 0 {
+		next = max(next, scaleTotal(n, limit, obs.cpu*float64(n)/float64(p.target)))
+	}
 	if len(p.metrics) > 0 && (obs.measured.Before(obs.stableSince) || obs.measured.After(now) || now.Sub(obs.measured) > scaleFresh) {
 		return 0, "", errors.New("external metrics stale, in the future or from before the rollout was ready")
 	}

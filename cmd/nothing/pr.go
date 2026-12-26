@@ -57,8 +57,7 @@ func prCmd(ctx context.Context, out io.Writer, args []string, transport http.Rou
 	}
 	token := os.Getenv("NOTHING_GITHUB_PR_TOKEN")
 	if !(strings.HasPrefix(token, "github_pat_") || strings.HasPrefix(token, "ghs_")) || strings.ContainsAny(token, " \r\n\t") ||
-		os.Getenv("NOTHING_GITHUB_STATUS_TOKEN") != "" || os.Getenv("NOTHING_TOKEN") != "" ||
-		os.Getenv("NOTHING_RUN_TOKEN") != "" || os.Getenv("NOTHING_HOOK_SECRET") != "" {
+		os.Getenv("NOTHING_GITHUB_STATUS_TOKEN") != "" || hasClusterOrHookCredentials() {
 		return errors.New("set NOTHING_GITHUB_PR_TOKEN without cluster, hook or status credentials")
 	}
 	client := githubClient(transport)

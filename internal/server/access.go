@@ -23,6 +23,10 @@ func AccessPath(action, resource string) (string, error) {
 
 func accessTarget(action, resource string) (string, string) {
 	switch action {
+	case "preview":
+		if app, digest := previewScope(resource); app != "" && digest != "" {
+			return "POST", PreviewPath
+		}
 	case "admin":
 		if ns, ok := strings.CutPrefix(resource, "namespace/"); ok && spec.ValidName(ns, 63) == nil {
 			return "POST", "/v1/namespaces/" + ns + "/apply"
@@ -147,6 +151,10 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 	default:
 		g, err := s.operatorPolicy()(target)
 		allowed = err == nil && (q.Get("action") != "push" || g.push.name != "")
+		if allowed && path == PreviewPath && g.push.name != "" {
+			app, digest := previewScope(q.Get("resource"))
+			allowed = g.push.app == app && g.push.preview == digest
+		}
 		if allowed && strings.HasPrefix(path, scalePrefix) {
 			allowed = s.allowsScale(path, g.promoter)
 		}

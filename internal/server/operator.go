@@ -62,6 +62,8 @@ func validPermission(p string) bool {
 		return validObserverReads([]string{target})
 	case "promote", "admin":
 		return spec.ValidName(target, 63) == nil
+	case "preview":
+		return spec.ValidName(target, 20) == nil
 	case "run", "push":
 		return spec.ValidName(target, spec.MaxWorkflowName) == nil
 	case "rollback":

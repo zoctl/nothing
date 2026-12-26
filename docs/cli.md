@@ -253,7 +253,8 @@ nothing scale blue/web/7/20/3
 
 The permission check doesn't test quota or freshness. The write checks both,
 including `minAvailable`. Zero can stop a Service. Only use this for an
-unmanaged Service without a rollout guard, not Git, previews or managed sets.
+Service without a rollout guard or autoscaling policy. Git, previews,
+managed sets and either side of a canary split block the write.
 It grants no reads or general apply. On conflict or lost reply, check the
 current version before minting another credential. Even a status change
 can invalidate the review. With auditing enabled the actor is `promoter/oncall`.
@@ -347,6 +348,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `rollback` | `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN` (one checked rollback) |
 | `run` | `workflow/NAME` (regular start) or `workflow/NAME/UID/VERSION` (checked start) |
 | `push` | `workflow/NAME` (hook start with a Git commit ID) |
+| `preview` | `preview/APP/APPROVAL` (create an exact [PR plan](workflows.md#github-pull-request-hook)) |
 | `reveal` | `secret/NAME` |
 | `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |
 | `watch` | `assignments` (a scoped worker sees only its own) |
@@ -1004,6 +1006,67 @@ Rotate it yourself. A bad line rejects the whole file. Windows must:
   or `-interval` with `-history`.
 
 ## Autoscale a Service
+
+### Leader autoscaling
+
+Add `autoscale` under `spec` on an unmanaged, stateless Service. Start
+in preview. This example uses a CPU reservation, an external collector
+and a higher weekday floor from 08:00 through 17:59 UTC:
+
+```yaml
+replicas: 2
+resources: {cpu: 500}
+autoscale:
+  mode: preview
+  min: 2
+  max: 10
+  maxGrowth: 2
+  cpu: 65
+  scaleDownDelay: 10m
+  scaleDownWindow: 5m
+  metrics:
+    - {name: queue, perReplica: 20}
+    - {name: rps, perReplica: 500}
+    - {name: p95-ms, threshold: 200}
+  schedules:
+    - {min: 4, cron: '* 8-17 * * 1-5'}
+```
+
+Upgrade all servers before enabling it. Get the Service UID with
+`nothing get service web -o json`. Pin it in each TLS server's config:
+
+```yaml
+autoscalers:
+  - {name: web, uid: 7, max: 10, metricsFile: /run/metrics/web, apply: false}
+```
+
+Use identical pins (up to 16). Only the ready leader samples. Look for
+`autoscale Service/web uid=7 replicas 2 -> 4 apply=false` in its log.
+To enable writes set `apply: true` on the servers and `mode: apply` on
+the Service. Both default to preview. A replacement UID or policy maximum
+above the pin blocks decisions. Applying an old manifest can reset replicas;
+update from the current revision. Remove the policy before using CLI
+`autoscale --apply`. Don't use Git sets, previews, stable or offline
+instances, volumes, roles, preemption or rollout guards. A canary pair
+blocks the checked write. Use ordinary fixed Services for staged rollouts.
+
+The Service stores the policy through Raft. Each pass waits for 2m of
+stability and uses the same thresholds, membership checks and checked
+write as the CLI. It waits 30s after each decision. An error, election or
+restart discards the low-demand window. Growth defaults to one per decision;
+removal is one at a time. Set `min` at least 1 and at least `minAvailable`,
+`max` at most 1024, and start in range. Each scale-down duration is optional
+and at most 7 days. Configure [Pool hourly budgets](pools.md) separately;
+replica limits don't cap a cloud bill.
+
+Choose any combination of CPU, up to 16 metrics and up to 16 schedules.
+Omit `cpu` to skip cgroup sampling. Schedule-only scaling returns toward
+`min` outside matching minutes. For external metrics publish the
+[versioned file](#queue-depth-request-rate-latency-and-custom-metrics) on
+each server in a trusted directory. Only the server pin can select a file.
+Missing or stale readings block the whole decision, even a scheduled increase.
+
+### CLI autoscaling
 
 ```sh
 nothing autoscale --min 2 --max 8 --target 70 web           # preview, reads only

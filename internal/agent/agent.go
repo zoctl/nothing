@@ -73,6 +73,7 @@ type Config struct {
 	// mount: /nothing when empty, off for none (and no limits).
 	Cgroup               string `json:"cgroup,omitempty"`
 	RequireEmptyCgroup   bool   `json:"requireEmptyCgroup,omitempty"`
+	TrialSoak            string `json:"trialSoak,omitempty"`
 	ReportSecretVersions bool   `json:"reportSecretVersions,omitempty"`
 	// Runtimes limits what runs here (exec, containerd, container); every
 	// one found when empty.
@@ -97,6 +98,8 @@ type Config struct {
 	// GC removes what runs here no longer use: durations, or off.
 	GC *GC `json:"gc,omitempty"`
 
+	Autoscalers      []Autoscaler    `json:"autoscalers,omitempty"`
+	RunAutoscalers   ScaleController `json:"-" yaml:"-"`
 	GitRepositories  []GitRepository `json:"gitRepositories,omitempty"`
 	RunGitController GitController   `json:"-" yaml:"-"`
 }
@@ -123,6 +126,34 @@ func (p *GitRepository) UnmarshalJSON(b []byte) error {
 		}
 	}
 	*p = GitRepository{Pin: fields["pin"], ApprovedCommit: fields["approvedCommit"]}
+	return nil
+}
+
+type ScaleController func(ctx context.Context, client *api.Client, pins []Autoscaler, readyTerm func() uint64, logf func(string, ...any))
+
+// Autoscaler pins an existing Service and limits what its replicated policy can request.
+type Autoscaler struct {
+	Name        string `json:"name"`
+	UID         uint64 `json:"uid"`
+	Max         int    `json:"max"`
+	Apply       bool   `json:"apply,omitempty"`
+	MetricsFile string `json:"metricsFile,omitempty"`
+}
+
+func (c *Config) checkAutoscalers() error {
+	if c.Autoscalers == nil {
+		return nil
+	}
+	if !c.Server || c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || len(c.Autoscalers) == 0 || len(c.Autoscalers) > 16 {
+		return errors.New("autoscalers requires a TLS server and 1 to 16 Service pins")
+	}
+	seen := map[string]bool{}
+	for _, p := range c.Autoscalers {
+		if spec.ValidName(p.Name, 50) != nil || seen[p.Name] || p.UID == 0 || p.Max < 1 || p.Max > 1024 || p.MetricsFile != "" && (!filepath.IsAbs(p.MetricsFile) || filepath.Clean(p.MetricsFile) != p.MetricsFile) {
+			return errors.New("autoscalers needs distinct names, positive uid, max 1 to 1024 and an optional absolute metricsFile")
+		}
+		seen[p.Name] = true
+	}
 	return nil
 }
 
@@ -252,6 +283,26 @@ func Parse(b []byte) (*Config, error) {
 	}
 	if fields, ok := raw.(map[string]any); ok {
 		for key, value := range fields {
+			if strings.EqualFold(key, "autoscalers") {
+				entries, ok := value.([]any)
+				if !ok || key != "autoscalers" {
+					return nil, errors.New("expected autoscalers with a list of pins")
+				}
+				for _, e := range entries {
+					fields, _ := e.(map[string]any)
+					for k, v := range fields {
+						if v == nil || !slices.Contains([]string{"name", "uid", "max", "metricsFile", "apply"}, k) {
+							return nil, errors.New("invalid autoscalers field")
+						}
+					}
+				}
+			}
+			if strings.EqualFold(key, "trialSoak") {
+				s, _ := value.(string)
+				if d, err := time.ParseDuration(s); key != "trialSoak" || err != nil || d <= 0 {
+					return nil, errors.New("trialSoak needs a positive duration like 10s")
+				}
+			}
 			if strings.EqualFold(key, "gitRepositories") && (key != "gitRepositories" || value == nil) {
 				return nil, errors.New("expected gitRepositories with a list of pins")
 			}
@@ -319,6 +370,9 @@ func (c *Config) fill() error {
 		return errors.New("token or tokenFile is required")
 	}
 	if err := c.checkGitRepositories(); err != nil {
+		return err
+	}
+	if err := c.checkAutoscalers(); err != nil {
 		return err
 	}
 	if err := c.Namespaces.Validate(c.Token, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
@@ -627,6 +681,14 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 
 func servePart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff, activated *sockets, supervisor net.Listener) error {
 	control, supervise := part != "supervisor", part != "control"
+	if control && c.Autoscalers != nil {
+		if err := c.checkAutoscalers(); err != nil {
+			return err
+		}
+		if c.RunAutoscalers == nil {
+			return errors.New("autoscale controller unavailable")
+		}
+	}
 	if control && c.GitRepositories != nil {
 		if err := c.checkGitRepositories(); err != nil {
 			return err
@@ -922,11 +984,15 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		go func() { defer close(done); c.renewCertificates(ctx, hc, logf) }()
 		defer func() { <-done }()
 	}
-	var gitController sync.WaitGroup
+	var controllers sync.WaitGroup
+	if srv != nil && len(c.Autoscalers) != 0 {
+		client := &api.Client{Addrs: []string{"https://" + c.Advertise}, HTTP: hc, Token: c.Token}
+		controllers.Go(func() { c.RunAutoscalers(ctx, client, c.Autoscalers, srv.Raft().ReadyTerm, logf) })
+	}
 	if srv != nil && len(c.GitRepositories) != 0 {
 		// Never fail over a controller request to a different server.
 		client := &api.Client{Addrs: []string{"https://" + c.Advertise}, HTTP: hc, Token: c.Token}
-		gitController.Go(func() {
+		controllers.Go(func() {
 			c.RunGitController(ctx, client, c.GitRepositories, srv.Raft().ReadyTerm, logf)
 		})
 	}
@@ -942,7 +1008,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		supervise = false
 		cancel()
 	}
-	gitController.Wait()
+	controllers.Wait()
 	if activated != nil && activated.ingress != nil {
 		// Leave the backlog to systemd while local workloads stop. Shutdown
 		// below still gives accepted requests time to finish.

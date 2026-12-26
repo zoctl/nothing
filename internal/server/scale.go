@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -60,6 +61,19 @@ func (s *Server) allowsScale(path string, grant promotionGrant) bool {
 	return slices.Contains(ns.Services, fields[1]) && (grant.name == "" || slices.Contains(ns.Scalers, grant.name))
 }
 
+// A traffic split pins both Service generations. Recheck under the append
+// lock since a split can appear after a sample or a delegated approval.
+func (s *Server) checkScaleRoutes(name string) error {
+	routes, _ := s.store.List(spec.KindRoute, nil)
+	for _, route := range routes {
+		var rt spec.RouteSpec
+		if json.Unmarshal(route.Spec, &rt) != nil || rt.CanaryService != "" && (rt.Service == name || rt.CanaryService == name) {
+			return fmt.Errorf("%w: cannot scale a canary pair", store.ErrConflict)
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleScale(w http.ResponseWriter, r *http.Request) {
 	grant, delegated := r.Context().Value(promotionKey{}).(promotionGrant)
 	if r.TLS == nil || !delegated && !s.adminBearer(r) || !s.allowsScale(r.URL.Path, grant) {
@@ -82,6 +96,10 @@ func (s *Server) handleScale(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("need a changed count on a fixed Service without rollout guard"))
 		return
 	}
+	if sp.Autoscale != nil {
+		writeErr(w, 409, errors.New("remove autoscale before a manual scale"))
+		return
+	}
 	// Patch just the count. Validate with current defaults, but don't persist
 	// any unrelated default changes from an upgrade.
 	var fields map[string]json.RawMessage
@@ -97,6 +115,7 @@ func (s *Server) handleScale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b := &store.Batch{Ops: []store.Op{store.Put(o).IfVersion(cur.Version)}, Atomic: true}
+	b.BeforeAppend = func() error { return s.checkScaleRoutes(name) }
 	if delegated {
 		grant.bind(b)
 	}

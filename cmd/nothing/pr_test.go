@@ -11,7 +11,7 @@ import (
 
 func TestDraftPR(t *testing.T) {
 	const token = "github_pat_fixture"
-	for _, k := range []string{"NOTHING_TOKEN", "NOTHING_RUN_TOKEN", "NOTHING_HOOK_SECRET", "NOTHING_GITHUB_STATUS_TOKEN", "NOTHING_GITHUB_PR_TOKEN"} {
+	for _, k := range []string{"NOTHING_TOKEN", "NOTHING_RUN_TOKEN", "NOTHING_PREVIEW_TOKEN", "NOTHING_HOOK_SECRET", "NOTHING_GITHUB_STATUS_TOKEN", "NOTHING_GITHUB_PR_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	base, head, changed := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
@@ -65,9 +65,11 @@ func TestDraftPR(t *testing.T) {
 	for _, v := range []string{"../other", "fork:topic", "main", "HEAD", "a#b"} {
 		run(append(args[:7:7], v), false)
 	}
-	t.Setenv("NOTHING_TOKEN", "cluster")
-	run(args, false)
-	t.Setenv("NOTHING_TOKEN", "")
+	for _, key := range []string{"NOTHING_TOKEN", "NOTHING_PREVIEW_TOKEN"} {
+		t.Setenv(key, "other")
+		run(args, false)
+		t.Setenv(key, "")
+	}
 	if calls != 0 {
 		t.Fatal("called before validation")
 	}

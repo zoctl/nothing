@@ -284,6 +284,8 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
   repository's root and take its files from the build outputs, for
   example `from: .everything/out/app`. Use a package OS and architecture
   that match the outputs.
+- To split independent build and test jobs across workers instead, see
+  [the distributed example](ci-distributed.md).
 - `EVERYTHING_CACHE` keeps action results, toolchains and module caches
   across checkouts on that node. For distributed builds, add
   `EVERYTHING_REMOTE_EXEC: grpcs://build.example.com:443` and
@@ -646,7 +648,8 @@ nothing hook -socket /run/hook/github.sock -state /var/lib/hook \
   capture a [push grant](#push-grants) directly into the service's secret
   store as `NOTHING_RUN_TOKEN`. Use a separate random `NOTHING_HOOK_SECRET`
   of at least 32 bytes. Keep both out of arguments and logs. Leave
-  `NOTHING_TOKEN` unset. The hook never reads the agent config.
+  `NOTHING_TOKEN` and `NOTHING_PREVIEW_TOKEN` unset. The hook never reads
+  the agent config.
 - Forward only `POST /github` from an external HTTPS proxy. Rate limit
   there, cap the body at 1 MiB and preserve the exact bytes, content type,
   `X-GitHub-Event` and `X-Hub-Signature-256`. Don't log bodies or signatures.
@@ -715,12 +718,13 @@ nothing commit-status -repo org/app -workflow build -require archive \
 
 ## Pull request previews
 
-Run a trusted HTTP image temporarily on a dedicated preview cluster. This
-is an operator command, not a hook. It doesn't look up a PR, build an
-image, check a Run or delete anything when the PR closes. Verify the
-image digest and its source before approving. Never give a build the
-cluster token or run untrusted contributions here: containerd uses host
-networking. A non-root user and resource limits aren't a sandbox.
+Run a trusted HTTP image temporarily on a dedicated preview cluster. Use
+`nothing preview` directly or [arm a GitHub hook](#github-pull-request-hook)
+for one reviewed commit. Neither looks up a PR, builds an image, checks a
+Run or deletes anything when the PR closes. Verify the image digest and
+its source before approving. Never give a build the cluster token or run
+untrusted contributions here: containerd uses host networking. A non-root
+user and resource limits aren't a sandbox.
 
 Upgrade all servers, workers and ingress supervisors first. Older versions
 can lose expiry information or route by name alone. Keep clocks in sync.
@@ -765,6 +769,51 @@ nothing preview -app web -pr 42 -image "$image" -domain preview.example.com -ttl
   shutdown. Quorum, watch delays and clock skew can delay cleanup.
   [Ingress](network.md#the-ingress) checks expiry locally. This isn't a
   hard deadline on running processes or streams.
+
+### GitHub pull request hook
+
+Use a separate process, user, webhook secret, socket and state directory
+from the [push hook](#github-push-hook). Follow its directory, proxy,
+HTTPS and `NOTHING_HOOK_SECRET` setup, but subscribe only to GitHub pull
+request events. Leave `NOTHING_TOKEN` and `NOTHING_RUN_TOKEN` unset.
+Enable audit and give the hook actor `preview/web` in the dedicated
+preview cluster's [operator roles](cluster.md). Use the same binding,
+cutoff and revocation rules as for [push grants](#push-grants). Never
+put a cluster token on the hook host.
+
+Review the offline `nothing preview` plan above. The digest covers the
+Service, Route and TTL, not the repository, branch or commit. Check those
+separately and verify that the trusted image matches the full head SHA.
+On a trusted administrator machine, mint a short-lived grant with
+`nothing hook mint -ttl 10m "preview/web/$approval" pr-hook`. Pass its
+output privately to the hook as `NOTHING_PREVIEW_TOKEN`. The grant is
+reusable until expiry or revocation, but only for creating this exact
+plan. It cannot close a preview. A holder can bypass the event check, so
+keep it off the proxy and workers. Pin the event and plan locally, never
+from webhook fields or a build script:
+
+```sh
+nothing hook preview -socket /run/preview/github.sock -state /var/lib/preview \
+  -repo org/project -base main -pr 42 -head "$sha" \
+  -app web -image "$image" -domain preview.example.com -ttl 2h -approve "$approval"
+```
+
+Only signed `pull_request` deliveries for `opened`, `reopened` or
+`synchronize` can trigger creation. The PR must be open, not draft or
+merged. The repository, base and head must all identify the same non-fork
+repository. Both PR numbers, the base branch and the nonzero 40-digit
+lowercase head SHA must match exactly. For `synchronize`, `after` must
+also match. The signed `pull_request.updated_at` must be at most five
+minutes old and at most one minute ahead. This checks a snapshot, not
+live GitHub state. Stop the hook when the pin is no longer current.
+
+The hook sends only the approved local plan inputs to `POST /v1/previews`.
+It never checks out a branch or starts a Workflow. The same body limit,
+HMAC, persistent replay markers and four-second API timeout apply as for
+pushes. A 202 means created, not ready. A 409 means a repeated body. On
+502 check the cluster before acting: the hook keeps the claim and doesn't
+retry. A distinct qualifying event can create the same plan again after
+expiry. Stop the hook after use and let the preview expire by TTL.
 
 ### Close a preview early
 

@@ -121,6 +121,31 @@ func parseDoc(raw any) (*Object, error) {
 			return nil, fmt.Errorf("%s: %w", o.Ref(), err)
 		}
 	}
+	if kind == KindService {
+		fields, _ := d.Spec.(map[string]any)
+		for k, value := range fields {
+			if strings.EqualFold(k, "autoscale") {
+				policy, ok := value.(map[string]any)
+				if k != "autoscale" || !ok {
+					return nil, errors.New("expected an autoscale policy")
+				}
+				for key, v := range policy {
+					switch key {
+					case "min", "max", "mode", "scaleDownDelay", "scaleDownWindow", "metrics", "schedules":
+					case "maxGrowth", "cpu":
+						if fmt.Sprint(v) == "0" {
+							return nil, fmt.Errorf("autoscale.%s must be positive", key)
+						}
+					default:
+						return nil, errors.New("unknown autoscale field")
+					}
+					if v == nil {
+						return nil, fmt.Errorf("autoscale.%s can't be null", key)
+					}
+				}
+			}
+		}
+	}
 	if kind == KindPool {
 		fields, _ := d.Spec.(map[string]any)
 		for k, value := range fields {
@@ -295,6 +320,9 @@ func Check(o *Object) error {
 	case KindService:
 		s := &ServiceSpec{}
 		target, validate = s, func() error {
+			if s.Autoscale != nil && o.Labels["gitset"] != "" {
+				return errors.New("autoscale conflicts with Git ownership")
+			}
 			if a := s.Placement.Affinity; a != nil && a.Service == o.Name {
 				return errors.New("placement.affinity must name another Service")
 			}
@@ -695,6 +723,11 @@ func relPath(p string) error {
 }
 
 func (s *ServiceSpec) validate() error {
+	if s.Autoscale != nil {
+		if err := s.Autoscale.Validate(s); err != nil {
+			return err
+		}
+	}
 	if err := s.Template.validate(false); err != nil {
 		return err
 	}

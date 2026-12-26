@@ -61,6 +61,9 @@ func (s *Server) armCanaries(ops []store.Op) error {
 				return fmt.Errorf("%s: deploy Service/%s before canarySteps", o.Ref(), name)
 			}
 			svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](cur)
+			if err == nil && svc.Spec.Autoscale != nil {
+				return fmt.Errorf("%s: remove autoscale from Service/%s before canarySteps", o.Ref(), name)
+			}
 			if err != nil || svc.Spec.Every || svc.Spec.ReplicaCount() < 1 || svc.Spec.Ready == nil || !slices.ContainsFunc(svc.Spec.Ports, func(p spec.Port) bool { return p.Name == route.Port }) {
 				return fmt.Errorf("%s: canarySteps need a fixed-size Service/%s with a readiness probe and port %s", o.Ref(), name, route.Port)
 			}

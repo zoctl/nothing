@@ -137,10 +137,15 @@ func runCommitStatus(r *spec.WorkflowRun, job string) (githubStatus, error) {
 	return s, nil
 }
 
+func hasClusterOrHookCredentials() bool {
+	return os.Getenv("NOTHING_TOKEN") != "" || os.Getenv("NOTHING_RUN_TOKEN") != "" ||
+		os.Getenv("NOTHING_PREVIEW_TOKEN") != "" || os.Getenv("NOTHING_HOOK_SECRET") != ""
+}
+
 func (p statusPlan) post(ctx context.Context, transport http.RoundTripper) error {
 	token := os.Getenv("NOTHING_GITHUB_STATUS_TOKEN")
 	if !(strings.HasPrefix(token, "github_pat_") || strings.HasPrefix(token, "ghs_")) || strings.ContainsAny(token, " \t\r\n") ||
-		os.Getenv("NOTHING_GITHUB_PR_TOKEN") != "" || os.Getenv("NOTHING_TOKEN") != "" || os.Getenv("NOTHING_RUN_TOKEN") != "" || os.Getenv("NOTHING_HOOK_SECRET") != "" {
+		os.Getenv("NOTHING_GITHUB_PR_TOKEN") != "" || hasClusterOrHookCredentials() {
 		return errors.New("set NOTHING_GITHUB_STATUS_TOKEN to a fine-grained or installation token without cluster or hook credentials")
 	}
 	body, err := json.Marshal(p.Status)

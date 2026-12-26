@@ -1,0 +1,47 @@
+# Two local mirrors of trusted main. See docs/ci-distributed.md.
+kind: Workflow
+name: ci-distributed
+spec:
+  inputs: {ref: ""}
+  deadline: 30m
+  jobs:
+    build:
+      placement: &builder {nodes: {ci: build}}
+      retries: 0
+      run: &worker
+        user: builder
+        env: {REF: "${inputs.ref}", REPO: /srv/git/app.git, GIT_ALLOW_PROTOCOL: file}
+        exec: sh -eu -c
+        args:
+          - |
+            case "$REF" in ''|*[!0-9a-f]*) exit 1;; esac
+            case "$${#REF}" in 40|64) ;; *) exit 1;; esac
+            umask 077
+            export HOME="$NOTHING_DIR" EVERYTHING_CACHE="$NOTHING_DIR/cache"
+            git clone --no-local --no-checkout --no-tags --single-branch -b main "$REPO" src
+            cd src
+            git merge-base --is-ancestor "$REF" refs/remotes/origin/main
+            git checkout --detach "$REF"
+            test "$(git rev-parse HEAD)" = "$REF"
+            case "$NOTHING_WORKFLOW_JOB" in
+              build) everything build //:app ;;
+              test) everything test //... ;;
+              *) exit 1 ;;
+            esac
+            printf 'commit=%s\n' "$REF" >> "$NOTHING_OUTPUT"
+    test:
+      placement: {nodes: {ci: test}}
+      retries: 0
+      run: *worker
+    join:
+      needs: [build, test]
+      when: success
+      placement: *builder
+      run:
+        user: builder
+        env: {BUILT: "${jobs.build.outputs.commit}", TESTED: "${jobs.test.outputs.commit}"}
+        exec: sh -eu -c
+        args:
+          - |
+            test -n "$BUILT" && test "$BUILT" = "$TESTED" || exit 1
+            printf 'commit=%s\n' "$BUILT" >> "$NOTHING_OUTPUT"

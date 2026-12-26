@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/server"
+	"github.com/zoctl/nothing/internal/spec"
 )
 
 const hookTestSHA = "a123456789abcdef0123456789abcdef01234567"
@@ -28,6 +30,7 @@ func hookBody(at time.Time) string {
 func testHook(t *testing.T, upstream http.HandlerFunc) *pushHook {
 	t.Helper()
 	t.Setenv("NOTHING_TOKEN", "")
+	t.Setenv("NOTHING_PREVIEW_TOKEN", "")
 	t.Setenv("NOTHING_RUN_TOKEN", server.RunToken("test", "build"))
 	t.Setenv("NOTHING_ADDR", "https://cluster.example.com:4650")
 	t.Setenv("NOTHING_CACERT", "")
@@ -224,6 +227,7 @@ func TestHookConfig(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"NOTHING_TOKEN", strings.Repeat("a", 64)},
 		{"NOTHING_RUN_TOKEN", ""},
+		{"NOTHING_PREVIEW_TOKEN", "other"},
 		{"NOTHING_ADDR", "http://cluster.example.com"},
 		{"NOTHING_ADDR", "https://cluster.example.com,https://other.example.com"},
 	} {
@@ -240,5 +244,136 @@ func TestHookConfig(t *testing.T) {
 	args := []string{"-repo", h.repo, "-branch", h.branch, "-workflow", h.workflow, "-socket", filepath.Join(h.state, "hook.sock"), "-state", h.state}
 	if err := dispatch(t.Context(), io.Discard, "hook", args); err == nil || !strings.Contains(err.Error(), "socket directory") {
 		t.Fatal("unprotected directories not rejected")
+	}
+}
+
+func hookPreviewFixture(t *testing.T) (string, server.PreviewRequest, string) {
+	t.Helper()
+	p := server.PreviewRequest{App: "web", Domain: "preview.example.com", PR: 42, TTL: spec.Duration(2 * time.Hour),
+		Image: "registry.example.com/org/web@sha256:" + strings.Repeat("abc1", 16)}
+	plan, err := p.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Approval = plan.Approval
+	args := "-socket /hook/socket -state /state -repo org/project -base main -head " + hookTestSHA +
+		" -app web -pr 42 -domain preview.example.com -ttl 2h -image " + p.Image + " -approve " + p.Approval
+	t.Setenv("NOTHING_HOOK_SECRET", strings.Repeat("s", 32))
+	t.Setenv("NOTHING_TOKEN", "")
+	t.Setenv("NOTHING_RUN_TOKEN", "")
+	grant, err := server.PushToken("fixture", "hook", "preview/web/"+p.Approval, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOTHING_PREVIEW_TOKEN", grant)
+	t.Setenv("NOTHING_ADDR", "https://cluster.example.com")
+	t.Setenv("NOTHING_CACERT", "")
+	return args, p, plan.Service.Name
+}
+
+func TestHookPreviewConfig(t *testing.T) {
+	args, p, _ := hookPreviewFixture(t)
+	for _, change := range [][2]string{
+		{"-approve " + p.Approval, ""}, {p.Approval, strings.Repeat("0", 64)}, {"2h", "1h"}, {"-ttl 2h", ""},
+		{p.Image, "registry.example.com/org/web:latest"}, {p.Image, p.Image[:len(p.Image)-1] + "2"},
+		{"-pr 42", "-pr 43"}, {"main", "*"}, {hookTestSHA, strings.Repeat("0", 40)}, {"-repo org/project", ""},
+		{"-base main", "-base main -base main"}, {"-app web", "-app web -workflow build"},
+	} {
+		var h pushHook
+		if _, err := h.parsePreview(strings.Fields(strings.Replace(args, change[0], change[1], 1))); err == nil {
+			t.Error("accepted", change)
+		}
+	}
+	for _, tc := range [][2]string{
+		{"NOTHING_PREVIEW_TOKEN", ""}, {"NOTHING_PREVIEW_TOKEN", "cluster"}, {"NOTHING_PREVIEW_TOKEN", os.Getenv("NOTHING_HOOK_SECRET")},
+		{"NOTHING_TOKEN", "cluster"}, {"NOTHING_RUN_TOKEN", "run"}, {"NOTHING_ADDR", "http://cluster.example.com"},
+	} {
+		t.Run(tc[0], func(t *testing.T) {
+			t.Setenv(tc[0], tc[1])
+			if _, err := hookPreviewClient(); err == nil {
+				t.Error("accepted unsafe preview credentials or address")
+			}
+		})
+	}
+}
+
+func TestHookPreview(t *testing.T) {
+	args, p, name := hookPreviewFixture(t)
+	var h pushHook
+	if socket, err := h.parsePreview(strings.Fields(args)); err != nil || socket != "/hook/socket" {
+		t.Fatal(socket, err)
+	}
+	h.state, h.secret = t.TempDir(), []byte(os.Getenv("NOTHING_HOOK_SECRET"))
+	c, err := hookPreviewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.client = c
+	calls := 0
+	want, _ := json.Marshal(p)
+	reply := server.PreviewCreated{Name: name, Approval: p.Approval, UID: 1, Until: time.Now().UTC().Add(p.TTL.D())}
+	c.HTTP.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != string(want) || r.Method != "POST" || r.URL.String() != "https://cluster.example.com"+server.PreviewPath ||
+			r.Header.Get("Authorization") != "Bearer "+os.Getenv("NOTHING_PREVIEW_TOKEN") || r.Header.Get("X-Hub-Signature-256") != "" {
+			t.Error("expected only the local preview request and credentials")
+		}
+		if d, ok := r.Context().Deadline(); !ok || time.Until(d) > 4*time.Second {
+			t.Error("missing preview deadline")
+		}
+		json.NewEncoder(w).Encode(reply)
+	})}
+	request := func(body string) *http.Request {
+		r := hookRequest(body)
+		r.Header.Set("X-GitHub-Event", "pull_request")
+		return r
+	}
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339)
+	const repo = `{"full_name":"org/project","fork":false,"id":7}`
+	body := fmt.Sprintf(`{"action":"opened","number":42,"repository":%s,"pull_request":{
+		"state":"open","number":42,"updated_at":%q,"closed_at":null,"merged_at":null,"draft":false,"merged":false,
+		"head":{"sha":%q,"repo":%s},"base":{"ref":"main","repo":%s}},
+		"image":"other:latest","ttl":"24h","approval":"other","inputs":{"secret":"ignored"}}`, repo, stamp, hookTestSHA, repo, repo)
+	for _, change := range [][2]string{
+		{"opened", "closed"}, {"opened", "edited"}, {"opened", "synchronize"}, {`"open"`, `"closed"`},
+		{`"opened"`, `"synchronize","after":"` + strings.Repeat("b", 40) + `"`},
+		{`"draft":false`, `"draft":true`}, {`"merged":false`, `"merged":true`}, {`"closed_at":null`, `"closed_at":"` + stamp + `"`},
+		{stamp, now.Add(-6 * time.Minute).Format(time.RFC3339)}, {stamp, now.Add(2 * time.Minute).Format(time.RFC3339)},
+		{"main", "other"}, {hookTestSHA, strings.Repeat("b", 40)}, {"42", "43"}, {"org/project", "other/project"},
+		{`"repo":` + repo, `"repo":null`}, {`"repo":` + repo, `"repo":` + strings.Replace(repo, "false", "true", 1)},
+		{`"repo":` + repo, `"repo":` + strings.Replace(repo, "org/", "fork/", 1)}, {`"id":7`, `"id":8`},
+		{`"sha":`, `"sha":"wrong","sha":`}, {`"state":`, `"State":"closed","state":`}, {`"opened"`, `"opened","after":"wrong"`},
+	} {
+		bad := strings.Replace(body, change[0], change[1], 1)
+		if got := hookStatus(&h, request(bad)); got != 400 && got != 403 {
+			t.Errorf("change %v: status %d", change, got)
+		}
+	}
+	for _, header := range []string{"X-GitHub-Event", "Content-Type", "X-Hub-Signature-256"} {
+		r := request(body)
+		r.Header.Add(header, r.Header.Get(header))
+		if got := hookStatus(&h, r); got != 400 && got != 401 {
+			t.Fatalf("repeated %s: status %d", header, got)
+		}
+	}
+	unsigned := request(body)
+	unsigned.Header.Del("X-Hub-Signature-256")
+	if hookStatus(&h, unsigned) != 401 || hookStatus(&h, hookRequest(body)) != 400 || hookStatus(&h, request(body+"{}")) != 400 || calls != 0 {
+		t.Fatal("failed to reject invalid delivery")
+	}
+	if got := hookStatus(&h, request(body)); got != 202 || calls != 1 {
+		t.Fatal("create", got, calls)
+	}
+	replay := request(body)
+	replay.Header.Set("X-GitHub-Delivery", "second")
+	if hookStatus(&h, replay) != 409 || calls != 1 {
+		t.Fatal("replayed creation")
+	}
+	reply.Approval = "wrong"
+	sync := strings.Replace(body, `"opened"`, `"synchronize","after":"`+hookTestSHA+`"`, 1)
+	if hookStatus(&h, request(sync)) != 502 || hookStatus(&h, request(sync)) != 409 || calls != 2 {
+		t.Fatal("accepted a wrong receipt or retried")
 	}
 }

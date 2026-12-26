@@ -17,9 +17,9 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-func buildWorkflowExample(t *testing.T, mirrored bool) *spec.Typed[spec.WorkflowSpec, spec.WorkflowStatus] {
+func buildWorkflowExample(t *testing.T, file string, mirrored bool) *spec.Typed[spec.WorkflowSpec, spec.WorkflowStatus] {
 	t.Helper()
-	data, err := os.ReadFile("../../examples/ci.yaml")
+	data, err := os.ReadFile("../../examples/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func buildWorkflowExample(t *testing.T, mirrored bool) *spec.Typed[spec.Workflow
 
 func TestBuildWorkflowArchive(t *testing.T) {
 	for _, mirrored := range []bool{false, true} {
-		w := buildWorkflowExample(t, mirrored)
+		w := buildWorkflowExample(t, "ci.yaml", mirrored)
 		run := w.Spec.Jobs["archive"].Run
 		want := []string{"artifact", "put", "-dir", "/var/lib/app-artifacts"}
 		if mirrored {
@@ -52,16 +52,14 @@ func TestBuildWorkflowArchive(t *testing.T) {
 	}
 }
 
-// Exercise the shipped workflow with real tools and a temporary offline install.
-// The optional tools need permission to start everything's own OS sandbox.
-func TestBuildWorkflow(t *testing.T) {
-	if os.Getenv("NOTHING_TEST_BUILD_TOOLS") != "1" {
-		t.Skip("set NOTHING_TEST_BUILD_TOOLS=1 with everything and zgap installed")
-	}
+const buildProgram = "#!/bin/sh\necho good\n"
+
+func buildRepo(t *testing.T) (repo, good, bad, other string) {
+	t.Helper()
 	if os.Geteuid() == 0 {
-		t.Fatal("run the release fixture as a non-root user")
+		t.Fatal("run the build fixture as a non-root user")
 	}
-	repo := t.TempDir()
+	repo = t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
 		flags := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com"}
@@ -103,19 +101,71 @@ components:
         to: ${DIR}/app
         mode: "0755"
 `)
-	const program = "#!/bin/sh\necho good\n"
-	write("message", program)
+	write("message", buildProgram)
 	git("add", ".")
 	git("commit", "-qm", "passing")
-	good := git("rev-parse", "HEAD")
+	good = git("rev-parse", "HEAD")
 	write("message", "bad\n")
 	git("commit", "-qam", "failing branch tip")
-	bad := git("rev-parse", "HEAD")
+	bad = git("rev-parse", "HEAD")
 	git("checkout", "-qb", "other")
 	git("commit", "-q", "--allow-empty", "-m", "not on main")
-	other := git("rev-parse", "HEAD")
+	other = git("rev-parse", "HEAD")
+	return repo, good, bad, other
+}
 
-	w := buildWorkflowExample(t, true)
+func TestBuildWorkflowDistributed(t *testing.T) {
+	w := buildWorkflowExample(t, "ci-distributed.yaml", false)
+	jobs := w.Spec.Jobs
+	if w.Spec.Workspace || len(jobs["build"].Needs)+len(jobs["test"].Needs) != 0 ||
+		!slices.Equal(jobs["join"].Needs, []string{"build", "test"}) {
+		t.Fatal("want independent build and test jobs followed by join")
+	}
+	if os.Getenv("NOTHING_TEST_BUILD_TOOLS") != "1" {
+		t.Skip("set NOTHING_TEST_BUILD_TOOLS=1 with everything installed")
+	}
+	repo, good, bad, _ := buildRepo(t)
+	everything, err := exec.LookPath("everything")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, j := range jobs {
+		j.Run.User = ""
+		if name != "join" {
+			j.Run.Env["REPO"] = repo
+			j.Run.Env["PATH"] = filepath.Dir(everything) + ":/usr/bin:/bin:/usr/sbin:/sbin"
+		}
+		jobs[name] = j
+	}
+	c := newCluster(t, 1)
+	c.startNode("n1", map[string]string{"ci": "build"})
+	c.startNode("n2", map[string]string{"ci": "test"})
+	c.apply("kind: Workflow\nname: ci-distributed\nspec: " + string(w.SpecJSON()))
+	for _, ref := range []string{good, bad} {
+		name := c.startRun("ci-distributed", map[string]string{"ref": ref})
+		r := c.runEnds(name, 30*time.Second)
+		build, test, join := r.Status.Jobs["build"], r.Status.Jobs["test"], r.Status.Jobs["join"]
+		if build.Node != "n1" || test.Node != "n2" || build.Phase != spec.JobSucceeded || build.Outputs["commit"] != ref {
+			t.Fatalf("%s: build %+v, test %+v", name, build, test)
+		}
+		if ref == good {
+			if r.Status.Phase != spec.RunSucceeded || test.Phase != spec.JobSucceeded || join.Phase != spec.JobSucceeded || join.Outputs["commit"] != ref {
+				t.Fatalf("%s: test %+v, join %+v", name, test, join)
+			}
+		} else if r.Status.Phase != spec.RunFailed || test.Phase != spec.JobFailed || join.Phase != spec.JobSkipped || len(join.Jobs) != 0 {
+			t.Fatalf("%s: failed test must block join: test %+v, join %+v", name, test, join)
+		}
+	}
+}
+
+// Exercise the shipped workflow with real tools and a temporary offline install.
+// The optional tools need permission to start everything's own OS sandbox.
+func TestBuildWorkflow(t *testing.T) {
+	if os.Getenv("NOTHING_TEST_BUILD_TOOLS") != "1" {
+		t.Skip("set NOTHING_TEST_BUILD_TOOLS=1 with everything and zgap installed")
+	}
+	repo, good, bad, other := buildRepo(t)
+	w := buildWorkflowExample(t, "ci.yaml", true)
 	mirror := filepath.Join(t.TempDir(), "app-artifacts")
 	store := t.TempDir()
 	if err := os.Chmod(store, 0700); err != nil {
@@ -263,7 +313,7 @@ spec:
 			t.Fatalf("retrieved artifact differs: %v", err)
 		}
 		if tc.cached {
-			checkBuildStage(t, c, name, good, home, zgap, dst, program, pkg)
+			checkBuildStage(t, c, name, good, home, zgap, dst, buildProgram, pkg)
 		}
 	}
 }

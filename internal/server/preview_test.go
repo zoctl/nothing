@@ -50,6 +50,70 @@ func TestPreviewPlan(t *testing.T) {
 	}
 }
 
+func TestPreviewGrant(t *testing.T) {
+	const policy = "role release preview/web preview/other\n" + opsBinding
+	file := t.TempDir() + "/roles"
+	replaceWorkerKeys(t, file, policy)
+	ss, _ := testServers(t, 3, "https", Config{Audit: true, OperatorRolesFile: file})
+	s, f := leader(t, ss)
+	p, plan := previewFixture(t)
+	scope := "preview/web/" + p.Approval
+	cred, err := PushToken(tok, "ops", scope, time.Hour)
+	if err != nil || CanMint(cred) || PushWorkflow(cred) != "" {
+		t.Fatal("invalid credential", err)
+	}
+	const base = "https://example.com"
+	const path = base + PreviewPath
+	post := func(url, token string, body any, want int) {
+		t.Helper()
+		if w := call(t, f, "POST", url, token, body); w.Code != want {
+			t.Fatal(w.Code, want)
+		}
+	}
+	for _, url := range []string{PreviewPath, path + "?dry=1", base + ClosePreviewPath, base + pushPath("web"), base + "/v1/apply"} {
+		post(url, cred, p, 401)
+	}
+	other, err := PushToken(tok, "ops", "preview/other/"+p.Approval, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(path, other, p, 403)
+	changed := p
+	changed.PR++
+	newPlan, err := changed.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed.Approval = newPlan.Approval
+	post(path, cred, changed, 403)
+	for _, digest := range []string{p.Approval, changed.Approval} {
+		access, err := AccessPath("preview", "preview/web/"+digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := call(t, f, "GET", base+access, cred, nil)
+		if w.Code != 200 || strings.Contains(w.Body.String(), "true") != (digest == p.Approval) {
+			t.Fatal("incorrect preview access")
+		}
+	}
+	revoke := s.Authenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		replaceWorkerKeys(t, file, policy+"revoke "+tokenHash(cred)+"\n")
+		s.handleCreatePreview(w, r)
+	}))
+	if w := serve(revoke, "POST", path, cred, p); w.Code != 409 {
+		t.Fatal("accepted revoked plan", w.Code)
+	}
+	post(path, cred, p, 401)
+	replaceWorkerKeys(t, file, policy)
+	post(path, cred, p, 200)
+	for _, e := range s.store.Audit().Records {
+		if e.Object == plan.Service.Ref() && e.Actor == "push/ops" {
+			return
+		}
+	}
+	t.Fatal("missing preview actor")
+}
+
 func TestPreviewCreate(t *testing.T) {
 	const id = "s1:4650"
 	s, err := New(Config{ID: id, Peers: []string{id}, Dir: t.TempDir(), Token: tok, Scheme: "https", HTTP: &http.Client{Transport: &mem{}}, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})

@@ -19,6 +19,9 @@ ingress: {listen: ":8080"}
 | `servers` | every server's `advertise`, the same list everywhere |
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
+| `autoscalers` | TLS servers only: [Service pins and replica limits](#service-autoscaling) |
+| `gitRepositories` | TLS servers only: [Repository pins and approvals](#git-reconciliation) |
+| `trialSoak` | optional [supervisor slot observation period](#observe-an-empty-node-before-acceptance) before accepting a candidate |
 | `operatorRolesFile` | TLS servers only: [roles and live revocation](#operator-roles) for named grants |
 | `namespaces` | TLS servers only: [Service ownership, quotas, delegated scaling and updates](#service-namespaces) |
 | `stageSigner` | TLS servers only: require a [signed package statement](workflows.md#require-a-signed-package-statement) for staging |
@@ -407,7 +410,7 @@ and has no unfinished or lost assignments. Both requests share a 15s
 budget, with 5s per server per request. Loss of quorum fails the trial.
 This check doesn't reserve the node. Keep it cordoned through verification.
 
-The candidate checks the cgroup again. It doesn't sweep, heartbeat,
+The candidate rechecks the cgroup and offline plan. It doesn't sweep, heartbeat,
 replay an offline plan or reconcile the probe before acceptance. On success
 it rechecks the running image, renames `attempt` to `current`, syncs the
 folder and starts normal operation. Its first full watch must be at least
@@ -443,6 +446,32 @@ known-good binary doesn't need notification support. In either case this
 ends the startup timer, not a health check on the running workloads. A
 stuck filesystem, a failure after notification or an incompatible config
 can still require manual intervention.
+
+### Observe an empty node before acceptance
+
+With the `Type=notify` override above, set `trialSoak: 10s` in `agent.yaml`
+to repeat the checks before `READY=1` and promotion. Use a positive duration.
+Omit the key for the usual single check. Only a trial waits. A trial with
+`trialSoak` but without `-slot-notify` fails.
+
+Upgrade control and the known-good `current` to versions that understand
+`trialSoak` before adding the key. Verify an ordinary start with the new
+config before staging `next`. Older candidates reject the unknown key and
+fall back, but an older `current` would reject it too.
+
+The window starts after the first successful check. The candidate waits up
+to 5s between checks and starts a final check at or after the end of the
+window. Each round gets a fresh full watch and quorum confirmation with
+its own 15s request budget. The Node UID and revision must stay the same,
+the watch must not go backwards and the node must still be cordoned and
+empty. A failed check or cancellation stops the trial without promotion.
+Allow for the window and probe time in `TimeoutStartSec`. The candidate
+doesn't extend the timer or send heartbeats while waiting. Keep the window
+short enough for the node's heartbeat timeout. These checks sample idle
+startup, not running workloads. There is no automatic rollback after the
+rename.
+
+### Verify the result
 
 Check `journalctl -u nothing-supervisor`, `current`, `nothing upgrade status`
 and node health before uncordoning. A leftover `attempt` is not a retry
@@ -569,6 +598,12 @@ including each file unpacked from an archive. It fetches missing or damaged
 files from the original URL and retries until the checksum matches. Older
 archives without a list of unpacked files need one fresh download.
 
+## Service autoscaling
+
+[`autoscalers`](cli.md#leader-autoscaling) pins Service names, UIDs and
+replica ceilings on TLS servers. Start in preview on every server. The
+leader follows the replicated Service policy until it loses leadership.
+
 ## Git reconciliation
 
 Set [`gitRepositories`](cli.md#agent-reconciliation) on TLS servers to run
@@ -614,7 +649,9 @@ opens the web console. The cluster token, legacy run and scrape tokens,
 workers and backups keep their separate permissions.
 
 - `role NAME PERMISSION ...` lists distinct permissions. The example uses
-  all forms except `read/metrics` and `read/targets`. Use literal object
+  all forms except `read/metrics`, `read/targets` and `preview/APP`.
+  `preview/APP` needs audit and a [hook grant](workflows.md#github-pull-request-hook)
+  for an exact plan. It records `push/ACTOR` like a Workflow hook. Use literal object
   names, not patterns. `scale/NAMESPACE/SERVICE` and `deploy/NAMESPACE/SERVICE`
   also require the corresponding namespace binding. `stage` covers any
   independently signed staging plan, but each token still authorizes just

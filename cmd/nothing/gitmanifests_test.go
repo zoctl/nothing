@@ -105,15 +105,15 @@ func TestWebGit(t *testing.T) {
 		t.Fatal("allowed policy values without Git source")
 	}
 	repo, git, write := manifestCheckout(t)
-	if source, err := webGit("", "", "", ""); source != nil || err != nil {
+	if source, err := webGit("", "", "", "", "", ""); source != nil || err != nil {
 		t.Fatal("Git must be off by default")
 	}
 	for _, args := range [][3]string{{".", "env", "prod"}, {repo, "", "prod"}, {repo, "env", ""}, {repo, "../env", "prod"}, {repo, "env", "a/b"}} {
-		if source, err := webGit(args[0], args[1], args[2], ""); source != nil || err == nil {
+		if source, err := webGit(args[0], "", "", args[1], args[2], ""); source != nil || err == nil {
 			t.Error("accepted invalid Git source")
 		}
 	}
-	source, err := webGit(repo, "env", "prod", "")
+	source, err := webGit(repo, "", "", "env", "prod", "")
 	if err != nil || source.Set != "prod" || source.GitHub != nil || source.ShowValues {
 		t.Fatal(err)
 	}
@@ -131,18 +131,104 @@ func TestWebGit(t *testing.T) {
 	}
 }
 
+func TestWebGitRemoteFlags(t *testing.T) {
+	const remote = "https://example.com/private/deploy.git"
+	for _, args := range []string{
+		"-git-remote " + remote,
+		"-git-branch main",
+		"-git-repo /local -git-branch main",
+		"-git-repo /local -git-remote " + remote + " -git-branch main",
+		"-git-remote " + remote + " -git-branch refs/heads/main",
+		"-git-remote " + remote + " -git-branch main..topic",
+		"-git-remote file:///private -git-branch main",
+		"-git-remote ssh://git@example.com/private -git-branch main",
+		"-git-remote http://example.com/private -git-branch main",
+		"-git-remote https://private@example.com/deploy -git-branch main",
+		"-git-remote " + remote + "?token=private -git-branch main",
+	} {
+		err := dispatch(t.Context(), os.Stdout, "web", strings.Fields("-git-dir env -git-set prod "+args))
+		if err == nil || !strings.Contains(err.Error(), "-git-remote") || strings.Contains(err.Error(), "private") {
+			t.Errorf("accepted or exposed invalid remote flags %q: %v", args, err)
+		}
+	}
+	s, err := webGit("", remote, "release/1", "env", "prod", "acme/deploy:main")
+	if err != nil || s == nil || s.Read == nil || s.Set != "prod" || s.ShowValues || s.GitHub == nil ||
+		s.GitHub.Repo != "acme/deploy" || s.GitHub.Dir != "env" || s.GitHub.Base != "main" {
+		t.Fatalf("wrong remote source: %v", err)
+	}
+}
+
+type webRemoteFixture struct {
+	*gitRemote
+	path       string
+	afterFetch func()
+}
+
+func (r *webRemoteFixture) snapshot(ctx context.Context) (string, func(), error) {
+	if _, ok := ctx.Deadline(); !ok {
+		return "", nil, errors.New("missing fetch deadline")
+	}
+	dir, cleanup, err := r.gitRemote.snapshot(ctx)
+	r.path = dir
+	if err == nil && r.afterFetch != nil {
+		r.afterFetch()
+	}
+	return dir, cleanup, err
+}
+
+func TestWebRemoteRead(t *testing.T) {
+	repo, git, write := manifestCheckout(t)
+	write("env/app.yaml", "kind: Config\nname: app\nlabels: {gitset: prod}\n")
+	git("add", ".")
+	git("commit", "-qm", "release")
+	git("branch", "release/1")
+	id := git("rev-parse", "HEAD")
+	git("commit", "--allow-empty", "-qm", "new tip")
+	// Only this fixture can use file transport. Exercise the real fetch and
+	// tip check, including a branch moving between the two.
+	r := &webRemoteFixture{gitRemote: &gitRemote{"file://" + repo, "release/1", "file"}}
+	checkCleanup := func() {
+		t.Helper()
+		if _, err := os.Stat(r.path); r.path == "" || !os.IsNotExist(err) {
+			t.Fatal("expected a discarded private snapshot")
+		}
+	}
+	commit, objs, err := readWebRemote(t.Context(), r, "env")
+	if err != nil || commit != id || len(objs) != 1 || objs[0].Name != "app" {
+		t.Fatalf("wrong remote branch: %v", err)
+	}
+	checkCleanup()
+	r.afterFetch = func() { git("branch", "-f", "release/1", "HEAD") }
+	commit, objs, err = readWebRemote(t.Context(), r, "env")
+	if err == nil || commit != "" || objs != nil {
+		t.Fatal("returned unconfirmed manifests")
+	}
+	checkCleanup()
+	r.afterFetch = nil
+	commit, objs, err = readWebRemote(t.Context(), r, "missing")
+	if err == nil || commit != "" || objs != nil {
+		t.Fatal("fell back to a prior snapshot")
+	}
+	checkCleanup()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if commit, objs, err := readWebRemote(ctx, r, "env"); err == nil || commit != "" || objs != nil {
+		t.Fatal("ignored request cancellation")
+	}
+}
+
 func TestWebGitHub(t *testing.T) {
 	const project = "acme/infra.deploy:release/1.0"
-	if s, err := webGit("", "", "", project); s != nil || err == nil {
+	if s, err := webGit("", "", "", "", "", project); s != nil || err == nil {
 		t.Fatal("enabled GitHub without a checkout")
 	}
 	repo := t.TempDir()
 	for _, bad := range []string{"org/repo", "org/repo:", "org/repo:HEAD", "org/repo:refs/heads/main", "../repo:main", "org/..:main", "org/.:main", "org/r:../main", "org/r:main?x", "org/r:base...topic", "org/r:a.lock", "org/r:main#foo", "org/r:main:next", "https://github.com/org/repo:main"} {
-		if s, err := webGit(repo, "env", "prod", bad); s != nil || err == nil {
+		if s, err := webGit(repo, "", "", "env", "prod", bad); s != nil || err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	s, err := webGit(repo, "env/prod", "prod", project)
+	s, err := webGit(repo, "", "", "env/prod", "prod", project)
 	if err != nil || s.GitHub == nil || s.GitHub.Repo != "acme/infra.deploy" || s.GitHub.Base != "release/1.0" || s.GitHub.Dir != "env/prod" {
 		t.Fatalf("wrong GitHub source: %v", err)
 	}

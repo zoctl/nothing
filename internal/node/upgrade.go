@@ -22,9 +22,41 @@ func (a *Agent) noOfflinePlan() bool {
 	return errors.Is(err, os.ErrNotExist) || (err == nil && string(data) == "null")
 }
 
+type trialSoakKey struct{}
+
+// WithTrialSoak delays slot acceptance while the candidate repeats its
+// startup checks. The manager bounds the whole trial, not just one probe.
+func WithTrialSoak(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, trialSoakKey{}, d)
+}
+
 // confirmTrial probes bootstrap without reconciling the result. After
 // acceptance the normal watcher keeps only the confirmed index as a floor.
 func (a *Agent) confirmTrial(ctx context.Context) error {
+	soak, _ := ctx.Value(trialSoakKey{}).(time.Duration)
+	var until time.Time
+	var previous api.TrialCheck
+	for {
+		// The last probe must start after the window, not just finish then.
+		final := soak == 0 || !until.IsZero() && time.Until(until) <= 0
+		if err := a.trialRound(ctx, &previous, final); err != nil || final {
+			return err
+		}
+		if until.IsZero() {
+			until = time.Now().Add(soak)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(5*time.Second, time.Until(until))):
+		}
+	}
+}
+
+func (a *Agent) trialRound(ctx context.Context, previous *api.TrialCheck, final bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := a.cg.checkEmpty(); err != nil {
 		return err
 	}
@@ -36,6 +68,9 @@ func (a *Agent) confirmTrial(ctx context.Context) error {
 	var view supervisorView
 	if err := a.inspectSupervisor(ctx, &view); err != nil {
 		return err
+	}
+	if previous.UID != 0 && (view.node.UID != previous.UID || view.node.Version != previous.Version || view.index < previous.WatchIndex) {
+		return errors.New("supervisor trial node changed or leader watch regressed")
 	}
 	if len(view.live) != 0 {
 		return errors.New("unfinished or lost assignment")
@@ -53,13 +88,20 @@ func (a *Agent) confirmTrial(ctx context.Context) error {
 		!check.Cordoned || check.Assignments == nil || *check.Assignments != 0 {
 		return errors.New("supervisor trial could not confirm the same empty cordoned node")
 	}
-	a.trialFloor = check.WatchIndex
 	if err := a.cg.checkEmpty(); err != nil {
 		return err
+	}
+	if !a.noOfflinePlan() {
+		return errors.New("cannot rule out an offline plan")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !final {
+		*previous = check
+		return nil
+	}
+	a.trialFloor = check.WatchIndex
 	return a.cfg.AcceptTrial(ctx)
 }
 

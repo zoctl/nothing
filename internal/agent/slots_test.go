@@ -3,14 +3,23 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/spec"
 )
 
 func slotDir(t *testing.T) string {
@@ -135,6 +144,117 @@ func TestSupervisorSlotNotify(t *testing.T) {
 	receive()
 	if got, err := slotImage(dir, "current"); err != nil || got != candidate {
 		t.Fatal("not accepted", err)
+	}
+}
+
+func TestTrialSoakConfig(t *testing.T) {
+	const base = "name: n1\nadvertise: n1:1\nservers: [n1:1]\ntoken: x\nrequireEmptyCgroup: true\ntls: {ca: ca, cert: cert, key: key}\n"
+	for _, bad := range []string{"null", "''", "0s", "-1s", "10", "soon"} {
+		if _, err := Parse([]byte(base + "trialSoak: " + bad)); err == nil || !strings.Contains(err.Error(), "trialSoak") {
+			t.Errorf("trialSoak: %s: %v", bad, err)
+		}
+	}
+	data := []byte(base + "trialSoak: 10s")
+	if c, err := Parse(data); err != nil || c.TrialSoak != "10s" {
+		t.Fatal("valid trialSoak", err)
+	}
+	if runtime.GOOS == "linux" {
+		t.Setenv("NOTHING_UPGRADE_IDLE", "")
+		dir := slotDir(t)
+		file := filepath.Join(dir, "config")
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := RunTrial(t.Context(), dir, file, "v2", false); err == nil || !strings.Contains(err.Error(), "-slot-notify") {
+			t.Fatal("expected notification requirement", err)
+		}
+	}
+}
+
+func TestTrialSoak(t *testing.T) {
+	for _, tc := range []string{"ok", "cancel", "replacement", "revision", "stale", "no quorum", "placed", "offline", "populated"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				write := func(name, data string) {
+					t.Helper()
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write("cgroup.controllers", "cpu")
+				const events = "nothing/n1/cgroup.events"
+				n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "n1", UID: 1, Version: 2},
+					Spec: spec.NodeSpec{Unschedulable: true}, Status: spec.NodeStatus{Address: "n1:1"}}
+				var watches, checks, accepted int
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /v1/watch", func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("bootstrap") != "1" || watches != checks {
+						t.Fatal("expected fresh bootstrap", r.URL)
+					}
+					watches++
+					index := uint64(9 + watches)
+					if watches == 2 {
+						switch tc {
+						case "replacement":
+							n.UID++
+						case "revision":
+							n.Version++
+						case "stale":
+							index--
+						}
+					}
+					json.NewEncoder(w).Encode(node.Watch{Index: index, Objects: []*spec.Object{n.Object()}})
+				})
+				mux.HandleFunc("GET /v1/upgrade/trial/n1", func(w http.ResponseWriter, r *http.Request) {
+					checks++
+					check := api.TrialCheck{Node: n.Name, UID: n.UID, Version: n.Version, Cordoned: true, WatchIndex: uint64(10 + checks), Assignments: new(int)}
+					if checks == 2 {
+						switch tc {
+						case "no quorum":
+							http.Error(w, "unavailable", 503)
+							return
+						case "placed":
+							*check.Assignments = 1
+						case "offline":
+							write("offline.json", "[{}]")
+						case "populated":
+							write(events, "populated 1")
+						}
+					}
+					json.NewEncoder(w).Encode(check)
+				})
+				stop := errors.New("stop before starting normal operation")
+				a := node.New(node.Config{
+					Name: n.Name, Address: n.Status.Address, DataDir: dir, Runtimes: []node.Runtime{node.ExecRuntime()},
+					CgroupMount: dir, Cgroup: "/nothing", RequireEmptyCgroup: true,
+					API:         &api.Client{Addrs: []string{"https://api"}, HTTP: &http.Client{Transport: splitTransport{mux}}},
+					AcceptTrial: func(context.Context) error { accepted++; return stop },
+				})
+				write(events, "populated 0")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc == "cancel" {
+					time.AfterFunc(time.Second, cancel)
+				}
+				start := time.Now()
+				err := a.Run(node.WithTrialSoak(ctx, 16*time.Second))
+				switch tc {
+				case "ok":
+					if !errors.Is(err, stop) || accepted != 1 || watches != 5 || checks != 5 || time.Since(start) != 16*time.Second {
+						t.Fatalf("accepted=%d watches=%d checks=%d elapsed=%s: %v", accepted, watches, checks, time.Since(start), err)
+					}
+				case "cancel":
+					if !errors.Is(err, context.Canceled) || accepted != 0 || watches != 1 || time.Since(start) != time.Second {
+						t.Fatal("did not stop during wait", err)
+					}
+				default:
+					if err == nil || accepted != 0 || watches != 2 || time.Since(start) != 5*time.Second {
+						t.Fatalf("accepted=%d watches=%d: %v", accepted, watches, err)
+					}
+				}
+			})
+		})
 	}
 }
 

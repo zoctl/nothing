@@ -79,7 +79,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          instances' use, refreshed like htop (tab
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL] [-audit]
-              [-git-repo PATH -git-dir DIR -git-set NAME [-git-values] [-git-github OWNER/REPO:BASE]]
+              [(-git-repo PATH | -git-remote URL -git-branch NAME) -git-dir DIR -git-set NAME
+               [-git-values] [-git-github OWNER/REPO:BASE]]
               [` + monitorUsage + `]
                                          private browser UI
   ` + artifactUsage + `
@@ -89,8 +90,9 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          and NOTHING_RUN_TOKEN, not NOTHING_TOKEN
   ` + hookMintUsage + `
   ` + hookUsage + `
-                                         signed GitHub pushes; needs NOTHING_ADDR,
+                                         signed GitHub events; needs NOTHING_ADDR,
                                          NOTHING_HOOK_SECRET and NOTHING_RUN_TOKEN
+                                         (NOTHING_PREVIEW_TOKEN instead for preview)
                                          instead of agent config or NOTHING_TOKEN
   ` + commitStatusUsage + `
                                          preview a GitHub commit status from one Run on stdin
@@ -273,6 +275,7 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 			return err
 		}
 		cfg.RunGitController = runGitController
+		cfg.RunAutoscalers = runAutoscalers
 		return agent.RunPart(ctx, cfg, version, *part)
 	case "preempt":
 		return preemptCmd(ctx, out, args, bearerClient)
@@ -353,14 +356,16 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		var monitor backupMonitor
 		monitor.flags(fs)
 		repo := fs.String("git-repo", "", "absolute path of a trusted local checkout")
-		dir := fs.String("git-dir", "", "manifest directory at HEAD")
+		remote := fs.String("git-remote", "", "anonymous HTTPS Git URL instead of -git-repo")
+		branch := fs.String("git-branch", "", "branch to fetch from -git-remote")
+		dir := fs.String("git-dir", "", "repository-relative manifest directory")
 		set := fs.String("git-set", "", "gitset label to compare")
 		values := fs.Bool("git-values", false, "show live and Git values for selected policy fields")
 		github := fs.String("git-github", "", "offer GitHub PRs instead of live edits (OWNER/REPO:BASE)")
 		if len(parse(fs, args)) != 0 {
 			return errors.New("web takes flags only")
 		}
-		git, err := webGit(*repo, *dir, *set, *github)
+		git, err := webGit(*repo, *remote, *branch, *dir, *set, *github)
 		if err != nil {
 			return err
 		}
@@ -551,12 +556,21 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 	return fmt.Errorf("unknown command %q; try nothing help", cmd)
 }
 
-func webGit(repo, dir, set, github string) (*web.GitSource, error) {
-	if repo == "" && dir == "" && set == "" && github == "" {
+func webGit(repo, remote, branch, dir, set, github string) (*web.GitSource, error) {
+	if repo == "" && remote == "" && branch == "" && dir == "" && set == "" && github == "" {
 		return nil, nil
 	}
-	if !filepath.IsAbs(repo) || !validGitDir(dir) || spec.ValidName(set, 50) != nil {
-		return nil, errors.New("Git drift requires -git-repo /absolute/path -git-dir DIR -git-set NAME")
+	if !validGitDir(dir) || spec.ValidName(set, 50) != nil {
+		return nil, errors.New("Git drift requires -git-dir DIR -git-set NAME")
+	}
+	var upstream *gitRemote
+	if remote != "" || branch != "" {
+		upstream = parseGitRemote(remote, branch)
+		if repo != "" || upstream == nil || upstream.protocol != "https" {
+			return nil, errors.New("use -git-remote with an anonymous HTTPS URL and -git-branch NAME instead of -git-repo")
+		}
+	} else if !filepath.IsAbs(repo) {
+		return nil, errors.New("Git drift requires -git-repo /absolute/path or -git-remote URL -git-branch NAME")
 	}
 	var links *web.GitHubLinks
 	if github != "" {
@@ -568,6 +582,9 @@ func webGit(repo, dir, set, github string) (*web.GitSource, error) {
 		links = &web.GitHubLinks{Repo: project, Base: base, Dir: dir}
 	}
 	return &web.GitSource{Set: set, GitHub: links, Read: func(ctx context.Context) (string, []*spec.Object, error) {
+		if upstream != nil {
+			return readWebRemote(ctx, upstream, dir)
+		}
 		return gitManifests(ctx, repo, dir)
 	}}, nil
 }

@@ -7,6 +7,26 @@ import (
 	"time"
 )
 
+func TestAutoscalePolicy(t *testing.T) {
+	const svc = "kind: Service\nname: web\nspec:\n  run: {exec: web}\n  replicas: 2\n  resources: {cpu: 100}\n  autoscale: "
+	const base = "{min: 1, max: 4, "
+	for _, p := range []string{"cpu: 65", "metrics: [{name: queue, perReplica: 40}]", "schedules: [{min: 4, cron: '@daily'}], mode: apply, scaleDownWindow: 5m"} {
+		if _, err := ParseYAML([]byte(svc + base + p + "}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"cpu: 101", "cpu: 65, mode: auto", "cpu: 65, Mode: apply", "cpu: 65, scaleDownDelay: null", "cpu: 65, maxGrowth: -1", "cpu: 65, metricsFile: /tmp/file", "metrics: [{name: queue, perReplica: 2, threshold: 1}]", "metrics: [{name: q, threshold: 2},{name: q, threshold: 3}]", "schedules: [{min: 5, cron: '@daily'}]", "schedules: [{min: 3, cron: bad}]", "mode: apply"} {
+		if _, err := ParseYAML([]byte(svc + base + p + "}")); err == nil {
+			t.Error(p)
+		}
+	}
+	for _, suffix := range []string{"\n  stable: true", "\n  minAvailable: 2", "\nlabels: {gitset: prod}"} {
+		if _, err := ParseYAML([]byte(svc + base + "cpu: 65}" + suffix)); err == nil {
+			t.Error(suffix)
+		}
+	}
+}
+
 func TestPoolGrowthPolicy(t *testing.T) {
 	const pool = "kind: Pool\nname: cloud\nspec:\n  labels: {pool: cloud}\n  aws: {region: us-east-1, group: workers, secret: aws}\n  min: 2\n  max: 7\n  "
 	for _, bad := range []string{

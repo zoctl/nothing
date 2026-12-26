@@ -15,12 +15,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoctl/nothing/internal/agent"
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/server"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
 type scaleLoop struct {
+	pin                              *agent.Autoscaler
+	decision                         string
 	policy                           scalePolicy
 	sample, stable, interval, window time.Duration
 	apply, poolCost                  bool
@@ -118,6 +121,13 @@ func (l *scaleLoop) once(ctx context.Context, out io.Writer, c *api.Client, name
 	if err != nil {
 		return err
 	}
+	if l.pin != nil {
+		if err := l.loadPolicy(s); err != nil {
+			return err
+		}
+	} else if l.apply && s.Spec.Autoscale != nil {
+		return errors.New("remove spec.autoscale before using CLI --apply")
+	}
 	n := s.Spec.ReplicaCount()
 	if s.Kind != spec.KindService || s.Name != name || s.UID == 0 || s.Version < s.UID || s.Generation == 0 ||
 		s.Updated.IsZero() || s.Spec.Every || n < policy.floor || n > policy.ceiling {
@@ -127,7 +137,7 @@ func (l *scaleLoop) once(ctx context.Context, out io.Writer, c *api.Client, name
 		return fmt.Errorf("%s was replaced; restart autoscale after review", s.Ref())
 	}
 	l.uid = s.UID
-	if s.Spec.Resources == nil || s.Spec.Resources.CPU <= 0 {
+	if policy.target > 0 && (s.Spec.Resources == nil || s.Spec.Resources.CPU <= 0) {
 		return fmt.Errorf("%s needs a positive resources.cpu reservation", s.Ref())
 	}
 	guard := s.Status.Guard
@@ -157,6 +167,7 @@ func (l *scaleLoop) once(ctx context.Context, out io.Writer, c *api.Client, name
 	} else {
 		l.low = lowDemand{}
 	}
+	l.decision = fmt.Sprintf("replicas %d -> %d apply=%t", n, next, l.apply)
 	fmt.Fprintf(out, "%s generation %d CPU %.1f%% (target %d%%)%s replicas %d -> %d", s.Ref(), s.Generation, obs.cpu, policy.target, detail, n, next)
 	if next == n {
 		fmt.Fprintln(out, " (unchanged)")
@@ -217,18 +228,21 @@ func (obs *scaleObservation) sample(ctx context.Context, c *api.Client, s *spec.
 	if err != nil {
 		return err
 	}
-	first, err := scaleCounters(ctx, c, members)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(sample):
-	}
-	last, err := scaleCounters(ctx, c, members)
-	if err != nil {
-		return err
+	var first, last map[string]scaleCounter
+	if sample > 0 {
+		first, err = scaleCounters(ctx, c, members)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sample):
+		}
+		last, err = scaleCounters(ctx, c, members)
+		if err != nil {
+			return err
+		}
 	}
 	if metricsFile != "" {
 		if err := obs.readMetrics(metricsFile, s); err != nil {
@@ -238,20 +252,22 @@ func (obs *scaleObservation) sample(ctx context.Context, c *api.Client, s *spec.
 	if err := recheckScaleMembers(ctx, c, s, cur, stable, members); err != nil {
 		return err
 	}
-	var cores float64
-	for name, a := range first {
-		used, err := last[name].coresSince(name, a, sample)
-		if err != nil {
-			return err
+	if sample > 0 {
+		var cores float64
+		for name, a := range first {
+			used, err := last[name].coresSince(name, a, sample)
+			if err != nil {
+				return err
+			}
+			cores += used
 		}
-		cores += used
+		reserved := float64(s.Spec.Resources.CPU) * float64(len(members)) / 1000
+		util := 100 * cores / reserved
+		if math.IsInf(util, 0) || math.IsNaN(util) {
+			return errors.New("invalid CPU utilization")
+		}
+		obs.cpu = util
 	}
-	reserved := float64(s.Spec.Resources.CPU) * float64(len(members)) / 1000
-	util := 100 * cores / reserved
-	if math.IsInf(util, 0) || math.IsNaN(util) {
-		return errors.New("invalid CPU utilization")
-	}
-	obs.cpu = util
 	obs.members = make(map[string]server.Match, len(members))
 	for name, m := range members {
 		obs.members[name] = server.Match{UID: m.uid, Version: m.version}

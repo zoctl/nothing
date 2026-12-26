@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
@@ -62,6 +65,67 @@ func TestCheckedScaleReadSet(t *testing.T) {
 		t.Fatal("accepted unready service", err)
 	}
 }
+
+func TestAutoscaleCanaryExclusion(t *testing.T) {
+	cfg := Config{Namespaces: Namespaces{"blue": {Services: []string{"s", "preview"}, MaxReplicas: 6}}}
+	ss, _ := testServers(t, 1, "https", cfg)
+	s, _ := leader(t, ss)
+	// The namespace quota check pins the entire Service index. Let both
+	// status writes land before testing the more specific scale refusal.
+	waitForStatus := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		for _, name := range []string{"s", "preview"} {
+			for {
+				index := s.store.KindIndex(spec.KindService)
+				svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](s.store.Get(spec.KindService, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if svc.Status.Generation == svc.Generation {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("waiting for %s status: %v", name, ctx.Err())
+				}
+				s.store.Wait(ctx, index, spec.KindService)
+			}
+		}
+	}
+	blocked := func(name, reason string) {
+		t.Helper()
+		cur := s.store.Get(spec.KindService, name)
+		path := ScalePath(fmt.Sprintf("blue/%s/%d/%d/2", name, cur.UID, cur.Version))
+		if r := call(t, s, "POST", "https://example.com"+path, tok, nil); r.Code != 409 || !strings.Contains(r.Body.String(), reason) {
+			t.Fatalf("manual scale %s: %d %s", name, r.Code, r.Body)
+		}
+	}
+	const primary = svc + "  ready: {http: /healthz}\n"
+	const scaled = primary + "  autoscale: {min: 1, max: 4, schedules: [{min: 2, cron: '@daily'}]}\n"
+	results(t, call(t, s, "POST", "/v1/apply", tok, scaled+"---\n"+strings.Replace(primary, "name: s", "name: preview", 1)))
+	waitForStatus()
+	blocked("s", "remove autoscale")
+	if r := call(t, s, "POST", "/v1/apply", tok, stagedRoute); r.Code != 400 || !strings.Contains(r.Body.String(), "remove autoscale") {
+		t.Fatalf("armed canary: %d %s", r.Code, r.Body)
+	}
+	results(t, call(t, s, "POST", "/v1/apply", tok, primary))
+	waitForStatus()
+	results(t, call(t, s, "POST", "/v1/apply", tok, stagedRoute))
+	for _, name := range []string{"s", "preview"} {
+		blocked(name, "cannot scale a canary pair")
+		cur := s.store.Get(spec.KindService, name)
+		objs, err := spec.ParseYAML([]byte(strings.Replace(primary, "name: s", "name: "+name, 1) + "  replicas: 2\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{"objects": objs, "expect": map[string]Match{cur.Ref(): {cur.UID, cur.Version}}, "members": map[string]Match{name + "-1": {1, 1}}}
+		if r := call(t, s, "POST", "/v1/apply-checked", tok, body); r.Code != 409 || !strings.Contains(r.Body.String(), "cannot scale a canary pair") {
+			t.Fatalf("%s: %d %s", name, r.Code, r.Body)
+		}
+	}
+}
+
 func TestCheckedApply(t *testing.T) {
 	ss, _ := cluster(t, 1)
 	s, _ := leader(t, ss)

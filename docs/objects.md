@@ -61,6 +61,10 @@ log, since it holds up its service's update and its node's drain by that
 long every time. An image's first process only gets the signals it
 handles, so one that handles none wants `stop: {signal: SIGKILL}`.
 
+For a stateless Service, [`spec.autoscale`](cli.md#leader-autoscaling)
+sets replica bounds, demand targets and schedules. A matching server pin
+is required even for a preview.
+
 A Service can set `stop: {drain: 10s, signal: SIGTERM, timeout: 30s}`.
 When the supervisor sees a stop request for a ready instance, it clears
 readiness and roles and waits up to 10s before signalling the main run.

@@ -31,9 +31,11 @@ back by digest. Run as a non-root user. It executes the generated launch
 command against the retrieved package in a temporary directory and tests
 both approvals with simulated HTTPS. No release node serves traffic. It
 previews GitHub statuses for passing and failing commits without contacting GitHub.
+The [two-worker fixture](ci-distributed.md) also checks that a failing
+`everything test` blocks the join even when `everything build` succeeds.
 
 ```sh
-NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow$' -count=1
+NOTHING_TEST_BUILD_TOOLS=1 go test -race ./internal/e2e -run '^TestBuildWorkflow(Distributed)?$' -count=1
 ```
 
 Run the isolated machine loss rehearsal from `make check` with `-v` to
