@@ -20,18 +20,19 @@ import (
 
 func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	fs := flag.NewFlagSet("autoscale", flag.ContinueOnError)
-	floor := fs.Int("min", 1, "minimum replicas")
-	ceiling := fs.Int("max", 0, "maximum replicas (required)")
-	target := fs.Int("target", 70, "target percent of reserved CPU")
+	var policy scalePolicy
+	policy.flags(fs)
 	sample := fs.Duration("sample", 5*time.Second, "time between CPU readings")
 	stable := fs.Duration("stabilize", 2*time.Minute, "minimum time unchanged and ready")
 	apply := fs.Bool("apply", false, "apply the proposed change")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || *floor < 1 || *ceiling < *floor || *target < 1 || *target > 100 ||
-		*sample < time.Second || *stable <= 0 {
-		return errors.New("usage: nothing autoscale [--min 1] --max N [--target 70] [--sample 5s] [--stabilize 2m] [--apply] SERVICE (1 <= min <= max, target 1-100, sample >= 1s, stabilize > 0)")
+	if fs.NArg() != 1 || *sample < time.Second || *stable <= 0 {
+		return errors.New("usage: nothing autoscale [options] --max N [--apply] SERVICE (sample >= 1s, stabilize > 0)")
+	}
+	if err := policy.validate(); err != nil {
+		return err
 	}
 	name := fs.Arg(0)
 	if err := spec.ValidName(name, 50); err != nil {
@@ -48,7 +49,7 @@ func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string)
 	}
 	n := s.Spec.ReplicaCount()
 	if s.Kind != spec.KindService || s.Name != name || s.UID == 0 || s.Version < s.UID || s.Generation == 0 ||
-		s.Updated.IsZero() || s.Spec.Every || n < *floor || n > *ceiling {
+		s.Updated.IsZero() || s.Spec.Every || n < policy.floor || n > policy.ceiling {
 		return errors.New("autoscale needs a fixed Service with a replica count within min and max")
 	}
 	if s.Spec.Resources == nil || s.Spec.Resources.CPU <= 0 {
@@ -64,22 +65,15 @@ func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string)
 		return nil
 	}
 
-	members := make(map[string]server.Match)
-	util, err := scaleUtilization(ctx, c, s, &cur, *sample, *stable, members)
+	obs := scaleObservation{stableSince: s.Updated}
+	if err := obs.sample(ctx, c, s, &cur, *sample, *stable, policy.metricsFile); err != nil {
+		return err
+	}
+	next, detail, err := policy.decide(n, s.Spec.MinAvailable, obs, time.Now())
 	if err != nil {
 		return err
 	}
-	// Leave a dead band around the target. Removing one copy must also
-	// leave enough reserved CPU to carry the load at the target.
-	next := n
-	goal := float64(*target)
-	switch {
-	case n < *ceiling && util > goal*1.1:
-		next++
-	case n > max(*floor, s.Spec.MinAvailable) && util < goal*0.9 && util*float64(n) <= goal*float64(n-1):
-		next--
-	}
-	fmt.Fprintf(out, "%s generation %d CPU %.1f%% (target %d%%) replicas %d -> %d", s.Ref(), s.Generation, util, *target, n, next)
+	fmt.Fprintf(out, "%s generation %d CPU %.1f%% (target %d%%)%s replicas %d -> %d", s.Ref(), s.Generation, obs.cpu, policy.target, detail, n, next)
 	if next == n {
 		fmt.Fprintln(out, " (unchanged)")
 		return nil
@@ -105,63 +99,81 @@ func autoscale(ctx context.Context, out io.Writer, c *api.Client, args []string)
 	obj := &spec.Object{Meta: spec.Meta{Kind: s.Kind, Name: name, Labels: s.Labels}, Spec: body}
 	req := newCheckedApply([]*spec.Object{obj})
 	req.match(cur.Meta)
-	req.Members = members
+	req.Members = obs.members
 	_, err = req.send(ctx, c, false)
 	return err
 }
 
-func scaleUtilization(ctx context.Context, c *api.Client, s *spec.Service, cur *spec.Object, sample, stable time.Duration, expected map[string]server.Match) (float64, error) {
+type scaleObservation struct {
+	cpu         float64
+	members     map[string]server.Match
+	stableSince time.Time
+	metrics     map[string]float64
+	measured    time.Time
+}
+
+func (obs *scaleObservation) sample(ctx context.Context, c *api.Client, s *spec.Service, cur *spec.Object, sample, stable time.Duration, metricsFile string) error {
 	members, err := scaleMembers(ctx, c, s, stable)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	first, err := scaleCounters(ctx, c, members)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	select {
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return ctx.Err()
 	case <-time.After(sample):
 	}
 	last, err := scaleCounters(ctx, c, members)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	// Bracket the counters with membership and Service reads. A replacement
+	if metricsFile != "" {
+		if err := obs.readMetrics(metricsFile, s); err != nil {
+			return err
+		}
+	}
+	// Bracket all readings with membership and Service reads. A replacement
 	// can have the same name, and labels don't advance the generation.
 	after, err := scaleMembers(ctx, c, s, stable)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !maps.Equal(members, after) {
-		return 0, fmt.Errorf("%s instances changed during sampling", s.Ref())
+		return fmt.Errorf("%s instances changed during sampling", s.Ref())
 	}
 	var now spec.Object
 	if _, err := c.Get(ctx, "/v1/objects/"+s.Ref(), &now); err != nil {
-		return 0, err
+		return err
 	}
 	if !reflect.DeepEqual(*cur, now) {
-		return 0, fmt.Errorf("%s changed during sampling", s.Ref())
+		return fmt.Errorf("%s changed during sampling", s.Ref())
 	}
 	var cores float64
 	for name, a := range first {
 		b := last[name]
 		dt := b.at.Sub(a.at)
 		if time.Since(b.at) > scaleFresh || dt < sample/2 || dt-sample > scaleFresh || b.id != a.id || b.usec < a.usec {
-			return 0, fmt.Errorf("%s: stale CPU readings, cgroup changed or counter reset", name)
+			return fmt.Errorf("%s: stale CPU readings, cgroup changed or counter reset", name)
 		}
 		cores += float64(b.usec-a.usec) / 1e6 / dt.Seconds()
 	}
 	reserved := float64(s.Spec.Resources.CPU) * float64(len(members)) / 1000
 	util := 100 * cores / reserved
 	if math.IsInf(util, 0) || math.IsNaN(util) {
-		return 0, errors.New("invalid CPU utilization")
+		return errors.New("invalid CPU utilization")
 	}
+	obs.cpu = util
+	obs.members = make(map[string]server.Match, len(members))
 	for name, m := range members {
-		expected[name] = server.Match{UID: m.uid, Version: m.version}
+		obs.members[name] = server.Match{UID: m.uid, Version: m.version}
+		if m.ready.After(obs.stableSince) {
+			obs.stableSince = m.ready
+		}
 	}
-	return util, nil
+	return nil
 }
 
 type scaleMember struct {

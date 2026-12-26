@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -22,6 +26,12 @@ func TestAutoscaleFlags(t *testing.T) {
 		"web", "--max 0 web", "--max 3 --min 0 web", "--max 3 --min 4 web",
 		"--max 3 --target 101 web", "--max 3 --target 0 web", "--max 3 --sample 0s web",
 		"--max 3 --stabilize -1s web", "--max 3 ../web", "--max 3 web api",
+		"--max 3 --max-growth 0 web", "--max 3 --scale-down-delay -1s web",
+		"--max 3 --scheduled-min 4=@hourly web", "--max 3 --min 2 --scheduled-min 1=@daily web",
+		"--max 3 --scheduled-min 3=invalid web", "--max 3 --scheduled-min bad web",
+		"--max 3 --metrics f web", "--max 3 --threshold latency=1 web",
+		"--max 3 --metrics f --per-replica queue=0 web", "--max 3 --metrics f --threshold p95=NaN web",
+		"--max 3 --metrics f --per-replica q=1 --threshold q=2 web",
 	} {
 		if err := autoscale(t.Context(), io.Discard, nil, strings.Fields(args)); err == nil {
 			t.Errorf("accepted %q", args)
@@ -40,6 +50,25 @@ func TestAutoscale(t *testing.T) {
 	for _, tc := range []autoscaleCase{
 		{"preview", "", 2, 0, "CPU 200.0% (target 70%) replicas 2 -> 3 (dry run)"},
 		{"up", "--apply", 2, 3, "2 -> 3"},
+		{"growth cap", "--apply --max-growth 2", 2, 4, "2 -> 4"},
+		{"CPU demand", "--apply --max-growth 6", 2, 6, "2 -> 6"},
+		{"growth ceiling", "--apply --max-growth 6 --max 3", 2, 3, "2 -> 3"},
+		{"down delay", "--apply --scale-down-delay 11m", 0, 0, "waiting for scale-down delay"},
+		{"newest ready", "--apply --scale-down-delay 5m", 0, 0, "waiting for scale-down delay"},
+		{"delay expired", "--apply --scale-down-delay 10m", 0, 1, "2 -> 1"},
+		{"delay permits growth", "--apply --scale-down-delay 20m", 2, 3, "2 -> 3"},
+		{"scheduled", "--apply --scheduled-min 5=@hourly --max-growth 2", 0, 4, "minimum 5"},
+		{"scheduled preview", "--scheduled-min 3=@hourly", 0, 0, "2 -> 3 (dry run)"},
+		{"schedule expired", "--scheduled-min 5=@hourly --sample 60s --apply", 0, 1, "minimum 1"},
+		{"queue", "--per-replica queue=20 --max-growth 4 --apply", 0, 5, "queue 81 (target 20 per replica)"},
+		{"latency", "--threshold p95=100 --max-growth 4 --apply", 0, 3, "p95 255.5 (threshold 100)"},
+		{"latency holds", "--threshold p95=250 --apply", 0, 0, "unchanged"},
+		{"queue holds", "--per-replica queue=80 --apply", 0, 0, "unchanged"},
+		{"all idle", "--per-replica queue=100 --threshold p95=500 --apply", 0, 1, "2 -> 1"},
+		{"CPU wins", "--per-replica queue=20 --threshold p95=100 --max-growth 4 --apply", 2, 6, "2 -> 6"},
+		{"metric preview", "--threshold p95=100", 0, 0, "2 -> 3 (dry run)"},
+		{"metric missing", "--threshold other=1 --apply", 2, 0, ""},
+		{"metric stale", "--per-replica queue=100 --sample 11s --apply", 0, 0, ""},
 		{"target", "--apply --target 40 --sample 3s", 0.5, 3, "CPU 50.0% (target 40%)"},
 		{"down", "--apply", 0, 1, "2 -> 1"},
 		{"small skew", "--apply", 0, 1, "2 -> 1"},
@@ -141,6 +170,8 @@ func (tc autoscaleCase) run(t *testing.T) {
 		case "GET /v1/objects/Instance":
 			lists++
 			switch tc.name {
+			case "newest ready":
+				ins[1].Status.ReadySince = start.Add(-3 * time.Minute)
 			case "recently ready":
 				ins[0].Status.ReadySince = start
 			case "missing instance":
@@ -229,7 +260,16 @@ func (tc autoscaleCase) run(t *testing.T) {
 	})
 	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
 	var out strings.Builder
-	err := autoscale(t.Context(), &out, c, strings.Fields("--max 8 "+tc.flags+" web"))
+	args := strings.Fields("--max 8 " + tc.flags)
+	if strings.Contains(tc.flags, "--per-replica") || strings.Contains(tc.flags, "--threshold") {
+		path := filepath.Join(t.TempDir(), "metrics")
+		data := "Service/web 7 11 " + start.UTC().Format(time.RFC3339) + "\nqueue 81\np95 255.5\n"
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--metrics", path)
+	}
+	err := autoscale(t.Context(), &out, c, append(args, "web"))
 	if (err != nil) != (tc.want == "") || !strings.Contains(out.String(), tc.want) || (posts == 1) != (tc.write != 0) {
 		t.Fatalf("posts=%d out=%q err=%v", posts, out.String(), err)
 	}
@@ -253,5 +293,69 @@ func (tc autoscaleCase) checkApply(t *testing.T, body io.Reader, s spec.Service)
 	s.Spec.Replicas = &tc.write
 	if err != nil || got.Ref() != s.Ref() || !maps.Equal(got.Labels, s.Labels) || string(got.Spec) != string(s.SpecJSON()) {
 		t.Fatalf("apply: %s, %v", batch[0], err)
+	}
+}
+
+func TestAutoscaleSchedules(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	var p scalePolicy
+	p.flags(fs)
+	if err := fs.Parse([]string{"--max", "8", "--max-growth", "5", "--scheduled-min", "6=* 12 * * 1-5", "--scheduled-min", "4=* 8-17 * * 1-5"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for stamp, want := range map[string]int{
+		"2026-03-02T07:59:59Z":      1,
+		"2026-03-02T08:00:00Z":      4,
+		"2026-03-02T05:15:00-07:00": 6,
+		"2026-03-02T18:00:00Z":      1,
+		"2026-03-07T12:00:00Z":      1,
+	} {
+		at, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := p.decide(2, 0, scaleObservation{}, at)
+		if got != want || err != nil {
+			t.Errorf("%s: got %d (%v), want %d", stamp, got, err, want)
+		}
+	}
+}
+
+func TestAutoscaleMetricFile(t *testing.T) {
+	var s spec.Service
+	s.Kind, s.Name, s.UID, s.Version = spec.KindService, "web", 7, 11
+	path := filepath.Join(t.TempDir(), "metrics")
+	const header = "Service/web 7 11 2026-01-02T15:04:05Z\n"
+	const good = header + "queue 0\n"
+	for _, data := range []string{
+		"", strings.Repeat("x", 65537), strings.TrimSuffix(good, "\n"),
+		strings.Replace(good, "web", "other", 1), strings.Replace(good, "7 11", "6 11", 1), strings.Replace(good, "7 11", "7 10", 1),
+		strings.Replace(good, "2026", "9999", 1), strings.Replace(good, "2026", "bad", 1),
+		good + "queue 2\n", good + "broken\n", header + "queue -1\n", header + "queue Inf\n", header + "queue NaN\n",
+		header + "queue 0." + strings.Repeat("0", 400) + "1\n", header + "queue " + strings.Repeat("9", 400) + "\n",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var obs scaleObservation
+		if err := obs.readMetrics(path, &s); err == nil {
+			t.Errorf("accepted %.80q", data)
+		}
+	}
+}
+
+func TestAutoscaleMetricBounds(t *testing.T) {
+	p := scalePolicy{floor: 1, ceiling: 10, target: 70, growth: math.MaxInt, metrics: []scaleMetric{{name: "q", target: 0.1, perReplica: true}}}
+	now := time.Now()
+	obs := scaleObservation{stableSince: now, measured: now, metrics: map[string]float64{"q": math.MaxFloat64}}
+	if got, _, err := p.decide(2, 0, obs, now); err != nil || got != 10 {
+		t.Fatalf("large input: %d %v", got, err)
+	}
+	obs.measured = now.Add(-time.Second)
+	if _, _, err := p.decide(2, 0, obs, now); err == nil {
+		t.Error("accepted pre-rollout sample")
 	}
 }

@@ -268,9 +268,11 @@ millicores. Its count must already be between `--min` (default 1, at least
 1) and `--max` (required). `--target` is a percentage of the reservation
 (default 70, range 1 to 100), not of a node or a CPU limit. The CLI reads
 `/v1/top` twice, `--sample` apart (default 5s, minimum 1s), and divides the
-sum of the replicas' CPU rates by their total reservation. It adds one
-above 110% of target. Below 90% of target it removes one only if the rest
-can carry the load at target. It respects both bounds and `minAvailable`.
+sum of the replicas' CPU rates by their total reservation. Above 110% of
+target, it rounds up the number needed at target. `--max-growth` limits
+how many it can add in one decision (positive, default 1). Below 90% of
+target it removes one only if the rest can carry the load at target. It
+respects both bounds and `minAvailable`.
 
 Each replica needs a single run in a managed Linux cgroup v2. At each
 sample the agent reads `usage_usec` from the instance's `cpu.stat`.
@@ -283,7 +285,10 @@ Plan a separate rolling supervisor restart before relying on new counters.
 
 The rollout must be complete, the Service unchanged and all copies ready
 for `--stabilize` (default 2m, positive). Service status updates restart
-that wait too. Keep clocks synchronized. Missing processes, stale readings,
+that wait too. `--scale-down-delay 10m` can require a longer stable
+period before removing a copy, measured from the latest Service update
+or replica readiness time. It doesn't track how long CPU has been low.
+Keep clocks synchronized. Missing processes, stale readings,
 a missing or zero counter, a reset or a replaced cgroup all stop the run
 without a write. So does a change to the Service or its instances during
 sampling. Two equal positive counters mean idle.
@@ -293,6 +298,61 @@ changed. The leader checks the Service and sampled instances by UID and
 version and rechecks rollout readiness. On a conflict, let the next run
 sample again.
 
+### Scheduled minimums
+
+```sh
+nothing autoscale --min 2 --max 10 --max-growth 2 --scale-down-delay 10m \
+  --scheduled-min '6=* 8-17 * * 1-5' web
+```
+
+This previews a floor of six on weekdays from 08:00 to 18:00 UTC. From
+two replicas it can add two at a time. Allow for the timer, startup and
+stabilization when choosing when to start. Outside that window the floor
+returns to two, not a forced scale-down. Each `--scheduled-min` is
+`N=CRON` with `N` between the base bounds. The largest floor matching the
+UTC minute at decision time wins. Use `*` for the minute to cover every
+minute of an hour. Missed minutes aren't replayed. CPU and readiness checks
+still apply.
+
+### Queue depth, request rate, latency and custom metrics
+
+```sh
+nothing autoscale --max 10 --max-growth 3 --metrics web.metrics \
+  --per-replica queue=20 --per-replica rps=500 --threshold p95-ms=200 web
+```
+
+Use a trusted local collector. Publish one complete text file by atomic
+rename. No collector runs inside `nothing`. Example `web.metrics`:
+
+```text
+Service/web 7 11 2026-03-02T12:00:00Z
+queue 81
+rps 750
+p95-ms 255.5
+```
+
+The first line is the Service reference, `uid` and `version` from
+`nothing get service web -o json`, then the RFC3339 measurement time.
+Use the oldest reading's time, not when the file was written. Supply
+one `name value` per line with a final newline, up to 64 KiB. Names are
+lower-case DNS labels. Values are nonnegative decimals without exponents;
+targets must be positive. Keep a separate file for each cluster and Service.
+
+The CLI reads the file after the second CPU sample. A missing configured
+reading, duplicate name, malformed file or mismatched Service stops the run
+without a write. The readings must be no older than 10s at decision time,
+not in the future and not before the last update or most recent readiness.
+
+- `--per-replica` divides a total among replicas and uses the same 90% and
+  110% rules as CPU. From two copies the example queue calls for five.
+- `--threshold` compares a gauge directly. Above 110% of target it asks for
+  one more replica. At or above 90% it prevents removal. Use it for latency
+  when more replicas can help but doubling them won't halve the reading.
+
+Both flags repeat with different names. The largest recommendation wins,
+including CPU and any scheduled floor. `--max-growth` and `--max` still
+limit additions. Only add `--apply` after checking the preview. A Service
+change can cause [Pool growth](pools.md#growth-limits).
 ## Upgrade status
 
 `nothing upgrade status` reads the Node list once. It doesn't install,

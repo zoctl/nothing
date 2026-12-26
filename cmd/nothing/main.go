@@ -50,8 +50,10 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing rollback KIND NAME [-to GEN]   go back to an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
-  nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m] [--apply] SERVICE
-                                         preview one CPU-based replica step, or apply it
+  nothing autoscale [--min N] --max N [--target PCT] [--sample 5s] [--stabilize 2m]
+                    [--max-growth N] [--scale-down-delay D] [--scheduled-min 'N=CRON']
+                    [--metrics FILE --per-replica NAME=N|--threshold NAME=N] [--apply] SERVICE
+                                         preview or apply one checked scaling decision
   nothing logs [-n LINES] [-f] [-a] [-run R] [INSTANCE|REGEXP]
                                          one instance's log, or every live instance's
                                          whose name matches (all with none), each line
