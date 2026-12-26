@@ -351,6 +351,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(a.cfg.DataDir, "instances"), 0o711); err != nil {
 		return err
 	}
+	if h := a.cfg.Handoff; h != nil && h.Rescue && !a.noOfflinePlan() {
+		return errors.New("rescue: cannot rule out an offline plan")
+	}
 	// Heartbeats must wait until a new image owns its inherited task.
 	runs, stopRuns := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopRuns()
@@ -540,9 +543,22 @@ func (a *Agent) watch(ctx, runs context.Context) {
 			floor = h.Incoming.Index
 		}
 	}
-	cached := a.loadOffline()
+	var cached []*spec.Instance
+	if h := a.cfg.Handoff; h == nil || !h.Rescue {
+		cached = a.loadOffline()
+	}
+	forward := func(floor uint64) bool {
+		h := a.cfg.Handoff
+		if h != nil && h.BeforeSync != nil && (floor == 0 || h.BeforeSync(floor) != nil) {
+			a.cfg.Logf("rescue: cannot forward watch floor, stopping")
+			return false
+		}
+		return true
+	}
 	// Only reconsider an upgrade after a successful watch. A resync from
 	// cache, a failed watch or a stale fallback doesn't qualify.
+	var nextCheckpoint time.Time
+	var checkpointError string
 	nextUpgrade := time.Now().Add(30 * time.Second)
 	upgrade := func() bool {
 		if a.cfg.UpgradeIdle == nil || high == 0 || high < floor || time.Now().Before(nextUpgrade) {
@@ -617,7 +633,12 @@ func (a *Agent) watch(ctx, runs context.Context) {
 			// then ask for a nonblocking full view, even on a quiet cluster.
 			index = 0
 			if err == nil {
-				floor = max(floor, w.Index)
+				if w.Index > floor {
+					floor = w.Index
+					if !forward(floor) {
+						return
+					}
+				}
 				continue
 			}
 		}
@@ -704,7 +725,22 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		if leader && index != 0 {
 			confirmed = asked // charge retries and decoding to the timeout
 		}
+		h := a.cfg.Handoff
+		if !forward(floor) || h != nil && h.BeforeSync != nil && confirmed.IsZero() {
+			return
+		}
 		refresh = a.syncFrom(runs, w.Objects, confirmed)
+		if h != nil && h.BeforeSync != nil && !time.Now().Before(nextCheckpoint) {
+			nextCheckpoint = time.Now().Add(5 * time.Second)
+			if err := a.checkpoint(ctx, &w, floor); err != nil {
+				if err.Error() != checkpointError {
+					checkpointError = err.Error()
+					a.cfg.Logf("rescue: checkpoint deferred: %v", err)
+				}
+			} else {
+				checkpointError = ""
+			}
+		}
 		if upgrade() {
 			return
 		}

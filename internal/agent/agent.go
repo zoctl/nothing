@@ -30,6 +30,7 @@ import (
 	"github.com/zoctl/nothing/internal/dns"
 	"github.com/zoctl/nothing/internal/ingress"
 	"github.com/zoctl/nothing/internal/node"
+	"github.com/zoctl/nothing/internal/privatefs"
 	"github.com/zoctl/nothing/internal/server"
 	"github.com/zoctl/nothing/internal/spec"
 )
@@ -553,11 +554,20 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 	if activated != nil {
 		defer activated.close()
 	}
-	return servePart(ctx, c, version, part, acceptTrial, nil, activated)
+	return servePart(ctx, c, version, part, acceptTrial, nil, activated, nil)
 }
 
-func servePart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff, activated *sockets) error {
+func servePart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff, activated *sockets, supervisor net.Listener) error {
 	control, supervise := part != "supervisor", part != "control"
+	// A rescue parent holds the lock and the callback listener across
+	// supervisor death. Other split supervisors must not sweep in the gap.
+	if !control && supervisor == nil {
+		lock, err := privatefs.LockDir(filepath.Dir(supervisorSocket), "supervisor")
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	logf := logger.Printf
 	if err := os.MkdirAll(c.DataDir, 0o711); err != nil {
@@ -728,7 +738,10 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 	var ln net.Listener
 	if !control {
 		handler = ag.Handler()
-		ln, err = listenSupervisor(supervisorSocket)
+		ln = supervisor
+		if ln == nil {
+			ln, err = listenSupervisor(supervisorSocket)
+		}
 	} else {
 		var local http.Handler
 		if supervise {

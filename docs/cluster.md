@@ -84,7 +84,8 @@ both units and, if configured, the [socket unit](#keep-dns-and-ingress-sockets-o
 Don't run another agent against the same data. Standalone `nothing agent`
 still runs both parts in one process. A supervisor stop
 withdraws readiness, then stops its runs; a supervisor crash can require
-cleanup and relaunch, not adoption of arbitrary orphan processes.
+cleanup and relaunch. [Rescue](#survive-one-supervisor-crash) can keep one
+known child through a fatal signal. It never adopts arbitrary orphans.
 
 On boot the first watch asks the leader. If it fails or takes over four
 seconds, only [offline services](objects.md#offline-services) can start
@@ -96,8 +97,8 @@ On Linux, set `requireEmptyCgroup: true` in `agent.yaml` to require a
 working cgroup v2 setup. Don't combine it with `cgroup: off`. Upgrade
 both parts before adding the key: older versions reject unknown fields.
 
-Except during a [trial](#try-a-supervisor-once) or in
-[handoff mode](#hand-off-one-running-service), the supervisor still tries to
+Except during a [trial](#try-a-supervisor-once), [handoff](#hand-off-one-running-service)
+or [rescue](#survive-one-supervisor-crash), the supervisor still tries to
 stop leftover runs on startup. After that
 sweep it requires `populated 0` in the node's `cgroup.events` before the
 first heartbeat, assignment watch or offline start. If the subtree is
@@ -274,6 +275,56 @@ adopts or signals an unknown task by name.
 Keep the node cordoned on failure. Check the journal,
 `ctr -n web-only tasks ls`, containers and cgroup before intervening.
 Don't start a second copy or assume the old process is fenced.
+
+## Survive one supervisor crash
+
+`-rescue web` protects one foreground `exec` Service if a fatal signal
+such as `SIGKILL` takes out the inner supervisor. The systemd main process
+stays alive as a Linux subreaper. It holds the private callback listener
+and the supervisor directory lock. The kernel makes it the workload's
+parent when the inner supervisor dies. It can then supervise the same PID,
+read the same log pipe and collect the exit status itself.
+
+Start on an empty, dedicated Linux node. Follow the [exec handoff](#hand-off-one-running-service)
+requirements, including non-root user and group, direct cgroup placement,
+full TLS credentials and `requireEmptyCgroup: true`. Use `runtimes: [exec]`,
+`dns: {listen: "off"}`, no ingress, no TCP routes and no socket activation.
+Use a kernel with `pidfd_open`, `waitid(P_PIDFD)` and procfs. Keep the
+package's `KillMode=mixed`. Start control first from the same installed
+binary. Use this supervisor drop-in instead of handoff, slots or idle upgrades:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/nothing agent -part supervisor -config /etc/nothing/agent.yaml -rescue web
+```
+
+Place the one Service, then `nothing node cordon NODE` and leave it
+cordoned, not drained. Check `journalctl -u nothing-supervisor` for
+`rescue: checkpoint for web pid` and compare the PID with the running
+process. The supervisor tries to checkpoint at most once per five seconds
+on full leader watches. It needs one ready instance, no other live or lost
+assignments, no pending reports and only that PID in the node's cgroup.
+An offline plan blocks startup. Never set `-rescue-child` yourself.
+
+The checkpoint lives only in the parent. It includes a kernel handle to
+the process and a duplicate pipe reader, not a saved PID file. Before
+reconciling a newer view the supervisor sends the parent the minimum
+index to require on takeover. The parent checks the installed and control
+binaries, config, CA and child identity. It then requires a fresh leader
+view with the same node UID and unchanged assignment and repeats the
+handoff checks before heartbeating. A checkpoint message doesn't guarantee
+those checks will pass. Deploying a different binary disables takeover.
+
+After `supervisor handoff: resumed`, check PID, logs, readiness and restart
+count. There's no second takeover. Schedule a drained restart to rearm it.
+A normal stop forwards `SIGTERM` and stops workloads. An exit by code,
+loss of the main process, a host restart or a failed check doesn't trigger
+adoption. As with handoff, a cold restart won't sweep surviving processes.
+Keep the node cordoned and inspect the journal and cgroup before cleanup.
+Don't remove the flag to force a restart. This isn't fencing. A full pipe
+can block the child, buffered log bytes can be lost and a last reader
+closing can cause `SIGPIPE`. Test on a disposable node first.
 
 ## Try a supervisor once
 

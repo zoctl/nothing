@@ -37,6 +37,20 @@ func TestSupervisorHandoffFlags(t *testing.T) {
 	}
 }
 
+func TestSupervisorRescueFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"-rescue", "web"}, {"-part", "control", "-rescue", "web"},
+		{"-part", "supervisor", "-rescue="}, {"-part", "supervisor", "-rescue-child"},
+		{"-part", "supervisor", "-rescue", "web", "-slots", "dir"},
+		{"-part", "supervisor", "-rescue", "web", "-handoff", "web"},
+		{"-part", "supervisor", "-rescue", "web", "-inherit", "3:4"},
+	} {
+		if err := dispatch(t.Context(), &bytes.Buffer{}, "agent", args); err == nil || !strings.Contains(err.Error(), "-rescue SERVICE") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
 func TestSupervisorSlotFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-slots", "dir"}, {"-part", "control", "-slots", "dir"},

@@ -17,17 +17,21 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-// Handoff is only for replacing a split supervisor in place, never for
-// finding a process after a crash. Replace returns only on failure.
+// Handoff transfers an owned child, never one found by scanning the host.
+// Replace either execs in place or sends a checkpoint to a live subreaper.
 type Handoff struct {
 	Service  string
 	Request  <-chan os.Signal
 	Replace  func(context.Context, Transfer) error
 	Incoming *Transfer
-	proc     string // tests supply a private proc tree
+	Rescue   bool
+	// BeforeSync raises the subreaper's minimum leader index before
+	// reconciling a newer view. Nil after the one takeover.
+	BeforeSync func(uint64) error
+	proc       string // tests supply a private proc tree
 }
 
-// Transfer crosses exec on a private descriptor. The new image gets the
+// Transfer crosses a private pipe or socket. The new image gets the
 // assignment from the leader, not from this record or a writable workdir.
 type Transfer struct {
 	Index, NodeUID   uint64
@@ -59,6 +63,10 @@ func (a *Agent) handoffView(ctx context.Context, floor uint64) (*supervisorView,
 	if err := a.inspectSupervisor(ctx, &v); err != nil {
 		return nil, err
 	}
+	return a.checkedHandoffView(&v, floor)
+}
+
+func (a *Agent) checkedHandoffView(v *supervisorView, floor uint64) (*supervisorView, error) {
 	if v.index < floor || v.node.Spec.Drain || !v.node.Status.Ready || len(v.live) != 1 {
 		return nil, errors.New("expected a current, ready cordoned node with one live assignment")
 	}
@@ -70,7 +78,7 @@ func (a *Agent) handoffView(ctx context.Context, floor uint64) (*supervisorView,
 		len(s.Tasks) != 1 || main.State != "running" || main.Started.IsZero() || len(main.SecretVersions) != 0 {
 		return nil, errors.New("expected one ready instance of the configured Service")
 	}
-	return &v, nil
+	return v, nil
 }
 
 // Read only: instance() would rewrite limits and leaf() would kill the run.
@@ -120,6 +128,29 @@ func (a *Agent) handoff(ctx context.Context, floor uint64) error {
 	if err != nil {
 		return err
 	}
+	return a.transferChild(ctx, v)
+}
+
+// The strict supervisor watch is already a full leader read. Don't make
+// a second request or interrupt a long poll to refresh a checkpoint.
+func (a *Agent) checkpoint(ctx context.Context, w *Watch, floor uint64) error {
+	if floor == 0 || !a.cfg.RequireEmptyCgroup || a.cg == nil || !a.noOfflinePlan() {
+		return errors.New("need a prior watch, required cgroups and no offline plan")
+	}
+	var view supervisorView
+	if err := a.supervisorObjects(ctx, w, &view); err != nil {
+		return err
+	}
+	v, err := a.checkedHandoffView(&view, floor)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return a.transferChild(ctx, v)
+}
+
+func (a *Agent) transferChild(ctx context.Context, v *supervisorView) error {
 	in := v.live[0]
 	seen := a.seen[seenKey{spec.KindNode, a.cfg.Name}]
 	a.mu.Lock()

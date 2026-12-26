@@ -1019,6 +1019,9 @@ labels on one ready node, not checksums, cluster health or a desired tag.
 check. With automatic upgrades off it reports `manual`, or `handoff` when
 [manual handoff](cluster.md#hand-off-one-running-service) is configured.
 That doesn't mean the running process qualifies for handoff.
+[One-shot crash recovery](cluster.md#survive-one-supervisor-crash) with
+`nothing agent -part supervisor -rescue SERVICE` reports `manual`, not
+`handoff`. Check the supervisor journal for checkpoints.
 Older nodes and standalone agents don't report that field. With
 [supervisor slots](cluster.md#try-a-supervisor-once), `INSTALLED` refers
 to the executing slot, not the launcher or a staged candidate. Check the

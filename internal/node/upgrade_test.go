@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -41,6 +42,52 @@ func TestHandoffHeartbeat(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRescueWatchFloor(t *testing.T) {
+	n, _ := handoffAssignment()
+	n.Version = 11
+	watches := 0
+	a := upgradeAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("bootstrap") != "1" {
+			t.Fatal("not leader")
+		}
+		watches++
+		switch watches {
+		case 1:
+			json.NewEncoder(w).Encode(Watch{Index: 10, Objects: []*spec.Object{n.Object()}})
+		case 2:
+			json.NewEncoder(w).Encode(Watch{Index: 13, Delta: true})
+		default:
+			t.Fatal("reconciled after failed floor transfer")
+		}
+	}))
+	a.cfg.UpgradeIdle = nil
+	var floors []uint64
+	a.cfg.Handoff = &Handoff{Service: "app", Rescue: true, BeforeSync: func(index uint64) error {
+		floors = append(floors, index)
+		if index == 13 {
+			return fmt.Errorf("parent unavailable")
+		}
+		if len(a.seen) != 0 {
+			t.Fatal("reconciled before floor transfer")
+		}
+		return nil
+	}}
+	if got := a.heartbeat().Status.IdleUpgrade; got != spec.UpgradeManual {
+		t.Fatal(got)
+	}
+	a.watch(t.Context(), t.Context())
+	if fmt.Sprint(floors) != "[11 13]" || len(a.seen) != 1 {
+		t.Fatalf("floors %v seen %d", floors, len(a.seen))
+	}
+	if err := os.WriteFile(filepath.Join(a.cfg.DataDir, "offline.json"), []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "offline plan") {
+		t.Fatalf("offline rescue: %v", err)
+	}
+}
+
 func TestUpgradeIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var watches, asks int

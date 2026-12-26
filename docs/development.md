@@ -65,6 +65,14 @@ leftovers, including a simulated task with no container. The tests don't
 exercise a real daemon or shim. Test those on a disposable Linux node
 before relying on a particular version of `ctr`.
 
+On Linux, `go test ./internal/agent ./internal/node -run Rescue` checks
+[one-shot rescue](cluster.md#survive-one-supervisor-crash). `TestRescueGuard`
+checks forwarding `SIGTERM`, then kills a subprocess supervisor and checks
+the reparented child, pidfd, log reader and latest watch floor. `TestRescueHandoff`
+uses a simulated cgroup and leader with a real shell. It checks refusal
+on an assignment change, then the same PID, logs, exit 17 and one restart.
+These tests don't use systemd, real placement or a live cluster.
+
 For exec, to use real placement and a user change instead of a simulated
 cgroup, run as root **only in a disposable Linux environment** with a
 writable cgroup v2 mount, `clone3`, `/bin/sh`, `mkfifo` and `nobody`:

@@ -63,7 +63,14 @@ func (a *Agent) inspectSupervisor(ctx context.Context, view *supervisorView) err
 		return errors.New("leader watch unavailable")
 	}
 	var w Watch
-	if json.Unmarshal(raw, &w) != nil || w.Index == 0 || w.Unchanged || w.Delta || len(w.Live) != 0 {
+	if json.Unmarshal(raw, &w) != nil {
+		return errors.New("invalid leader watch")
+	}
+	return a.supervisorObjects(ctx, &w, view)
+}
+
+func (a *Agent) supervisorObjects(ctx context.Context, w *Watch, view *supervisorView) error {
+	if w.Index == 0 || w.Unchanged || w.Delta || len(w.Live) != 0 {
 		return errors.New("expected a full leader watch")
 	}
 	view.index, view.floor = w.Index, w.Index
@@ -177,6 +184,9 @@ func (a *Agent) upgradeState() spec.IdleUpgrade {
 		return ""
 	}
 	if a.cfg.Handoff != nil {
+		if a.cfg.Handoff.Rescue {
+			return spec.UpgradeManual
+		}
 		return spec.UpgradeHandoff
 	}
 	if a.cfg.UpgradeIdle == nil {

@@ -137,7 +137,7 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 			})
 		})
 	}
-	return servePart(ctx, c, version, "supervisor", nil, h, activated)
+	return servePart(ctx, c, version, "supervisor", nil, h, activated, nil)
 }
 
 func handoffTarget(image *os.File, self os.FileInfo, version, control string, attached, sockets bool) (string, error) {
