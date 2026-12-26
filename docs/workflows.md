@@ -410,3 +410,57 @@ nothing commit-status -repo org/app -workflow build -require archive \
   uncertain result. There's no polling, deduplication or check for a newer
   run on the same SHA. Send updates in order: an old export can replace a
   newer status for that context.
+
+## Pull request previews
+
+Run a trusted HTTP image temporarily on a dedicated preview cluster. This
+is an operator command, not a hook. It doesn't look up a PR, build an
+image, check a Run or delete anything when the PR closes. Verify the
+image digest and its source before approving. Never give a build the
+cluster token or run untrusted contributions here: containerd uses host
+networking. A non-root user and resource limits aren't a sandbox.
+
+Upgrade all servers, workers and ingress supervisors first. Older versions
+can lose expiry information or route by name alone. Keep clocks in sync.
+Label dedicated Linux containerd workers `preview: web`. A matching Pool
+can grow to meet demand. Set up wildcard DNS, TLS and access control for
+`*.preview.example.com` outside nothing. Keep the domain separate from
+production cookies and restrict direct access to ingress and worker ports.
+
+```sh
+# Set image to registry.example.com/team/web@sha256:<64 lowercase hex digits>.
+nothing preview -app web -pr 42 -image "$image" -domain preview.example.com -ttl 2h
+```
+
+This prints a JSON plan offline. Use a lowercase app DNS label (up to 20
+characters), PR number 1 through 999999999, dotted domain and registry
+names without ports, and a lowercase repository path without a tag.
+`-ttl` defaults to 1h and accepts 1m through 24h. Review the Service,
+Route and lifetime. Check the target cluster separately: `approval` covers
+that plan, not the destination. To create it, use the cluster token over
+HTTPS and repeat with the digest from the plan:
+
+```sh
+nothing preview -app web -pr 42 -image "$image" -domain preview.example.com -ttl 2h \
+  -approve "$approval"
+```
+
+- The CLI sends one request to the first configured server. Check the
+  cluster before retrying an uncertain result. The digest isn't a secret
+  or a one-time code. It works again after cleanup.
+- The Service and Route share the name `pr-42-web-` plus the first 12
+  image digest characters. The Route serves `/` at `NAME.preview.example.com`.
+  Creation is atomic. It refuses occupied names, leftover Service instances
+  and existing Routes using that host or pointing to that Service. It
+  doesn't reserve the hostname against later changes by other operators.
+- The reply gives the name, shared UID and `previewUntil`, not readiness.
+  One replica runs as `65534:65534` with a dynamic `PORT`. Listen on that
+  port on the worker network. Readiness is TCP only. The Service reserves
+  250 millicores and 256 MiB, with caps of 500 millicores and 256 MiB where
+  enforced. Its partition stop delay is 1m.
+- The lifetime starts at creation, not readiness. You can't renew or apply
+  over the objects. For early cleanup check the UID, then delete the Route
+  and Service in that order. At expiry the leader removes them and requests
+  instance shutdown. Quorum, watch delays and clock skew can delay cleanup.
+  [Ingress](network.md#the-ingress) checks expiry locally. This isn't a
+  hard deadline on running processes or streams.

@@ -10,6 +10,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET /v1/auth/can-i` | [Check permissions](#check-permissions) for the supplied bearer over TLS |
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
+| `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | |

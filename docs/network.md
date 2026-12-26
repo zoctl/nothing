@@ -76,6 +76,12 @@ With `backendTLS: SECRET`, ingress checks the instance's certificate for
 `serverName` (by default `SERVICE.nothing`) under the Secret's `ca` and
 presents its `cert` and `key` if supplied. It never falls back to HTTP.
 
+A [PR preview](workflows.md#pull-request-previews) Route selects only
+instances with its creation UID. Other Routes skip preview instances. Even
+with a stale watch, an ingress that still has the Route returns 410 once
+its clock reaches `previewUntil`. It checks on entry and before retries,
+without cutting off requests already at a backend.
+
 ### Draining requests
 
 DNS and ingress stop selecting a Service instance as soon as each agent

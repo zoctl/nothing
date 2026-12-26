@@ -39,6 +39,8 @@ signed GitHub events. Both use a Workflow run token, not agent credentials.
 outputs by digest on the worker, without cluster access.
 [`nothing commit-status`](workflows.md#github-commit-status) previews a GitHub
 status from one exported Run and posts it only with the preview's approval digest.
+[`nothing preview`](workflows.md#pull-request-previews) plans an expiring Service
+and Route for a trusted image offline. Only `-approve DIGEST` creates them.
 
 `nothing edit service web` (or `nothing edit svc/web`) opens the live
 labels and spec as YAML. Set `NOTHING_EDITOR`, `VISUAL` or `EDITOR`, in

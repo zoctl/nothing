@@ -558,6 +558,9 @@ func (v *View) takesBack(node string) bool {
 // cache: a service scaled since its instances started would otherwise have
 // every one of them put into JSON on every pass.
 func (v *View) current(in *spec.Instance, s *spec.Service) bool {
+	if !s.PreviewUntil.IsZero() || in.Spec.PreviewUID != 0 {
+		return !s.PreviewUntil.IsZero() && in.Spec.PreviewUID == s.UID && s.UID != 0
+	}
 	if in.Spec.Generation == s.Generation {
 		return true
 	}

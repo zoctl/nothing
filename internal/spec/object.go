@@ -77,6 +77,8 @@ type Meta struct {
 	// running reconciler put the failed spec straight back.
 	GitCommit string `json:"gitCommit,omitempty"`
 	GitHold   bool   `json:"gitHold,omitempty"`
+	// Only the preview endpoint sets this, never labels or ordinary apply.
+	PreviewUntil time.Time `json:"previewUntil,omitzero"`
 	// UID is the store index the object was created at: an object deleted
 	// and made again under the same name has another.
 	UID uint64 `json:"uid,omitempty"`

@@ -58,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	write := func(h http.HandlerFunc) http.HandlerFunc { return s.onLeader(h) }
 	mux.HandleFunc("POST /v1/apply", write(s.handleApply))
 	mux.HandleFunc("POST /v1/apply-checked", write(s.handleApply))
+	mux.HandleFunc("POST "+PreviewPath, s.handlePreview)
 	mux.HandleFunc("GET /v1/objects/{kind}", s.read(s.handleList))
 	mux.HandleFunc("GET /v1/objects/{kind}/{name}", s.read(s.handleGet))
 	mux.HandleFunc("DELETE /v1/objects/{kind}/{name}", write(s.handleDelete))
@@ -340,6 +341,9 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		for _, o := range objs {
 			res := ApplyResult{Ref: o.Ref(), Action: "created"}
 			cur := s.store.Get(o.Kind, o.Name)
+			if cur != nil && !cur.PreviewUntil.IsZero() {
+				return nil, fmt.Errorf("%w: %s is a temporary preview", store.ErrConflict, o.Ref())
+			}
 			if onlyOver {
 				var have uint64
 				if cur != nil {

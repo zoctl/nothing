@@ -33,7 +33,7 @@ type View struct {
 	LeaderTerm  uint64    // pin decisions to the term that supplied Seen
 	// The leader supplies a recent response from every voter before maintenance.
 	HealthyVoters int
-	// Atomic couples maintenance assignments to the job cursor that issued them.
+	// Atomic couples dependent writes, including maintenance and preview cleanup.
 	Atomic bool
 
 	Services  map[string]*spec.Service
@@ -240,6 +240,7 @@ func Run(v *View) []store.Op {
 	if !v.namesHold() {
 		v.names = nil
 	}
+	expirePreviews(v)
 	nodes(v)
 	services(v)
 	jobs(v)
@@ -399,6 +400,11 @@ func (v *View) newInstance(ownerKind, ownerName string, gen uint64, ownerLabels 
 		Meta:   spec.Meta{Kind: spec.KindInstance, Name: name, Labels: labels, Owner: ownerKind + "/" + ownerName},
 		Spec:   spec.InstanceSpec{Node: node, Generation: gen, Template: *t, Ports: ports, Restart: spec.RestartAlways, Desired: spec.DesiredRun},
 		Status: spec.InstanceStatus{Phase: spec.PhasePending},
+	}
+	if ownerKind == spec.KindService {
+		if svc := v.Services[ownerName]; svc != nil && !svc.PreviewUntil.IsZero() {
+			in.Spec.PreviewUID = svc.UID
+		}
 	}
 	v.Instances[name] = in
 	v.byOwner, v.names = nil, nil

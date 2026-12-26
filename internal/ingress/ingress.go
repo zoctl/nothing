@@ -47,12 +47,13 @@ type Config struct {
 type route struct {
 	name, path string
 	pool
-	canary  *pool
-	percent uint64
-	turns   *splitTurns
-	gate    *routeGate
-	grpc    bool
-	timeout time.Duration
+	canary       *pool
+	percent      uint64
+	turns        *splitTurns
+	gate         *routeGate
+	grpc         bool
+	previewUntil time.Time
+	timeout      time.Duration
 }
 
 // Keep the Service choice independent of each pool's round robin. A shared
@@ -173,11 +174,12 @@ func (s *singleWrite) close() {
 // backend is what a route needs of an instance: every watch brings every
 // instance of the cluster, and most of one is its template.
 type backend struct {
-	identity spec.CanaryBackend
-	Node     string         `json:"node"`
-	Desired  string         `json:"desired"`
-	Ports    map[string]int `json:"ports"`
-	Template struct {
+	identity   spec.CanaryBackend
+	PreviewUID uint64         `json:"previewUID"`
+	Node       string         `json:"node"`
+	Desired    string         `json:"desired"`
+	Ports      map[string]int `json:"ports"`
+	Template   struct {
 		Ports []spec.Port `json:"ports"`
 	} `json:"template"`
 
@@ -297,6 +299,13 @@ func (r *Router) Update(objs []*spec.Object) {
 		staged := len(rt.Spec.CanarySteps) > 0 && service == rt.Spec.CanaryService
 		var set []spec.CanaryBackend
 		for _, in := range ins {
+			// Don't route by name alone across a delete and recreate, even
+			// if the watch spans both versions of the preview.
+			if !rt.PreviewUntil.IsZero() || in.PreviewUID != 0 {
+				if rt.PreviewUntil.IsZero() || rt.UID == 0 || rt.UID != in.PreviewUID {
+					continue
+				}
+			}
 			port := rt.Spec.Port
 			if port == "" && len(in.Template.Ports) > 0 {
 				port = in.Template.Ports[0].Name
@@ -349,6 +358,7 @@ func (r *Router) Update(objs []*spec.Object) {
 	gates := make(map[string]*routeGate)
 	for _, rt := range routes {
 		x := &route{name: rt.Name, path: rt.Spec.Path, pool: poolFor(rt, rt.Spec.Service), grpc: rt.Spec.GRPC}
+		x.previewUntil = rt.PreviewUntil
 		if l := rt.Spec.Limits; l != nil {
 			x.timeout = l.BackendTimeout.D()
 			if l.RequestsPerSecond > 0 || l.MaxInFlight > 0 {
@@ -479,6 +489,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "No service here.", http.StatusNotFound)
 		return
 	}
+	if !matched.previewUntil.IsZero() && !time.Now().Before(matched.previewUntil) {
+		http.Error(w, "Preview expired.", http.StatusGone)
+		return
+	}
 	if matched.grpc {
 		if req.ProtoMajor != 2 || req.Method != http.MethodPost {
 			http.Error(w, "gRPC requires HTTP/2 POST.", http.StatusBadRequest)
@@ -557,6 +571,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	start := next.Add(1)
 	attempt, waited := 0, false
 	for {
+		// Check again after buffering a slow request or backing off.
+		if !matched.previewUntil.IsZero() && !time.Now().Before(matched.previewUntil) {
+			http.Error(w, "Preview expired.", http.StatusGone)
+			return
+		}
 		if timer != nil && !time.Now().Before(expires) {
 			http.Error(w, "Backend timed out.", http.StatusGatewayTimeout)
 			return
