@@ -289,8 +289,9 @@ func TestDoctorDomain(t *testing.T) {
 func doctorDNSCluster() map[string]string {
 	r := doctorCluster()
 	r["/v1/objects/Node"] = strings.Replace(r["/v1/objects/Node"], `"address":"a:1"`, `"address":"a:1","ip":"10.0.0.12"`, 1)
-	r["/v1/objects/Service"] = `[{"kind":"Service","name":"pg","spec":{"replicas":1,"roles":{"primary":{"http":"/primary"}}},"status":{"replicas":1,"ready":1,"updated":1}}]`
-	r["/v1/objects/Instance"] = `[{"kind":"Instance","name":"pg-0","owner":"Service/pg","spec":{"node":"a","desired":"run"},"status":{"phase":"running","ready":true,"roles":["primary"]}}]`
+	// A scale-only generation change doesn't invalidate a matching role probe.
+	r["/v1/objects/Service"] = `[{"kind":"Service","name":"pg","uid":10,"generation":2,"spec":{"replicas":1,"roles":{"primary":{"http":"/primary"}}},"status":{"generation":2,"replicas":1,"ready":1,"updated":1}}]`
+	r["/v1/objects/Instance"] = `[{"kind":"Instance","name":"pg-0","uid":11,"owner":"Service/pg","spec":{"generation":1,"node":"a","desired":"run","template":{"roles":{"primary":{"http":"/primary"}}}},"status":{"phase":"running","ready":true,"roles":["primary"]}}]`
 	return r
 }
 
@@ -366,7 +367,11 @@ func TestDoctorDNSNoProbe(t *testing.T) {
 		{inst, `"node":"a"`, `"node":"missing"`, "no ready node"},
 		{inst, `"ready":true`, `"ready":false`, "missing or ambiguous"},
 		{inst, `"desired":"run"`, `"desired":"stop"`, "missing or ambiguous"},
-		{inst, "primary", "secondary", "missing or ambiguous"},
+		{inst, `["primary"]`, `["secondary"]`, "missing or ambiguous"},
+		{inst, `"uid":11`, `"uid":9`, "unconfirmed role holder"},
+		{inst, `/primary`, `/private-data`, "unconfirmed role holder"},
+		{inst, `"roles":{"primary":{"http":"/primary"}}`, `"roles":{}`, "unconfirmed role holder"},
+		{"/v1/objects/Node", `"version":"v1"`, `"version":"supervisor-only"`, "unconfirmed role holder"},
 		{inst, "pg-0", "primary", "missing or ambiguous"},
 		{inst, `[`, `[{"kind":"Instance","name":"pg-1","owner":"Service/pg","spec":{"node":"a","desired":"run"},"status":{"phase":"running","ready":true,"roles":["primary"]}},`, "missing or ambiguous"},
 	} {
@@ -374,6 +379,9 @@ func TestDoctorDNSNoProbe(t *testing.T) {
 		responses[tc.path] = strings.Replace(responses[tc.path], tc.from, tc.to, 1)
 		var out bytes.Buffer
 		err := doctorWithProbe(t.Context(), &out, diagnosticClient(t, responses), []string{role, resolver}, probe)
+		if strings.Contains(out.String()+fmt.Sprint(err), "private-data") {
+			t.Fatal("leaked probe path")
+		}
 		if err == nil || !strings.Contains(out.String(), tc.finding) {
 			t.Fatalf("want %s, got %s %v", tc.finding, &out, err)
 		}

@@ -1307,8 +1307,11 @@ runs by default.
 The expected address comes from the cluster, not DNS. The answering server
 must report `caught_up: true`, the Service must define the role and the
 [role holder](network.md#single-holder-roles) must be unambiguous and on a
-ready node with an IP. Otherwise `doctor` reports a finding without sending
-DNS queries. Two instances claiming the same role on one IP still fail.
+ready node with an IP. The claim must also pass the [role count checks](#check-role-counts)
+for one holder, even without `--role-count`. For example, a claim from a
+previous Service or an outdated probe can't establish the expected IP.
+Otherwise `doctor` reports a finding without sending DNS queries. Two
+instances claiming the same role on one IP still fail.
 
 The report shows the name, number of configured resolvers and number that
 returned just the expected address (`dns.name`, `dns.resolvers` and

@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/dns"
 	"github.com/zoctl/nothing/internal/spec"
 )
@@ -74,6 +76,13 @@ func (d doctorRole) check(ctx context.Context, r *doctorReport, caughtUp bool, n
 	n := nodes[holder]
 	if n == nil || !n.Status.Ready {
 		finding("role holder has no ready node")
+		return
+	}
+	// DNS checks name collisions, but its watch doesn't include the Service.
+	// Require one confirmed claim against the current Service as well.
+	want := diagnostic.RoleCount{Role: d.role, Ready: 1}
+	if !slices.Contains(diagnostic.RoleCounts(s, nodes, instances), want) {
+		finding("unconfirmed role holder")
 		return
 	}
 	ip, err := netip.ParseAddr(n.Status.IP)
