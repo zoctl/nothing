@@ -21,17 +21,23 @@ const StagePath = "/v1/stage"
 
 // StageRequest deliberately accepts no commands, paths or objects from a build.
 type StageRequest struct {
-	Action    string   `json:"action"`
-	Run       string   `json:"run"`
-	Commit    string   `json:"commit"`
-	Route     string   `json:"route"`
-	Host      string   `json:"host"`
-	Ingress   []string `json:"ingress,omitempty"`
-	Signature string   `json:"signature,omitempty"`
-	Approval  string   `json:"approval,omitempty"`
+	Action           string         `json:"action"`
+	Run              string         `json:"run"`
+	Commit           string         `json:"commit"`
+	Route            string         `json:"route"`
+	Host             string         `json:"host"`
+	Ingress          []string       `json:"ingress,omitempty"`
+	ProgressDeadline *spec.Duration `json:"progressDeadline,omitempty"`
+	Signature        string         `json:"signature,omitempty"`
+	Approval         string         `json:"approval,omitempty"`
 }
 
+const stageObservation = spec.Duration(2 * time.Minute)
+
 func (p StageRequest) Valid() bool {
+	if d := p.ProgressDeadline; d != nil && (p.Action != "attach" || *d <= 2*stageObservation) {
+		return false
+	}
 	if p.Signature != "" && stageSignature(p.Signature) == nil {
 		return false
 	}
@@ -97,10 +103,14 @@ func (p StagePlan) Traffic() ([]spec.CanaryStep, *spec.CanaryMetrics) {
 		return nil, nil
 	}
 	steps := []spec.CanaryStep{
-		{Weight: 5, Observe: spec.Duration(2 * time.Minute)},
-		{Weight: 100, Manual: true, Observe: spec.Duration(2 * time.Minute)},
+		{Weight: 5, Observe: stageObservation},
+		{Weight: 100, Manual: true, Observe: stageObservation},
 	}
-	return steps, &spec.CanaryMetrics{Ingress: p.Ingress, MinRequests: 100, MaxErrorPercent: 1, MaxP99: spec.Duration(500 * time.Millisecond)}
+	metrics := &spec.CanaryMetrics{Ingress: p.Ingress, MinRequests: 100, MaxErrorPercent: 1, MaxP99: spec.Duration(500 * time.Millisecond)}
+	if p.ProgressDeadline != nil {
+		metrics.ProgressDeadline = *p.ProgressDeadline
+	}
+	return steps, metrics
 }
 
 func (s *Server) handleStage(w http.ResponseWriter, r *http.Request) {

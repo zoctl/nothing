@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/server"
@@ -22,7 +23,8 @@ import (
 const stageUsage = `nothing stage statement -run build-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN FILE
   nothing stage publish -run build-N -commit SHA -route NAME -host ARTIFACTS -uid UID -generation WORKFLOW_GEN
                         -public-key BASE64 -signature BASE64 -dir ROOT FILE
-  nothing stage prepare|attach -run build-N -commit SHA -route NAME -host ARTIFACTS [-signature BASE64] [-ingress NODE,...] [-approve PLAN]`
+  nothing stage prepare|attach -run build-N -commit SHA -route NAME -host ARTIFACTS [-signature BASE64]
+                        [-ingress NODE,... [-progress-deadline 30m]] [-approve PLAN]`
 
 func stageCmd(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
 	usage := errors.New("usage: " + stageUsage)
@@ -75,6 +77,15 @@ func stageCmd(ctx context.Context, out io.Writer, args []string, client func(str
 			return usage
 		}
 		p.Ingress = strings.Split(v, ",")
+		return nil
+	})
+	fs.Func("progress-deadline", "time to complete both traffic checks and promotion", func(v string) error {
+		d, err := time.ParseDuration(v)
+		if err != nil || p.ProgressDeadline != nil {
+			return usage
+		}
+		deadline := spec.Duration(d)
+		p.ProgressDeadline = &deadline
 		return nil
 	})
 	fs.Func("approve", "apply this plan", once(&p.Approval))

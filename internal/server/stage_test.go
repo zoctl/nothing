@@ -93,6 +93,10 @@ func checkStageApproval(t *testing.T, signer *StageSigner, key ed25519.PrivateKe
 		}
 		return plan
 	}
+	deadline := spec.Duration(30 * time.Minute)
+	p.ProgressDeadline = &deadline
+	request(p, 400)
+	p.ProgressDeadline = nil
 	request(p, 409)
 	results(t, call(t, s, "POST", "/v1/apply", tok, `kind: Service
 name: primary
@@ -200,6 +204,13 @@ spec:
 			}
 		}
 		altered := p
+		if p.ProgressDeadline != nil {
+			altered.ProgressDeadline = nil
+			if w := call(t, follower, "POST", url, token, altered); w.Code != 403 {
+				t.Fatal("removed deadline from delegated attach", w.Code)
+			}
+			altered = p
+		}
 		altered.Host = "other.example.com"
 		if w := call(t, follower, "POST", url, token, altered); w.Code != 403 {
 			t.Fatal("changed request", w.Code)
@@ -236,22 +247,39 @@ spec:
 		prepared = write(p)
 	}
 	p.Action, p.Ingress = "attach", []string{"edge"}
+	short := spec.Duration(4 * time.Minute)
+	p.ProgressDeadline = &short
+	request(p, 400)
+	p.ProgressDeadline = nil
 	request(p, 409)
 	p.Approval = ""
 	if signer != nil {
 		unsigned := p
 		unsigned.Signature = ""
 		request(unsigned, 409)
+		p.ProgressDeadline = &deadline
 	}
 	p.Approval = request(p, 200).Approval
 	changed = p
+	other := spec.Duration(45 * time.Minute)
+	changed.ProgressDeadline = &other
+	request(changed, 409)
+	changed = p
 	changed.Ingress = []string{"other"}
 	request(changed, 409)
+	start := time.Now()
 	attached := write(p)
 	request(p, 409)
 	rt, err := spec.Decode[spec.RouteSpec, spec.RouteStatus](s.store.Get(spec.KindRoute, p.Route))
-	if err != nil || !attached.Applied || attached.Check != fmt.Sprintf("web/%d/2", rt.UID) || rt.Spec.CanaryService != prepared.Candidate || rt.Status.Canary.UID != prepared.CandidateUID || rt.Status.Primary != prepared.PrimaryRevision || rt.Status.Weight != 0 || rt.Status.Phase != "verifying" || rt.Spec.CanaryMetrics.Ingress[0] != "edge" || !rt.Spec.CanarySteps[1].Manual {
+	if err != nil || !attached.Applied || attached.Check != fmt.Sprintf("web/%d/2", rt.UID) || rt.Spec.CanaryService != prepared.Candidate || rt.Status.Canary.UID != prepared.CandidateUID || rt.Status.Primary != prepared.PrimaryRevision || rt.Status.Weight != 0 || rt.Spec.CanaryMetrics.Ingress[0] != "edge" || !rt.Spec.CanarySteps[1].Manual {
 		t.Fatal("wrong canary pins or gates", err, rt)
+	}
+	if p.ProgressDeadline == nil {
+		if rt.Status.Phase != "verifying" || !rt.Status.Deadline.IsZero() {
+			t.Fatal("unexpected deadline", rt.Status)
+		}
+	} else if rt.Status.Phase != "timed" || rt.Spec.CanaryMetrics.ProgressDeadline != deadline || rt.Status.Deadline.Before(start.Add(deadline.D())) || rt.Status.Deadline.After(time.Now().Add(deadline.D())) {
+		t.Fatal("did not arm deadline on approved attach", rt.Status)
 	}
 	if signer != nil {
 		var created, attached bool

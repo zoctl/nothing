@@ -13,7 +13,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET /v1/namespaces/{namespace}/objects/Service`, `/Service/{name}` | With the cluster token over HTTPS, list members with the usual selector and blocking query options or get one (404 for a nonmember). Unknown namespace returns 403. [Namespace administrators](#namespace-administrators) can make nonblocking reads only. |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
-| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
+| `POST /v1/stage` | Cluster token over HTTPS. [Stage a build](workflows.md#stage-a-build) with JSON `action` (`prepare` or `attach`), `run`, `commit`, `route`, `host` and, for attachment only, `ingress` (array) and optional `progressDeadline` (duration greater than `4m`). With `stageSigner`, include `signature` (standard padded base64 Ed25519 signature). Otherwise omit it. No query, 4 KiB maximum. Repeat with the plan's `approval` to write. Returns the plan with `applied` and, after attachment, the `check` revision. A blocked or stale plan returns 409. |
 | `POST /v1/stage/{deployment}` | [One signed stage action](workflows.md#delegate-a-signed-stage-action) over HTTPS with the cluster token or a named promoter. Use the preview's `deployment` and the same JSON with `signature` and `approval`. Requires `stageSigner`. A changed request returns 403. |
 | `POST /v1/preempt` | Cluster token over HTTPS. JSON `service` and `instance` preview [one stop](cli.md#manual-preemption). Repeat with the returned `approval` to request it. No query, 4 KiB maximum. Returns the plan with `requested` false or true, or 409 for a blocked or stale plan. |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
@@ -261,7 +261,9 @@ base64 encoding of the exact YAML file (up to 1 MiB decoded, 1398106 bytes
 on the wire). Its digest is lowercase SHA-256 of the decoded bytes. Stage
 takes up to 4096 bytes. Its path includes the lowercase SHA-256 of the approved
 request encoded as compact JSON in field order `action`, `run`, `commit`,
-`route`, `host`, `ingress` (omit if empty), `signature`, `approval`.
+`route`, `host`, `ingress` (omit if empty), `progressDeadline` (omit if
+unset, otherwise use Go duration formatting, e.g. `30m0s`), `signature`,
+`approval`.
 The server decodes and re-encodes the request before checking that digest.
 A follower forwards the credential over HTTPS. The leader verifies it again
 and checks expiry before appending to Raft. Expiry doesn't cancel an entry

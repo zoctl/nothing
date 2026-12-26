@@ -329,9 +329,9 @@ nothing stage prepare "$@"
 # Review serviceSpec, the digest and primary revision. Use this plan's approval.
 nothing stage prepare "$@" -approve PREPARE_PLAN
 # Check the new Service UID, logs and readiness before routing traffic.
-nothing stage attach "$@" -ingress edge1,edge2
+nothing stage attach "$@" -ingress edge1,edge2 -progress-deadline 30m
 # Check candidateUID against the prepare result. Review the Route and gates.
-nothing stage attach "$@" -ingress edge1,edge2 -approve ATTACH_PLAN
+nothing stage attach "$@" -ingress edge1,edge2 -progress-deadline 30m -approve ATTACH_PLAN
 ```
 
 Each approval lasts five minutes at most on the same leader. On conflict,
@@ -341,9 +341,18 @@ Route, not an immediate promotion. Once both pools and the listed ingresses
 are ready, the canary gets 5%. Review `nothing get routes` and [promote](cli.md#promote-a-route)
 with the displayed version for 100%. At each weight the [HTTP gate](network.md#check-http-traffic-before-promotion)
 needs two minutes and 100 canary requests, at most 1% errors and p99 at
-most 500ms. Too little traffic can hold even at 100%. Use `nothing canary
-check` with the exact `check` value returned by attach before finishing the
-Route. A rollback changes traffic, not data. Remove unused Services manually.
+most 500ms.
+
+`-progress-deadline` is optional and only for `attach`. It must exceed the
+four minutes of observation. The clock starts when the leader arms the
+approved Route, not at preview. Allow time for readiness, enough traffic and
+manual promotion. If the plan runs out of time, the leader [rolls traffic
+back](network.md#check-http-traffic-before-promotion) when the primary is
+ready. Without the flag, too little traffic can hold even at 100%.
+
+Use `nothing canary check` with the exact `check` value returned by attach
+before finishing the Route. A rollback changes traffic, not data. Remove
+unused Services manually.
 
 ### Require a signed package statement
 
@@ -449,7 +458,9 @@ change arguments, promote traffic or run `apply`. A signed prepare also
 expires on **any** Service write, including status, so deleting a candidate
 can't revive an old grant. On conflict review a fresh preview. After
 checking readiness, repeat with the `attach` preview, a new grant and the
-same `-ingress` list you reviewed. `tuning.audit` records `promoter/deployer`
+same `-ingress` list and `-progress-deadline` (if set) you reviewed. The
+attach approval and grant bind both, not the package signature.
+`tuning.audit` records `promoter/deployer`
 for both writes. The write requires both a current approval and an unexpired
 credential. `can-i` checks the credential, not the approval.
 

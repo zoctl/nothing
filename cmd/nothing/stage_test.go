@@ -58,7 +58,9 @@ func TestStageCommand(t *testing.T) {
 			plan.Applied = true
 			plan.Check = "web/8/2"
 		}
-		if tamper {
+		if tamper && p.ProgressDeadline != nil {
+			plan.CanaryMetrics.ProgressDeadline = 0
+		} else if tamper {
 			plan.CanarySteps[1].Manual = false
 		}
 		json.NewEncoder(w).Encode(plan)
@@ -72,6 +74,14 @@ func TestStageCommand(t *testing.T) {
 	if run() == nil || run("-ingress", "a,a") == nil || run("-ingress", "a,b", "-approve", "") == nil || calls != 0 {
 		t.Fatal("accepted invalid flags")
 	}
+	for _, v := range []string{"", "bad", "0s", "-1m", "4m"} {
+		if run("-ingress", "a,b", "-progress-deadline", v) == nil || calls != 0 {
+			t.Fatalf("accepted deadline %q", v)
+		}
+	}
+	if run("-ingress", "a,b", "-progress-deadline", "30m", "-progress-deadline", "45m") == nil || calls != 0 {
+		t.Fatal("accepted repeated deadline")
+	}
 	if err := run("-ingress", "a,b"); err != nil || !strings.Contains(out.String(), approval) {
 		t.Fatal("preview", err)
 	}
@@ -81,6 +91,13 @@ func TestStageCommand(t *testing.T) {
 	tamper = true
 	if run("-ingress", "a,b") == nil || out.Len() != 0 || calls != 3 {
 		t.Fatal("accepted missing promotion gate")
+	}
+	if run("-ingress", "a,b", "-progress-deadline", "30m") == nil || out.Len() != 0 || calls != 4 {
+		t.Fatal("accepted missing deadline")
+	}
+	tamper = false
+	if err := run("-ingress", "a,b", "-progress-deadline", "30m", "-approve", approval); err != nil || strings.Count(out.String(), `"30m0s"`) != 2 {
+		t.Fatal("timed attach", err)
 	}
 }
 
