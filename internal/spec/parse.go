@@ -580,6 +580,11 @@ func (s *ServiceSpec) validate() error {
 	if err := s.Template.validate(false); err != nil {
 		return err
 	}
+	switch s.PriorityClass {
+	case "", "high", "normal", "low":
+	default:
+		return errors.New("priorityClass must be high, normal or low")
+	}
 	if s.Resources.ReservesStorage() && (s.Stable || s.Offline) {
 		return errors.New("resources: disk and iops conflict with stable or offline")
 	}

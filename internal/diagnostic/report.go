@@ -282,6 +282,12 @@ func explain(v *ctrl.View, kind, name string) (Placement, error) {
 			r.Detail = "per-node fit, ignoring rollout and retry progress"
 		}
 		r.Nodes = v.ExplainPlacement(r.Object, t, every)
+		if kind == spec.KindService {
+			switch class := v.Services[name].Spec.PriorityClass; class {
+			case "high", "normal", "low":
+				r.Detail += "; priority class " + class
+			}
+		}
 		if len(r.Nodes) == 0 {
 			r.Detail += "; no nodes"
 		}

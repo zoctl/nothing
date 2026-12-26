@@ -96,7 +96,7 @@ func simulateLoss(base *View, lost []string) ([]ServiceLoss, *View) {
 		}
 	}
 	var losses []ServiceLoss
-	for _, name := range sorted(base.Services) {
+	for _, name := range base.serviceOrder() {
 		s := base.Services[name]
 		_, _, minReady := s.Spec.RolloutPolicy()
 		l := ServiceLoss{Name: name}

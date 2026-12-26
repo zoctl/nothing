@@ -219,11 +219,12 @@ type StopPolicy struct {
 // first node with Stable.
 type ServiceSpec struct {
 	Template
-	Replicas     *int     `json:"replicas,omitempty"`
-	MinAvailable int      `json:"minAvailable,omitempty"`
-	Every        bool     `json:"every,omitempty"`
-	Stable       bool     `json:"stable,omitempty"`
-	Rollout      *Rollout `json:"rollout,omitempty"`
+	PriorityClass string   `json:"priorityClass,omitempty"`
+	Replicas      *int     `json:"replicas,omitempty"`
+	MinAvailable  int      `json:"minAvailable,omitempty"`
+	Every         bool     `json:"every,omitempty"`
+	Stable        bool     `json:"stable,omitempty"`
+	Rollout       *Rollout `json:"rollout,omitempty"`
 }
 
 // Rollout replaces instances of an older generation: up to Surge extra

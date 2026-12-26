@@ -560,9 +560,10 @@ move the data. `fits` lists a node per replacement. `unplaced` gives the
 shortfall and why. Stable ordinals wait for their node. An `every` service
 doesn't need another copy elsewhere.
 
-The test places only the lost copies still needed, in service name order,
-using the scheduler's rules and reservations, not measured load. It assumes
-no new nodes, rollouts or job starts and doesn't predict startup or health.
+The test places only the lost copies still needed, in [Service priority
+order](objects.md#placement) with ties by name. It uses the scheduler's
+rules and reservations, not measured load. It assumes no new nodes,
+rollouts or job starts and doesn't predict startup or health.
 
 Add `--fail` for a preflight. After printing all scenarios it exits 1 if
 any would lose quorum, leave an affected service without a ready copy,

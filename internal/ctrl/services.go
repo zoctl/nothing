@@ -12,8 +12,33 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+// Service priority is a pass order, not a change to instance templates.
+// Pool packing and recovery must account for claims in the same order.
+func (v *View) serviceOrder() []string {
+	names := sorted(v.Services)
+	for _, name := range names {
+		if servicePriority(v.Services[name]) != 0 {
+			slices.SortStableFunc(names, func(a, b string) int {
+				return servicePriority(v.Services[b]) - servicePriority(v.Services[a])
+			})
+			break
+		}
+	}
+	return names
+}
+
+func servicePriority(s *spec.Service) int {
+	switch s.Spec.PriorityClass {
+	case "high":
+		return 1
+	case "low":
+		return -1
+	}
+	return 0
+}
+
 func services(v *View) {
-	for _, name := range sorted(v.Services) {
+	for _, name := range v.serviceOrder() {
 		s := v.Services[name]
 		var msg string
 		switch {

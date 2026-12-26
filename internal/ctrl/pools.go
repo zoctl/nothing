@@ -227,7 +227,7 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]map[string]bool, capacit
 			ts, owners = append(ts, t), append(owners, owner)
 		}
 	}
-	for _, name := range sorted(v.Services) {
+	for _, name := range v.serviceOrder() {
 		s := v.Services[name]
 		if s.Spec.Every || !unplaced(s.Status.Message) {
 			continue

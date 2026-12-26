@@ -11,6 +11,10 @@ node out of the idle count. Even after `drain` expires, the leader waits
 for the reservation to clear before removing it. Shrink operations where
 the cloud picks the machine wait for all reservations in that Pool.
 
+A Pool packs pending Service copies in [priority class order](objects.md#placement),
+then by name, before Jobs. Changing the order can change how many machines
+it requests. It doesn't override growth limits.
+
 Set `spec.node.disk` (MiB) and `spec.node.iops` (operations per second)
 to match the agent's [storage offers](objects.md#resources). The Pool packs
 requests against both totals. An omitted offer counts as zero.

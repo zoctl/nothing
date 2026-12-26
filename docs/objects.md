@@ -169,6 +169,16 @@ the same spec. Upgrade all servers before relying on the budget.
 
 ### Placement
 
+A Service can set `spec.priorityClass: high`, `normal` (the default) or
+`low`. Each pass processes Services in that order, then by name within a
+class, before Jobs. The first Service can claim room for all its pending
+copies, including rollout surge. This doesn't reserve capacity or guarantee
+progress: lower classes can wait indefinitely. A class change creates a
+generation but doesn't change the instance template or evict running work.
+The usual placement rules, budgets and rollout guards still apply. Upgrade
+all servers before using classes. `nothing explain service NAME` shows an
+explicit class.
+
 `spread: node` keeps replicas on different nodes. To keep them in different
 failure domains, set `placement: {failureDomain: rack}`. Use any node label
 key, for example `zone` or `powerFeed`. Each new replica needs a nonempty
