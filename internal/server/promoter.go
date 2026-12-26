@@ -129,20 +129,26 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 	}
 	parts := strings.SplitN(r.URL.Path, "/", 10)
 	var path string
+	var permission string
 	var maxBody int64
 	switch len(parts) {
 	case 4:
+		permission = "stage"
 		path = deploymentPath(parts[3])
 		maxBody = 4096
 	case 7:
 		if parts[2] == "workflows" {
+			permission = "run/" + parts[3]
 			path, _ = checkedWorkflowStart(parts[3], parts[5], parts[6])
 		} else {
+			permission = "promote/" + parts[3]
 			path = promotionTarget("route/" + parts[3] + "/" + parts[5] + "/" + parts[6])
 		}
 	case 8:
+		permission = "scale/" + parts[3] + "/" + parts[4]
 		path = ScalePath(strings.Join(parts[3:], "/"))
 	case 9:
+		permission = "rollback/" + strings.ToLower(parts[3]) + "/" + parts[4]
 		path = rollbackTarget(strings.ToLower(parts[3]) + "/" + parts[4] + "/" + strings.Join(parts[6:], "/"))
 	}
 	if path == "" || path != r.URL.Path || r.ContentLength < 0 || r.ContentLength > maxBody {
@@ -152,7 +158,7 @@ func promoterPolicy(r *http.Request, token, credential string, now int64) (grant
 	if name == "" {
 		return grant{}, invalid
 	}
-	return grant{promoter: promotionGrant{name, expires}}, nil
+	return grant{promoter: promotionGrant{name, expires}, permission: permission}, nil
 }
 
 func (g promotionGrant) bind(b *store.Batch) {

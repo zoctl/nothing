@@ -48,6 +48,7 @@ type Config struct {
 	// in Servers joins the running cluster through them.
 	Server            bool                  `json:"server"`
 	Namespaces        server.Namespaces     `json:"namespaces,omitempty"`
+	OperatorRolesFile string                `json:"operatorRolesFile,omitempty"`
 	StageSigner       *server.StageSigner   `json:"stageSigner,omitempty"`
 	WorkersFile       string                `json:"workersFile,omitempty"`
 	WorkerNetwork     *server.WorkerNetwork `json:"workerNetwork,omitempty"`
@@ -252,6 +253,9 @@ func (c *Config) fill() error {
 		return errors.New("token or tokenFile is required")
 	}
 	if err := c.Namespaces.Validate(c.Token, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
+		return err
+	}
+	if err := server.ValidateOperatorRoles(c.OperatorRolesFile, c.Token, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
 		return err
 	}
 	if err := c.StageSigner.Validate(c.Token, c.Server && c.TLS != nil && !c.TLS.Plain); err != nil {
@@ -577,6 +581,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers, WorkerKeysFile: c.WorkerKeysFile,
 			Namespaces:        c.Namespaces,
 			StageSigner:       c.StageSigner,
+			OperatorRolesFile: c.OperatorRolesFile,
 			WorkerNetwork:     c.WorkerNetwork,
 			PlainFallback:     plain,
 			BackupTokenSHA256: c.BackupTokenSHA256,

@@ -61,15 +61,15 @@ func testServers(t testing.TB, n int, scheme string, settings Config) (map[strin
 	for _, id := range peers {
 		s, err := New(Config{ID: id, Peers: peers, Dir: filepath.Join(dir, id), Token: tok, HTTP: &http.Client{Transport: m},
 			Scheme: scheme, RaftEvents: settings.RaftEvents, Audit: settings.Audit, Namespaces: settings.Namespaces,
-			StageSigner: settings.StageSigner,
-			Tick:        50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
+			StageSigner: settings.StageSigner, OperatorRolesFile: settings.OperatorRolesFile,
+			Tick: 50 * time.Millisecond, RaftHeartbeat: 20 * time.Millisecond, RaftElection: 150 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { s.Close() })
 		out[id] = s
 		m.mu.Lock()
-		m.h[id] = Auth(tok, s.Handler())
+		m.h[id] = s.Authenticated(s.Handler())
 		m.mu.Unlock()
 	}
 	return out, m
@@ -111,7 +111,7 @@ func call(t testing.TB, s *Server, method, path, auth string, body any) *httptes
 		req.Header.Set("Authorization", "Bearer "+auth)
 	}
 	rec := httptest.NewRecorder()
-	Auth(tok, s.Handler()).ServeHTTP(rec, req)
+	s.Authenticated(s.Handler()).ServeHTTP(rec, req)
 	return rec
 }
 

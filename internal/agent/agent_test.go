@@ -140,6 +140,19 @@ func TestNamespaces(t *testing.T) {
 	}
 }
 
+func TestOperatorRolesFile(t *testing.T) {
+	const base = "name: node1\nadvertise: a:1\nservers: [a:1]\ntoken: x\nserver: true\ntls: {ca: ca, cert: cert, key: key}\noperatorRolesFile: "
+	path := write(t, "roles", "role ops read/status\n")
+	if c, err := Parse([]byte(base + path)); err != nil || c.OperatorRolesFile != path {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{base + path + ".missing", base + write(t, "invalid", "role ops admin"), strings.Replace(base, "server: true", "server: false", 1) + path, strings.Replace(base, "cert: cert", "plain: true, cert: cert", 1) + path} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Fatal("accepted invalid operator roles")
+		}
+	}
+}
+
 func TestStageSigner(t *testing.T) {
 	pub, _, err := ed25519.GenerateKey(nil)
 	if err != nil {

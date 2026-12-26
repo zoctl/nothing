@@ -44,7 +44,7 @@ func TestWorkerKeys(t *testing.T) {
 		good + good, workerLines("a", "a"), strings.Replace(good, "bob", "unknown", 1),
 		strings.Replace(good, tokenHash("b"), "invalid", 1), good + "extra", strings.Replace(good, futureExpiry, "", 1),
 		strings.Replace(good, futureExpiry, "0001-01-01T00:00:00Z", 1), strings.Replace(good, futureExpiry, "2099-01-01T00:00:00.1Z", 1),
-		strings.Repeat(" ", maxWorkerKeys+1),
+		strings.Repeat(" ", maxPolicyBytes+1),
 	} {
 		replaceWorkerKeys(t, file, good)
 		w := c.load(file, ws)["alice"]

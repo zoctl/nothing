@@ -235,7 +235,10 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 The [check](api.md#check-permissions) doesn't read the object or run the
 operation. It checks permission, not existence, manifest validity, node
 address conflicts or leader readiness. During rotation servers can disagree.
-Set `NOTHING_ADDR` to one trusted server at a time to check each.
+Set `NOTHING_ADDR` to one trusted server at a time to check each. For
+named observers and promoters, the server checks both the token and any
+[operator role](cluster.md#operator-roles). Minting is offline and doesn't
+check the role.
 
 ## Delegate read access
 

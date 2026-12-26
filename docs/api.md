@@ -149,7 +149,10 @@ requests and unsupported checks get an HTTP error instead.
 Every credential can check its own scope, including those otherwise
 limited to one endpoint. This checks only the answering server's current
 policy. It never forwards the request, reads the object or grants access.
-The real request still has to pass all checks.
+The real request still has to pass all checks. If `operatorRolesFile` is
+set, named observers and promoters also need a current [role binding](cluster.md#operator-roles).
+A revoked or unbound token gets `false` here and HTTP 401 on the actual
+request. A policy change while planning a write can return 409.
 
 ## Named observers
 

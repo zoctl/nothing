@@ -19,7 +19,7 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-const maxWorkerKeys = 1 << 20
+const maxPolicyBytes = 1 << 20
 
 var errWorkerKeys = errors.New("workerKeysFile needs a private regular file up to 1 MiB with unique worker, digest and UTC expiry per line, plus Run name/UID for workspaceOnly workers")
 
@@ -63,7 +63,7 @@ type workerKeyCache struct {
 func (c *workerKeyCache) load(path string, placements Workers) Workers {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	data, ok := readWorkerKeys(path)
+	data, ok := readPrivatePolicy(path)
 	if ok && c.workers != nil && bytes.Equal(data, c.data) {
 		return c.workers
 	}
@@ -79,7 +79,7 @@ func (c *workerKeyCache) load(path string, placements Workers) Workers {
 	return c.workers
 }
 
-func readWorkerKeys(path string) ([]byte, bool) {
+func readPrivatePolicy(path string) ([]byte, bool) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, false
@@ -90,11 +90,11 @@ func readWorkerKeys(path string) ([]byte, bool) {
 	}
 	defer f.Close()
 	info, err = f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxWorkerKeys {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxPolicyBytes {
 		return nil, false
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxWorkerKeys+1))
-	return data, err == nil && len(data) <= maxWorkerKeys && int64(len(data)) == info.Size()
+	data, err := io.ReadAll(io.LimitReader(f, maxPolicyBytes+1))
+	return data, err == nil && len(data) <= maxPolicyBytes && int64(len(data)) == info.Size()
 }
 
 func parseWorkerKeys(data []byte, placements Workers) Workers {

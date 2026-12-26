@@ -86,7 +86,7 @@ func accessTarget(action, resource string) (string, string) {
 // here, outside all dispatch paths, including the direct worker and backup
 // handlers. A check must never run the operation or read the target object.
 func (s *Server) Authenticated(h http.Handler) http.Handler {
-	next := s.WithBackup(s.WithWorkers(Auth(s.cfg.Token, h)))
+	next := s.WithBackup(s.WithWorkers(authorize(s.operatorPolicy(), h)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != accessPath {
 			next.ServeHTTP(w, r)
@@ -133,7 +133,7 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 		name := s.workerName(target, token)
 		allowed = name != "" && s.workerOperation(target, name) != nil
 	default:
-		g, err := apiPolicy(s.cfg.Token)(target)
+		g, err := s.operatorPolicy()(target)
 		allowed = err == nil && (q.Get("action") != "scale" || s.allowsScale(path, g.promoter))
 	}
 	writeJSON(w, 0, map[string]bool{"allowed": allowed})

@@ -419,6 +419,59 @@ including each file unpacked from an archive. It fetches missing or damaged
 files from the original URL and retries until the checksum matches. Older
 archives without a list of unpacked files need one fresh download.
 
+## Operator roles
+
+To restrict or revoke [named observers](api.md#named-observers) and
+[named promoters](api.md#named-promoters), put the same private file on
+every server and set `operatorRolesFile: /etc/nothing/operators` in
+each server's config. Requires TLS without `plain` and a cluster token.
+Restart each server once. Servers without this setting still accept
+signed grants without checking roles. The file isn't in Raft or backups.
+Install it before joining or recovering a server.
+
+```text
+role watch read/status read/events read/upgrade/status
+role deploy read/canary/web promote/web rollback/service/web rollback/route/web
+role build run/build stage
+role resize scale/blue/web
+bind on-call watch 2026-01-01T00:00:00Z
+bind release deploy 2026-01-01T00:00:00Z
+bind ci build 2026-01-01T00:00:00Z
+bind oncall resize 2026-01-01T00:00:00Z
+```
+
+A role is a limit, not a credential. For example, `release` still needs
+an observer token for a specific canary revision and a separate promoter
+token for each reviewed step. Roles don't grant `apply`, Secret access,
+admin rights or access to the web console. The cluster token, legacy run
+and scrape tokens, workers and backups keep their separate permissions.
+
+- `role NAME PERMISSION ...` lists distinct permissions. The example uses
+  all forms except `read/metrics` and `read/targets`. Use literal object
+  names, not patterns. `scale/NAMESPACE/SERVICE` also requires a namespace
+  scaler binding. `stage` covers any independently signed staging plan,
+  but each token still authorizes just one exact request.
+- `bind ACTOR ROLE SINCE` assigns one role per actor. Role and actor names
+  are lower-case DNS labels up to 63 characters. Only tokens issued at or
+  after `SINCE` (UTC, whole seconds) work. To revoke all grants for an
+  actor, remove the binding. When reusing a name or expanding its role,
+  set the cutoff after the last old token's issue second and mint
+  fresh tokens. Otherwise old unexpired grants can work again.
+- `revoke DIGEST` blocks one token. Use the lowercase SHA-256 of the exact
+  bearer token without `Bearer ` or a trailing newline. Keep the digest
+  until expiry. Identical grants minted in the same second can be the
+  same token. Never put bearer tokens in this file.
+
+Use a regular file up to 1 MiB, mode `0600` in a private directory. An
+empty file denies all named grants. Missing, unreadable or invalid files
+prevent startup and deny named access at runtime. Replace the file by
+atomic rename on each server. Check [permissions](cli.md#check-permissions)
+on each one. A follower and leader can disagree during distribution.
+Servers read the file on each named request. The leader reads it again
+before proposing a write. A change observed before append invalidates a
+queued write, but revocation can't recall an admitted read or an already
+appended write.
+
 ## Service namespaces
 
 To share a replica budget across a fixed set of Services, configure every

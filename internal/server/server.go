@@ -40,6 +40,7 @@ type Config struct {
 	Workers           Workers // trusted placements, identical on every server
 	WorkerNetwork     *WorkerNetwork
 	WorkerKeysFile    string // optional, active credentials for those workers
+	OperatorRolesFile string
 	BackupTokenSHA256 string // optional, only for TLS checkpoint export
 
 	// HTTP carries Raft, forwarded writes and log requests to agents.
@@ -78,6 +79,7 @@ type Server struct {
 	seal        *sealer
 	export      sync.Mutex // at most one checkpoint in memory for download
 	workerKeys  workerKeyCache
+	operators   operatorCache
 	traffic     canaryTraffic
 	approvalKey [32]byte // approvals last at most one leader term, never across restarts
 
@@ -103,6 +105,9 @@ type Server struct {
 
 func New(cfg Config) (*Server, error) {
 	if err := cfg.Namespaces.Validate(cfg.Token, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
+		return nil, err
+	}
+	if err := ValidateOperatorRoles(cfg.OperatorRolesFile, cfg.Token, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
 		return nil, err
 	}
 	if err := cfg.StageSigner.Validate(cfg.Token, cfg.Scheme == "https" && !cfg.PlainFallback); err != nil {
@@ -266,9 +271,11 @@ func ScrapeToken(token string) string {
 }
 
 type grant struct {
-	observer string
-	promoter promotionGrant
-	runToken bool
+	observer   string
+	promoter   promotionGrant
+	permission string
+	roles      *operatorRoles
+	runToken   bool
 }
 
 // Keep the decision independent of dispatch. A scope check never needs to
@@ -289,7 +296,7 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 			if name == "" {
 				return grant{}, errors.New("invalid observer request")
 			}
-			return grant{observer: name}, nil
+			return grant{observer: name, permission: observerPermission(r.URL.Path)}, nil
 		}
 		got := []byte(auth)
 		if token == "" || subtle.ConstantTimeCompare(got, want) == 1 {
@@ -315,7 +322,10 @@ func (s *Server) adminBearer(r *http.Request) bool {
 // a workflow's run token, a named observer for selected TLS reads or a named
 // promoter for one TLS write. Workers and backups authenticate separately.
 func Auth(token string, h http.Handler) http.Handler {
-	check := apiPolicy(token)
+	return authorize(apiPolicy(token), h)
+}
+
+func authorize(check func(*http.Request) (grant, error), h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g, err := check(r)
 		if err != nil {
@@ -337,6 +347,9 @@ func Auth(token string, h http.Handler) http.Handler {
 		} else if g.promoter.name != "" {
 			// Followers must pass the credential on for leader verification.
 			ctx := context.WithValue(r.Context(), promotionKey{}, g.promoter)
+			if g.roles != nil {
+				ctx = context.WithValue(ctx, operatorKey{}, g.roles)
+			}
 			r = r.Clone(context.WithValue(ctx, auditActorKey{}, "promoter/"+g.promoter.name))
 			r.Header.Set("X-Nothing-By", "promoter "+g.promoter.name)
 			w.Header().Set("Cache-Control", "no-store")
@@ -388,6 +401,13 @@ func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, erro
 	check, err := s.quotaCheck(b, check)
 	if err != nil {
 		return nil, err
+	}
+	if _, delegated := ctx.Value(promotionKey{}).(promotionGrant); delegated && s.cfg.OperatorRolesFile != "" {
+		roles, _ := ctx.Value(operatorKey{}).(*operatorRoles)
+		check, err = s.operatorGuard(roles, check)
+		if err != nil {
+			return nil, err
+		}
 	}
 	v, err := s.raft.ApplyIf(ctx, store.Encode(b), check)
 	if err != nil {

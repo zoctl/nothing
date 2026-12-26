@@ -28,8 +28,7 @@ one before anything is made public. Only the latest release is fixed.
   versions. Events include object names (even Secrets), named approvers
   and, when recorded, Node assignments, maintenance targets, restart and
   stop categories, Raft terms and address-derived member IDs, not Secret
-  values. Anyone with the token can use that name until expiry.
-  There's no per-token revocation.
+  values. Anyone with the token can use that name until expiry or revocation.
 - A [named promoter](docs/api.md#named-promoters) can approve one Route
   step, [roll back](docs/cli.md#delegate-one-rollback) one Service or Route
   to a specific generation, [scale one Service](docs/cli.md#delegate-one-scale)
@@ -38,10 +37,13 @@ one before anything is made public. Only the latest release is fixed.
   Each grant names one action and version or plan. Review the
   spec first: a rollback can change traffic, and a Workflow can run code
   or use Secrets. The grant doesn't pin what a job fetches at runtime.
-  Anyone with the credential can try over TLS until the version changes
-  or the token expires (at most 15 minutes).
-  There's no per-token revocation. Use a different cluster token per cluster
-  and after disaster recovery so credentials can't cross clusters.
+  Anyone with the credential can try over TLS until the version changes,
+  the token expires (at most 15 minutes) or the grant is revoked.
+- [Operator roles](docs/cluster.md#operator-roles) restrict named observers
+  and promoters only. Without `operatorRolesFile` there's no per-token
+  revocation. With it, distribute revocations to every server, including
+  new and recovering ones. Use a different cluster token per cluster and
+  after disaster recovery so credentials can't cross clusters.
 - `stageSigner` requires an independent package signature on the staging
   endpoints, not on direct administrator writes. A signer must verify the
   source and package independently. Keep its private key outside the cluster
