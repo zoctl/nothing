@@ -739,6 +739,16 @@ func (s *ServiceSpec) validate() error {
 		if r := s.Resources; s.Placement.Strategy != "balanced" || r == nil || r.CPU == 0 && r.Memory == 0 && !r.ReservesStorage() {
 			return errors.New("rebalance requires placement.strategy balanced and a resource reservation")
 		}
+		if key := b.WhenHigh; key != "" {
+			if !slices.Contains(s.Placement.Avoid, key) {
+				return errors.New("rebalance.whenHigh must name a condition in placement.avoid")
+			}
+			r := s.Resources
+			if key == "cpuPressure" && r.CPU == 0 || key == "memoryPressure" && r.Memory == 0 ||
+				key == "diskPressure" && r.Disk == 0 || key == "ioPressure" && r.IOPS == 0 {
+				return errors.New("rebalance.whenHigh requires a reservation for the same resource")
+			}
+		}
 		if s.Every || s.Stable || s.Offline || len(s.Volumes) != 0 || len(s.Roles) != 0 || len(s.Placement.DomainKeys()) != 0 || surge < 1 {
 			return errors.New("rebalance requires fixed replicas and surge, without every, stable, offline, volumes, roles or failureDomain")
 		}

@@ -369,6 +369,28 @@ qualifies or the extra isn't ready after five minutes plus `minReady`, it
 cancels the extra once the originals are healthy. A spec change or replica
 loss hands the Service back to ordinary reconciliation.
 
+To require [node pressure](#node-pressure) as well as a reservation gain,
+upgrade all servers first. An older leader can move the copy on gain alone.
+
+```yaml
+placement: {strategy: balanced, avoid: [cpuPressure, memoryPressure]}
+resources: {cpu: 600}
+rebalance: {minGain: 10, whenHigh: cpuPressure}
+```
+
+The source must report `cpuPressure` high and the destination must report
+both conditions clear. The leader checks before starting the extra copy
+and again before retiring the original. If the source clears or stops
+reporting that condition, it cancels the surge once the originals are
+healthy. These are samples, not proof of sustained load or of which
+workload caused it. `whenHigh` applies only to reservation moves, not
+moves to preferred nodes, drains or ordinary replacements.
+
+Choose one condition in `placement.avoid` and reserve its resource:
+`cpuPressure` needs `cpu`, `memoryPressure` needs `memory`, `ioPressure`
+needs `iops` and `diskPressure` needs `disk`. Without `whenHigh`, source
+pressure doesn't affect the decision.
+
 ### Node pressure
 
 To keep new work off busy Linux nodes, first upgrade all servers. Older

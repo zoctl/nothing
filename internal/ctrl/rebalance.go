@@ -137,7 +137,13 @@ func (v *View) resourcePair(s *spec.Service, copies map[string][]*spec.Instance,
 			if len(copies[from]) <= len(copies[to]) || !schedulable(v.Nodes[from]) || !allowed(from, to) {
 				continue
 			}
-			g := moveGain(v.Nodes[from], n, on[from], dst, t.Resources)
+			// Check both when starting the surge and before retiring the
+			// original. fitsBeside requires a clear destination in both passes.
+			src := v.Nodes[from]
+			if key := s.Spec.Rebalance.WhenHigh; key != "" && src.Status.Pressure[key] != "high" {
+				continue
+			}
+			g := moveGain(src, n, on[from], dst, t.Resources)
 			// Allow for roundoff at an exact percentage-point boundary.
 			if g+1e-10 >= float64(s.Spec.Rebalance.MinGain) && g > gain {
 				best, target, gain = copies[from][0], to, g

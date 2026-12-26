@@ -118,6 +118,71 @@ spec:
 	}
 }
 
+func TestResourceMoveWhenHigh(t *testing.T) {
+	doc := strings.Replace(moveService, "minGain: 30", "minGain: 30, whenHigh: cpuPressure", 1)
+	for _, state := range []string{"high", "clear", "unknown", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			s := moveSim(t, doc)
+			s.tick(moveSettle)
+			if s.service("web").Status.Moving != "" {
+				t.Fatal("moved for reservation gain alone")
+			}
+			moveNode(s, "a", 1000, "unknown")
+			s.tick(time.Second)
+			if s.service("web").Status.Moving != "" {
+				t.Fatal("moved without a pressure reading")
+			}
+			moveNode(s, "a", 1000, "high")
+			moveNode(s, "b", 1500, "clear")
+			s.tick(time.Second)
+			if s.service("web").Status.Moving != "" {
+				t.Fatal("pressure bypassed minimum gain")
+			}
+			moveNode(s, "b", 2000, "clear")
+			s.tick(time.Second)
+			st := s.service("web").Status
+			if st.MovingFrom == "" || st.Moving == "" {
+				t.Fatal("no surge under pressure")
+			}
+			s.tick(time.Second)
+			s.cache = Cache{}
+			if state == "missing" {
+				v, _ := Load(s.st)
+				v.Nodes["a"].Status.Pressure = nil
+				s.write(store.Put(v.Nodes["a"].Object()))
+			} else {
+				moveNode(s, "a", 1000, state)
+			}
+			s.tick(10 * time.Second)
+			want := st.MovingFrom
+			if state == "high" {
+				want = st.Moving
+			}
+			if ins := s.instances("Service/web"); len(ins) != 1 || ins[0].Name != want || !spec.RolloutReady(s.service("web")) {
+				t.Fatalf("expected %s to survive, got %s", want, nodesOf(ins))
+			}
+		})
+	}
+}
+
+func TestResourceMovePressureReservation(t *testing.T) {
+	for _, tc := range []struct{ condition, resource string }{{"cpuPressure", "cpu"}, {"memoryPressure", "memory"}, {"diskPressure", "disk"}, {"ioPressure", "iops"}} {
+		doc := strings.NewReplacer("cpuPressure", tc.condition, "cpu: 600", tc.resource+": 600", "minGain: 30", "minGain: 30, whenHigh: "+tc.condition).Replace(moveService)
+		if _, err := spec.ParseYAML([]byte(doc)); err != nil {
+			t.Fatal(err)
+		}
+		other := "cpu"
+		if tc.resource == other {
+			other = "memory"
+		}
+		for _, bad := range []string{strings.Replace(doc, tc.resource+": 600", other+": 600", 1), strings.Replace(doc, ", avoid: ["+tc.condition+"]", "", 1)} {
+			if _, err := spec.ParseYAML([]byte(bad)); err == nil || !strings.Contains(err.Error(), "rebalance.whenHigh") {
+				t.Errorf("%s: %v", bad, err)
+			}
+		}
+	}
+}
+
 func TestResourceMoveWaitsForPlacement(t *testing.T) {
 	s := moveSim(t, moveService)
 	s.apply(`kind: Service

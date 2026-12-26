@@ -258,7 +258,8 @@ type ServiceSpec struct {
 // Rebalance opts a Service into moves based on reserved capacity instead
 // of instance counts. MinGain is a drop in percentage points.
 type Rebalance struct {
-	MinGain int `json:"minGain"`
+	MinGain  int    `json:"minGain"`
+	WhenHigh string `json:"whenHigh,omitempty"` // one placement.avoid condition on the source
 }
 
 // Rollout replaces instances of an older generation: up to Surge extra
