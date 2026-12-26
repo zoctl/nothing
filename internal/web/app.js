@@ -487,7 +487,7 @@ function detail(o) {
       extra += ` + <a href="#Service/${esc(p.canaryService)}">${esc(canaryLabel(o))}</a>`;
     if (p.canarySteps && s.generation === o.generation && s.reason)
       extra += `: ${esc(s.reason)}`;
-    if (["gated", "measuring"].includes(s.phase) && s.generation === o.generation && s.awaiting && Number.isSafeInteger(o.version))
+    if (canPromote(o))
       actions += btn("promote", `Promote to ${s.awaiting}%`);
   }
   if (k === "Instance")
@@ -513,9 +513,9 @@ function detail(o) {
   if (editable.includes(k) && !o.owner)
     actions +=
       btn("edit", "Edit") +
-      btn("history", "Revisions") +
+      btn("history", deployment(o) ? "Deployment timeline" : "Revisions") +
       btn("delete", "Delete", "bad");
-  if (o.labels?.gitset && ["Service", "Route", "Config", "Schedule", "Workflow"].includes(k)) {
+  if (gitManaged(o)) {
     if (state.gitset === o.labels.gitset) actions += btn("git-drift", "Git drift");
     const source = o.gitCommit ? `Commit <code>${esc(o.gitCommit)}</code>` : "No recorded commit";
     const hold = o.gitHold ? `<p class="warn">Rollback paused sync for this Git set. Review before resuming.</p>` : "";
@@ -1039,6 +1039,79 @@ async function showReport(title, path, render) {
   }
   button("Refresh", () => showReport(title, path, render));
 }
+const gitManaged = (o) => o.labels?.gitset && ["Service", "Route", "Config", "Schedule", "Workflow"].includes(o.kind);
+const deployment = (o) => o.kind === "Service" || o.kind === "Route";
+const validID = (v) => Number.isSafeInteger(v) && v > 0;
+function canPromote(o) {
+  const s = o.status || {};
+  return o.kind === "Route" && ["gated", "measuring"].includes(s.phase) &&
+    s.generation === o.generation && s.awaiting && validID(o.version);
+}
+function reviewPromotion(o) {
+  const { kind, name, version } = o, weight = o.status.awaiting;
+  modal(`Promote ${ref(o)} at version ${version}?`,
+    `Send ${esc(weight)}% of requests to ${esc(o.spec.canaryService)}. Later automatic steps can continue without confirmation.`);
+  ready(`Confirm ${weight}%`, () => ({ kind, name, action: "promote", version, weight }));
+}
+function timeline(o, events) {
+  const groups = new Map();
+  for (const e of events || []) {
+    // The event window can span several lifetimes or lead this detail read.
+    if (e.object !== ref(o) || e.uid !== String(o.uid) || BigInt(e.index) > BigInt(o.version)) continue;
+    if (!groups.has(e.generation)) groups.set(e.generation, []);
+    groups.get(e.generation).push(`<div class="row item"><strong>${esc(e.type)}${e.approver ? " by " + esc(e.approver) : ""}</strong>` +
+      `<small>${esc(date(e.time))} · Index ${esc(e.index)}</small></div>`);
+  }
+  const note = events ? "Newest first. Events for these revisions come from the last 1024 cluster events. Reads can lag." :
+    "Events unavailable. Showing retained specs only.";
+  const s = o.status || {}, g = s.guard;
+  const summary = [describe(o).join(" · ")];
+  if (o.kind === "Route" && s.generation === o.generation && s.reason) summary.push(s.reason);
+  if (o.kind === "Service") {
+    if (s.generation !== o.generation) summary.push("Waiting for status for this generation");
+    if (g?.uid === o.uid && (g.generation === o.generation || (g.generation + 1 === o.generation && g.result === "rolledBack")))
+      summary.push(`Guard for g${g.generation}: ${g.result || "watching until " + date(g.deadline)}`);
+  }
+  return summary.map((line) => `<p>${esc(line)}</p>`).join("") + `<p>${note}</p>` +
+    [o, ...(o.history || [])].map((h) => {
+      const rows = groups.get(String(h.generation));
+      return `<section><h2>g${esc(h.generation)}${h === o ? " · Current" : ""}</h2>` +
+        (rows ? rows.reverse().join("") : events ? "No matching events retained." : "") + fold("Spec", h.spec) + "</section>";
+    }).join("");
+}
+async function revisions(o) {
+  const key = ref(o), showEvents = deployment(o);
+  modal((showEvents ? "Deployment timeline" : "Revisions") + " · " + key, "Loading...");
+  const id = revision;
+  try {
+    const [current, events] = await Promise.all([
+      api("detail/" + key), showEvents ? api("events/" + key).catch(() => null) : null,
+    ]);
+    if (id !== revision) return;
+    const { kind, name, uid, version, generation } = current;
+    if (ref(current) !== key || o.uid !== uid || ![uid, version, generation].every(validID))
+      throw Error("Cannot confirm object identity. Reopen from the latest inventory.");
+    const history = current.history || [];
+    $("#fields").innerHTML = `<p>UID ${uid} · Version ${version} · g${generation}</p>` +
+      (showEvents ? timeline(current, events) : history.map((h) => fold("g" + h.generation + " · " + date(h.time), h.spec)).join("") || "No earlier specs");
+    if (canPromote(current)) button(`Promote to ${current.status.awaiting}%`, () => reviewPromotion(current));
+    for (const h of history) {
+      if (current.owner || current.previewUntil || !validID(h.generation) || h.generation >= generation) continue;
+      button("Review g" + h.generation, () => {
+        modal(`Roll back ${key} from g${generation} to the spec of g${h.generation}?`,
+          `<p>UID ${uid} · Version ${version}. This does not undo migrations or restore application data.</p>` +
+          (kind === "Route" ? "<p>Restoring a Route clears staged traffic approvals. Review where requests will go.</p>" : "") +
+          (gitManaged(current) ? "<p>Rollback pauses sync for this Git set.</p>" : "") +
+          fold("Current spec", current.spec) + fold("Restore this spec", h.spec, true));
+        ready("Roll back", () => ({ kind, name, uid, version, action: "rollback", generation: h.generation }));
+      });
+    }
+  } catch (e) {
+    if (id !== revision) return;
+    $("#fields").textContent = e.message;
+  }
+  button("Refresh", () => revisions(o));
+}
 async function action(a) {
   if (a === "simulate") return simulator();
   if (a === "git-drift") return showReport("Git drift", "git-drift", driftView);
@@ -1052,13 +1125,7 @@ async function action(a) {
   if (a === "explain") return showReport("Placement · " + name, "report/explain/" + name, placementView);
   if (a === "dependencies") return showReport("Dependencies · " + name, "report/dependencies/" + name, dependenciesView);
   if (a === "rotation") return showReport("Rotation · " + name, "report/rotation/" + name, rotationView);
-  if (a === "promote") {
-    const version = o.version, weight = o.status.awaiting;
-    modal(`Promote ${name} at version ${version}?`,
-      `Send ${esc(weight)}% of requests to ${esc(o.spec.canaryService)}. Later automatic steps can continue without confirmation.`);
-    ready(`Confirm ${weight}%`, () => ({ ...target, action: a, version, weight }));
-    return;
-  }
+  if (a === "promote" && canPromote(o)) return reviewPromotion(o);
   if (a === "logs") {
     $("#terminal").hidden = false;
     syncLogs();
@@ -1066,29 +1133,7 @@ async function action(a) {
     return;
   }
   if (a === "edit") return editor(o);
-  if (a === "history") {
-    modal("Revisions · " + name, "Loading");
-    const id = revision;
-    const current = await api("detail/" + name);
-    if (id !== revision) return;
-    $("#fields").innerHTML =
-      (current.history || [])
-        .map((h) => fold("g" + h.generation + " · " + date(h.time), h.spec))
-        .join("") || "No earlier specs";
-    for (const h of current.history || [])
-      button("Review g" + h.generation, () => {
-        modal(
-          "Roll back " + name + " to g" + h.generation + "?",
-          fold("Spec", h.spec, true),
-        );
-        ready("Roll back", () => ({
-          ...target,
-          action: "rollback",
-          generation: h.generation,
-        }));
-      });
-    return;
-  }
+  if (a === "history") return revisions(o);
   if (a === "node") {
     modal(
       "Scheduling · " + o.name,

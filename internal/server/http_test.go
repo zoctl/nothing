@@ -74,6 +74,72 @@ func TestRollbackDoesNotUndoConcurrentRollback(t *testing.T) {
 	}
 }
 
+func TestReviewedRollback(t *testing.T) {
+	ss, _ := cluster(t, 1)
+	s, _ := leader(t, ss)
+	const base = "/v1/objects/Config/app"
+	get := func() *spec.Object { return s.Store().Get(spec.KindConfig, "app") }
+	apply := func(value, label string) {
+		doc := fmt.Sprintf("kind: Config\nname: app\nlabels: {gitset: prod, team: %s}\nspec: {data: {version: %s}}\n", label, value)
+		results(t, call(t, s, "POST", "/v1/apply", tok, doc))
+	}
+	path := func(o *spec.Object, g int) string {
+		return fmt.Sprintf("%s/restore/%d/%d/%d", base, o.UID, o.Version, g)
+	}
+	post := func(p string, code int) {
+		t.Helper()
+		if r := call(t, s, "POST", p, tok, nil); r.Code != code {
+			t.Fatalf("%s: got %d, want %d", p, r.Code, code)
+		}
+	}
+	apply("old", "blue")
+	apply("new", "blue")
+	first := get()
+	post(path(first, 0), 400)
+	post(path(first, 1)+"?generation=2", 400)
+	post(path(first, 9), 404)
+	post("/v1/objects/Secret/app/restore/1/2/1", 400)
+	if call(t, s, "DELETE", base, tok, nil).Code != 200 {
+		t.Fatal("delete failed")
+	}
+	apply("other", "blue")
+	apply("replacement", "blue")
+	second := get()
+	post(path(first, 1), 409)
+	post(fmt.Sprintf("%s/restore/%d/%d/1", base, first.UID, second.Version), 409)
+	// A labels-only race keeps the generation but invalidates the review,
+	// including when applyFresh retries after planning the rollback.
+	s.beforeWrite = func() {
+		s.beforeWrite = nil
+		apply("replacement", "red")
+	}
+	post(path(second, 1), 409)
+	cur := get()
+	if cur.Generation != 2 || cur.Version == second.Version || !bytes.Equal(cur.Spec, second.Spec) {
+		t.Fatal("review applied over a race")
+	}
+	post(path(cur, 1), 200)
+	post(path(cur, 1), 409)
+	got := get()
+	if got.Generation != 3 || !got.GitHold || got.Labels["team"] != "red" || !bytes.Equal(got.Spec, cur.History[0].Spec) {
+		t.Fatal("wrong spec or metadata after restore")
+	}
+	post(path(got, 1), 409) // same spec, not a new deployment
+	events, _ := s.Store().ClusterEvents()
+	count := 0
+	for _, e := range events {
+		if e.Type == "manualRollback" {
+			count++
+			if e.UID != got.UID || e.Generation != 3 || e.Index != got.Version {
+				t.Fatal("wrong rollback event", e)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d rollback events", count)
+	}
+}
+
 func TestGuardedRollback(t *testing.T) {
 	ss, _ := cluster(t, 1)
 	s, _ := leader(t, ss)

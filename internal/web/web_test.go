@@ -223,6 +223,104 @@ assert.doesNotMatch(issue(split), /Canary Service not found/);
 `)
 }
 
+func TestDeploymentTimeline(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const current = {kind:"Route",name:"split",uid:11,version:42,generation:2,labels:{gitset:"prod"},
+  spec:{service:"web",canaryService:"next",canarySteps:[{}]},status:{phase:"gated",awaiting:50,weight:10,generation:2},
+  history:[{generation:1,spec:{service:"<old>"}}]};
+const event = {object:ref(current),uid:"11",generation:"2",index:"41",type:"canaryApproved",approver:"<ci>"};
+const rowsInWindow = [
+  {...event,uid:"1",type:"reused"}, {...event,object:"Service/web",type:"unrelated"},
+  {...event,generation:"1",type:"created"}, event,
+  {...event,index:"42",type:"canaryApprovalNeeded"}, {...event,index:"43",type:"later"},
+];
+assert.match(detail(current), /Deployment timeline/);
+const web = {kind:"Service",name:"web",uid:11,version:42,generation:2,spec:{},
+  status:{generation:1,guard:{uid:11,generation:1,result:"rolledBack"}}};
+assert.match(detail(web), /Deployment timeline/);
+assert.match(timeline(web,[{...event,object:"Service/web",type:"manualRollback",approver:""}]),/Waiting for status.*Guard for g1: rolledBack.*manualRollback/s);
+assert.match(timeline({...current,status:{...current.status,reason:"<hold>"}},[]),/&#60;hold&#62;/);
+assert.doesNotMatch(timeline({...current,generation:3,status:{...current.status,reason:"stale"}},[]),/stale/);
+assert.match(detail({kind:"Config",name:"test",spec:{}}), /Revisions/);
+const controls = new Map(), buttons = {replaceChildren(){controls.clear()}, append(b){controls.set(b.textContent,b)}};
+const fields = {}, title = {}, result = {}, location = {hash:"#Route/split"};
+document.querySelector = s => ({"#fields":fields,"#title":title,"#result":result,"#buttons":buttons})[s];
+document.createElement = () => ({});
+dialog.open = true;
+objects.set(ref(current), {...current, version:39});
+let completed = false;
+process.on("beforeExit", () => assert.ok(completed));
+(async () => {
+  let response = current, sent, unavailable = false;
+  api = async (path,body) => {
+    if (path === "detail/Route/split") return response;
+    if (path === "events/Route/split") {
+      if (unavailable) throw Error("private-error");
+      return rowsInWindow;
+    }
+    assert.equal(path,"change");
+    sent = body;
+    return {};
+  };
+  const click = label => controls.get(label).onclick();
+  await action("history");
+  assert.match(fields.innerHTML,/Version 42.*g2 · Current.*canaryApprovalNeeded.*canaryApproved by &#60;ci&#62;.*g1.*created.*&#60;old&#62;/s);
+  assert.doesNotMatch(fields.innerHTML,/reused|unrelated|later|<old>|<ci>/);
+  await click("Review g1");
+  assert.match(fields.innerHTML,/migrations.*pauses sync.*Current spec.*Restore this spec/s);
+  assert.equal(sent,undefined);
+  objects.get(ref(current)).version = 43;
+  await click("Roll back");
+  assert.deepEqual(sent,{action:"rollback",kind:"Route",name:"split",uid:11,version:42,generation:1});
+  unavailable = true;
+  await action("history");
+  assert.match(fields.innerHTML,/Events unavailable/);
+  assert.doesNotMatch(fields.innerHTML,/private-error/);
+  await click("Promote to 50%");
+  await click("Confirm 50%");
+  assert.deepEqual(sent,{action:"promote",kind:"Route",name:"split",version:42,weight:50});
+  for (const bad of [{uid:12},{version:2**53}]) {
+    response = {...current,...bad};
+    await action("history");
+    assert.deepEqual([...controls.keys()],["Refresh"]);
+  }
+  let finish;
+  api = async path => path.startsWith("events/") ? [] : new Promise(resolve => finish = resolve);
+  const stale = action("history");
+  modal("Other", "unchanged");
+  finish(current);
+  await stale;
+  assert.equal(fields.innerHTML,"unchanged");
+  assert.equal(controls.size,0);
+  completed = true;
+})().catch(err => {console.error(err); process.exitCode = 1});
+`)
+}
+
+func TestReviewedRollback(t *testing.T) {
+	a := change{Action: "rollback", Kind: "Service", Name: "web", UID: 11, Version: 42, Generation: 1}
+	if method, path, body, err := a.request(); err != nil || method != "POST" || path != "/v1/objects/Service/web/restore/11/42/1" || body != nil {
+		t.Fatal(method, path, err)
+	}
+	for i := range 4 {
+		b := a
+		switch i {
+		case 0:
+			b.UID = 0
+		case 1:
+			b.Version = 0
+		case 2:
+			b.Generation = 0
+		case 3:
+			b.Kind = "Secret"
+		}
+		if _, _, _, err := b.request(); err == nil {
+			t.Fatal("accepted", b)
+		}
+	}
+}
+
 func TestCanaryPromotion(t *testing.T) {
 	a := change{Kind: "Route", Name: "split", Action: "promote", Version: 41, Weight: 100}
 	method, path, body, err := a.request()

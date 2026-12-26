@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -246,7 +245,7 @@ func respond(w http.ResponseWriter, data any, err error) {
 type change struct {
 	Action, Kind, Name, Document, Job, Key string
 	Generation                             uint64
-	Version                                uint64
+	UID, Version                           uint64
 	Weight                                 int
 	Node                                   spec.NodeSpec
 	Inputs                                 map[string]string
@@ -283,7 +282,10 @@ func (a change) request() (string, string, any, error) {
 		case "delete":
 			return "DELETE", p, nil, nil
 		case "rollback":
-			return "POST", p + "/rollback?generation=" + strconv.FormatUint(a.Generation, 10), nil, nil
+			if a.UID == 0 || a.Version == 0 || a.Generation == 0 {
+				return "", "", nil, invalid
+			}
+			return "POST", fmt.Sprintf("%s/restore/%d/%d/%d", p, a.UID, a.Version, a.Generation), nil, nil
 		}
 	}
 	switch k + "/" + a.Action {

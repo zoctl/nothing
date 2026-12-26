@@ -37,7 +37,7 @@ func (r *eventRing) add(e ClusterEvent) {
 	case "created", "deleted", "spec", "status", "ready", "notReady", "restarted", "pressureChanged",
 		"preemptionRequested",
 		"canaryStep", "canaryApprovalNeeded", "canaryApproved", "canaryPromoted", "canaryRolledBack",
-		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack",
+		"rolloutStarted", "rolloutReady", "rolloutIncomplete", "rolledBack", "manualRollback",
 		spec.PhasePending, spec.PhaseRunning, spec.PhaseSucceeded, spec.PhaseFailed,
 		spec.PhaseStopped, spec.PhaseLost, spec.JobCancelled:
 	default:
@@ -72,13 +72,13 @@ func (s *Store) ClusterEvents() ([]ClusterEvent, uint64) {
 	return s.events.list(), s.index
 }
 
-func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Object, approver string) {
+func (r *eventRing) record(index uint64, b *Batch, before, after *spec.Object) {
 	o := after
 	if o == nil {
 		o = before
 	}
 	emit := func(typ string) {
-		r.add(ClusterEvent{Index: index, Time: at, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ, Approver: approver})
+		r.add(ClusterEvent{Index: index, Time: b.Time, Object: o.Ref(), UID: o.UID, Generation: o.Generation, Type: typ, Approver: b.Approver})
 	}
 	switch {
 	case before == nil:
@@ -89,6 +89,9 @@ func (r *eventRing) record(index uint64, at time.Time, before, after *spec.Objec
 		return
 	case before.Generation != after.Generation:
 		emit("spec")
+		if b.ManualRollback && historyKinds[o.Kind] {
+			emit("manualRollback")
+		}
 		if o.Kind == spec.KindInstance {
 			var in struct{ Desired, Reason string }
 			if json.Unmarshal(o.Spec, &in) == nil && in.Desired == spec.DesiredStop && strings.HasPrefix(in.Reason, "preempted for Service/") {

@@ -29,6 +29,7 @@ import (
 //	GET    /v1/objects/{kind}/{name}         ?reveal=1 shows a Secret's values
 //	DELETE /v1/objects/{kind}/{name}
 //	POST   /v1/objects/{kind}/{name}/rollback?generation=N (the one before when empty)
+//	POST   /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}  a reviewed rollback
 //	POST   /v1/nodes/{name}/spec             {"unschedulable":true,"drain":true}
 //	POST   /v1/nodes/{name}/gc               ?dry=1&older=24h: the node's gc, now (node.GCReport)
 //	POST   /v1/nodes/{name}/heartbeat        agents
@@ -66,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback", write(s.handleRollback))
 	mux.HandleFunc("POST /v1/routes/{name}/promote/{version}/{weight}", write(s.handlePromote))
 	// A distinct path makes older servers reject a conditional rollback.
+	mux.HandleFunc("POST /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}", write(s.handleRollback))
 	mux.HandleFunc("POST /v1/objects/{kind}/{name}/rollback/{uid}/{over}", write(s.handleRollback))
 	mux.HandleFunc("POST /v1/nodes/{name}/spec", write(s.handleNodeSpec))
 	mux.HandleFunc("POST /v1/nodes/{name}/gc", s.read(s.handleNodeGC))
@@ -643,19 +645,37 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	requested, err := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
-	if err != nil && r.URL.Query().Has("generation") {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid rollback generation"))
-		return
+	target := r.PathValue("generation")
+	reviewed := target != ""
+	if reviewed {
+		if r.URL.RawQuery != "" || kind == spec.KindSecret || !slices.Contains(spec.Applied, kind) {
+			writeErr(w, http.StatusBadRequest, errors.New("expected a non-Secret applied object and no query"))
+			return
+		}
+	} else {
+		target = r.URL.Query().Get("generation")
+	}
+	var requested uint64
+	if reviewed || r.URL.Query().Has("generation") {
+		n, err := strconv.ParseUint(target, 10, 64)
+		if err != nil || (reviewed && n == 0) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid rollback generation"))
+			return
+		}
+		requested = n
 	}
 	var sourceUID, sourceGeneration uint64
 	var out ApplyResult
 	missing := false
-	err = s.applyFresh(r.Context(), func() (*store.Batch, error) {
+	err := s.applyFresh(r.Context(), func() (*store.Batch, error) {
 		cur := s.store.Get(kind, r.PathValue("name"))
 		if cur == nil {
 			missing = true
 			return nil, fmt.Errorf("no %s %q", kind, r.PathValue("name"))
+		}
+		if reviewed && (cur.Owner != "" || !cur.PreviewUntil.IsZero() ||
+			r.PathValue("uid") != strconv.FormatUint(cur.UID, 10) || r.PathValue("version") != strconv.FormatUint(cur.Version, 10)) {
+			return nil, fmt.Errorf("%w: reopen revisions and review this object again", store.ErrConflict)
 		}
 		// A concurrent rollback must not make this request undo it on retry.
 		if sourceGeneration == 0 {
@@ -695,6 +715,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		}
 		o := cur.Clone()
 		o.Spec, o.Status, o.History = rev.Spec, nil, nil
+		if reviewed && s.sameSpec(cur, o) {
+			return nil, fmt.Errorf("%w: selected spec already current", store.ErrConflict)
+		}
 		holdGit(o)
 		if kind == spec.KindRoute {
 			o.Status = json.RawMessage(`{}`) // restoring a plan never authorizes traffic
@@ -702,7 +725,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		out = ApplyResult{Ref: o.Ref(), Action: "changed", Generation: cur.Generation + 1}
 		op := store.Put(o).IfVersion(cur.Version)
 		op.UID, op.IfRollout = cur.UID, read
-		return &store.Batch{Ops: []store.Op{op}}, nil
+		return &store.Batch{Ops: []store.Op{op}, ManualRollback: r.PathValue("over") == ""}, nil
 	})
 	if err != nil {
 		code := errCode(err)

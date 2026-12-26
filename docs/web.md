@@ -194,12 +194,40 @@ The reads can lag or span changes. This isn't an approval or a check that
 an apply would succeed. Run [`nothing sync --preview`](cli.md#git-sync)
 against the same checkout and review the commit before approving it.
 
+## Deployment timeline
+
+Open a Service or Route and choose Deployment timeline. It groups recent
+[events](api.md#cluster-events) by generation, newest first, for the current
+spec and up to ten earlier ones. Expand Spec to see the desired workload or
+routing rules, not proof of what ran or served traffic. The summary shows
+the latest reported counts and rollout guard for a Service, or the traffic
+split and any hold or rollback reason for a Route. Use Promote to review
+and approve a pending manual traffic step.
+
+The object and events are separate reads. Refresh updates both. Only events
+for this UID up to the displayed version count, even if the name was reused.
+Events can lag or fall out of the last 1024 cluster events. A missing event
+doesn't mean a change didn't happen. Revisions are still available when the
+event read fails.
+
+Use Review gN to compare generation N's spec with the current
+one before choosing Roll back. Other editable kinds have the same controls
+under Revisions. Upgrade servers and `nothing web` first. The console
+requires the UID and version you reviewed, even for a status-only change.
+It doesn't retry on an older server's unchecked endpoint. On conflict,
+reopen the object and review it again.
+
+Rollback applies the retained spec as a new generation. It keeps current
+labels, pauses sync for Git-managed objects and clears staged Route approvals.
+It doesn't restart a Service's rollout guard, reverse migrations or restore
+application data. Check health and traffic after the change.
+
 ## Make changes
 
 Create or edit one Service, Job, Workflow, Schedule, Route, Config or Pool
 as JSON or YAML. Preview runs a dry apply. Apply checks the generation
-again. If someone else changed the spec, reopen the editor. Revisions
-shows previous specs for rollback. Delete requires typing the name.
+again. If someone else changed the spec, reopen the editor. Delete
+requires typing the name.
 Changes are live, not edits to files in source control. A failed write
 isn't replayed on another server. Inspect the result before retrying.
 

@@ -14,7 +14,8 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/preempt` | Cluster token over HTTPS. JSON `service` and `instance` preview [one stop](cli.md#manual-preemption). Repeat with the returned `approval` to request it. No query, 4 KiB maximum. Returns the plan with `requested` false or true, or 409 for a blocked or stale plan. |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
-| `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | |
+| `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | Restore a retained spec, by default the preceding one. Doesn't pin the object reviewed by the caller. |
+| `POST /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}` | [Reviewed rollback](web.md#deployment-timeline). No query or body. Pass the current UID and version and the **earlier** generation to restore. Only user-applied objects with revision history, not previews or generated objects. Returns 404 for a missing object or revision, 409 for a stale review or a spec already current. |
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
 | `POST /v1/schedules/{name}/run` | |
@@ -184,8 +185,10 @@ entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
 (`canaryStep`, `canaryApprovalNeeded`, `canaryApproved`, `canaryPromoted`,
 `canaryRolledBack`) and controller progress (`status`). Only a delegated
 `canaryApproved` event includes `approver`, the signed credential name.
-A guarded rollback records both `spec` and `rolledBack` at the
-new generation. Events use the batch timestamp and contain no specs,
+A leader's rollout guard records both `spec` and `rolledBack` at the
+new generation. A manual rollback that changes the spec records `spec`
+and `manualRollback` at the same index. Upgrade all servers to see the
+latter consistently. Events use the batch timestamp and contain no specs,
 labels, Secret values, outputs or status messages.
 
 ## Online snapshot
