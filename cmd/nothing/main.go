@@ -117,8 +117,10 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing observer mint [-ttl 15m] [-allow READ,...] NAME  delegate monitoring, events, upgrade or canary checks
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
-  nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume])
-               [-interval 1m] [-o json]  report or reconcile a Git set over HTTPS
+  ` + syncUsage + `
+                                         report or reconcile a Git set over HTTPS
+  ` + prUsage + `
+                                         review GitHub branch tips and open a draft pull request
   nothing upgrade status [-target VERSION [-node NAME ...]] [-o json]   show versions or check a target
   nothing doctor [--failure-domain LABEL] [-o json]
                  [` + roleUsage + `]
@@ -283,6 +285,8 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		return stageCmd(ctx, out, args, bearerClient)
 	case "preview":
 		return previewCmd(ctx, out, args, bearerClient)
+	case "pr":
+		return prCmd(ctx, out, args, nil)
 	case "commit-status":
 		return commitStatus(ctx, os.Stdin, out, args, nil)
 	case "artifact":
@@ -491,7 +495,7 @@ func webGit(repo, dir, set, github string) (*web.GitSource, error) {
 	if github != "" {
 		project, base, _ := strings.Cut(github, ":")
 		if !hookRepo.MatchString(project) || strings.HasSuffix(project, "/.") || strings.HasSuffix(project, "/..") ||
-			!validGitDir(base) || !validPushRef("refs/heads/"+base) || strings.HasPrefix(base, "refs/") || base == "HEAD" {
+			!gitBranch(base) {
 			return nil, errors.New("-git-github requires OWNER/REPO:BASE with a simple branch name")
 		}
 		links = &web.GitHubLinks{Repo: project, Base: base, Dir: dir}

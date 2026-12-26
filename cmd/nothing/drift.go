@@ -92,6 +92,14 @@ func drift(ctx context.Context, out io.Writer, c *api.Client, args []string) err
 func (s gitSource) run(ctx context.Context, out io.Writer, c *api.Client, mode gitMode) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	if mode.remote != nil {
+		dir, cleanup, err := mode.remote.snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		s.repo = dir
+	}
 	commit, objs, err := gitManifests(ctx, s.repo, s.dir)
 	if err != nil {
 		return err
@@ -175,6 +183,9 @@ func (s gitSource) run(ctx context.Context, out io.Writer, c *api.Client, mode g
 	// new manifests or reuse this approval on a different HEAD.
 	if head, err := manifestHead(ctx, s.repo); err != nil || head != commit {
 		return errors.New("cannot confirm approved HEAD after comparison")
+	}
+	if mode.remote != nil && !mode.remote.confirm(ctx, s.repo, commit) {
+		return errors.New("cannot confirm approved remote branch after comparison")
 	}
 	req.GitResume = mode.resume
 	if _, err := req.send(ctx, c, false); err != nil {

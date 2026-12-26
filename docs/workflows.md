@@ -476,8 +476,8 @@ This prints a JSON preview without contacting GitHub. Review `status`,
 repeat with `-approve` and the preview's `approval` digest. Use separate
 process environments: only the reader gets cluster credentials. Transfer
 one fresh export privately to the reporter as `run.json`. On the reporter,
-set `NOTHING_GITHUB_STATUS_TOKEN` and leave `NOTHING_TOKEN`, `NOTHING_RUN_TOKEN`
-and `NOTHING_HOOK_SECRET` unset:
+set `NOTHING_GITHUB_STATUS_TOKEN` and leave `NOTHING_TOKEN`, `NOTHING_RUN_TOKEN`,
+`NOTHING_HOOK_SECRET` and `NOTHING_GITHUB_PR_TOKEN` unset:
 
 ```sh
 nothing commit-status -repo org/app -workflow build -require archive \

@@ -140,7 +140,7 @@ func runCommitStatus(r *spec.WorkflowRun, job string) (githubStatus, error) {
 func (p statusPlan) post(ctx context.Context, transport http.RoundTripper) error {
 	token := os.Getenv("NOTHING_GITHUB_STATUS_TOKEN")
 	if !(strings.HasPrefix(token, "github_pat_") || strings.HasPrefix(token, "ghs_")) || strings.ContainsAny(token, " \t\r\n") ||
-		os.Getenv("NOTHING_TOKEN") != "" || os.Getenv("NOTHING_RUN_TOKEN") != "" || os.Getenv("NOTHING_HOOK_SECRET") != "" {
+		os.Getenv("NOTHING_GITHUB_PR_TOKEN") != "" || os.Getenv("NOTHING_TOKEN") != "" || os.Getenv("NOTHING_RUN_TOKEN") != "" || os.Getenv("NOTHING_HOOK_SECRET") != "" {
 		return errors.New("set NOTHING_GITHUB_STATUS_TOKEN to a fine-grained or installation token without cluster or hook credentials")
 	}
 	body, err := json.Marshal(p.Status)
@@ -156,10 +156,7 @@ func (p statusPlan) post(ctx context.Context, transport http.RoundTripper) error
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "nothing-commit-status")
-	if transport == nil {
-		transport = &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
-	}
-	client := http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := githubClient(transport)
 	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("GitHub status request failed; check the commit before retrying")
@@ -178,4 +175,11 @@ func (p statusPlan) post(ctx context.Context, transport http.RoundTripper) error
 		return errors.New("unexpected GitHub status reply; check the commit before retrying")
 	}
 	return nil
+}
+
+func githubClient(transport http.RoundTripper) *http.Client {
+	if transport == nil {
+		transport = &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
+	}
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }

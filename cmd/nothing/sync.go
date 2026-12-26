@@ -18,6 +18,8 @@ import (
 type gitMode struct {
 	sync, resume, json bool
 	interval           time.Duration
+	remote             *gitRemote
+	alerts             *gitAlerts
 }
 
 func syncCmd(ctx context.Context, out io.Writer, args []string) error {
@@ -41,20 +43,37 @@ func parseSync(args []string) (gitSource, gitMode, error) {
 	resume := fs.Bool("resume", false, "clear rollback holds on this one approved sync")
 	interval := fs.Duration("interval", 0, "wait between comparisons (10s to 24h)")
 	format := fs.String("o", "text", "text or json")
+	remote := fs.String("remote", "", "trusted HTTPS or SSH repository URL")
+	branch := fs.String("branch", "", "remote branch")
+	alerts := fs.Bool("alerts", false, "mark drift transitions in JSON preview reports")
 	err := fs.Parse(args)
 	// In particular, -preview=false must never turn a preview into a write.
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "preview" && !*preview || f.Name == "resume" && !*resume ||
+		if f.Name == "preview" && !*preview || f.Name == "resume" && !*resume || f.Name == "alerts" && !*alerts ||
+			f.Name == "remote" && *remote == "" || f.Name == "branch" && *branch == "" || f.Name == "repo" && *remote != "" ||
 			f.Name == "approve" && !spec.ValidGitID(src.approve) ||
 			f.Name == "interval" && (*interval < 10*time.Second || *interval > 24*time.Hour) {
 			err = errors.New("invalid option")
 		}
 	})
-	if err != nil || fs.NArg() != 0 || src.dir == "" || src.repo == "" || spec.ValidName(src.set, 50) != nil ||
-		*preview == (src.approve != "") || *resume && (*preview || *interval != 0) || *format != "text" && *format != "json" {
-		return gitSource{}, gitMode{}, errors.New("usage: nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume]) [-interval 10s..24h] [-o json]")
+	mode := gitMode{sync: true, resume: *resume, interval: *interval, json: *format == "json"}
+	if *alerts {
+		mode.alerts = &gitAlerts{}
+		if !*preview || !mode.json {
+			err = errors.New("alerts require JSON preview")
+		}
 	}
-	return src, gitMode{sync: true, resume: *resume, interval: *interval, json: *format == "json"}, nil
+	if *remote != "" || *branch != "" {
+		mode.remote = parseGitRemote(*remote, *branch)
+		if mode.remote == nil {
+			err = errors.New("invalid remote")
+		}
+	}
+	if err != nil || fs.NArg() != 0 || !validGitDir(src.dir) || src.repo == "" || spec.ValidName(src.set, 50) != nil ||
+		*preview == (src.approve != "") || *resume && (*preview || *interval != 0) || *format != "text" && *format != "json" {
+		return gitSource{}, gitMode{}, errors.New("usage: " + syncUsage)
+	}
+	return src, mode, nil
 }
 
 func (s gitSource) reconcile(ctx context.Context, out io.Writer, c *api.Client, mode gitMode) error {
@@ -67,7 +86,13 @@ func (s gitSource) reconcile(ctx context.Context, out io.Writer, c *api.Client, 
 	// Never overlap passes, reuse an inventory or retry an uncertain write
 	// on the next tick. Resolve HEAD again even for a pinned checkout.
 	for {
+		if mode.alerts != nil {
+			mode.alerts.reported = false
+		}
 		if err := s.run(ctx, out, c, mode); err != nil || mode.interval == 0 {
+			if err != nil && mode.alerts != nil && !mode.alerts.reported {
+				return (gitReport{Time: time.Now().UTC(), Set: s.set}).finish(out, mode, "failed", err)
+			}
 			return err
 		}
 		select {
@@ -78,12 +103,16 @@ func (s gitSource) reconcile(ctx context.Context, out io.Writer, c *api.Client, 
 	}
 }
 
+// Transition state belongs to a single preview loop, never to an approved writer.
+type gitAlerts struct{ drift, reported bool }
+
 // Reports contain references, never manifests, status messages or API errors.
 type gitReport struct {
 	Time    time.Time `json:"time"`
 	Set     string    `json:"gitset"`
 	Commit  string    `json:"commit"`
 	Result  string    `json:"result"`
+	Alert   string    `json:"alert,omitempty"`
 	Missing []string  `json:"missing,omitempty"`
 	Changed []string  `json:"changed,omitempty"`
 	Source  []string  `json:"sourceOnly,omitempty"`
@@ -95,6 +124,19 @@ func (r gitReport) count() int { return len(r.Missing) + len(r.Changed) + len(r.
 
 func (r gitReport) finish(out io.Writer, mode gitMode, result string, failure error) error {
 	r.Result = result
+	if a := mode.alerts; a != nil {
+		a.reported = true
+		switch {
+		case failure != nil:
+			r.Alert = result
+		case result == "preview" && !a.drift:
+			r.Alert = "drift"
+			a.drift = true
+		case result == "inSync" && a.drift:
+			r.Alert = "resolved"
+			a.drift = false
+		}
+	}
 	var err error
 	if mode.json {
 		err = json.NewEncoder(out).Encode(r)

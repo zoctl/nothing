@@ -42,6 +42,8 @@ func TestSync(t *testing.T) {
 		fail                bool
 	}{
 		{"report", "--preview -interval 1m", "preview", 2, 0, false},
+		{"remote", approve, "applied", 1, 1, false},
+		{"remote moved", approve, "", 1, 0, true},
 		{"unchanged", approve, "inSync", 1, 0, false},
 		{"paused", approve, "blocked", 1, 0, true},
 		{"resume", approve + " -resume", "applied", 1, 1, false},
@@ -55,6 +57,10 @@ func TestSync(t *testing.T) {
 			src, mode, err := parseSync(args)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.HasPrefix(tc.name, "remote") {
+				git("branch", "-f", "tracked", head)
+				mode.remote = &gitRemote{"file://" + repo, "tracked", "file"}
 			}
 			if mode.interval != 0 {
 				mode.interval = time.Millisecond
@@ -90,6 +96,9 @@ func TestSync(t *testing.T) {
 				}
 				if tc.name == "moved" {
 					git("commit", "--allow-empty", "-qm", "new HEAD")
+				}
+				if tc.name == "remote moved" && dry {
+					git("branch", "-f", "tracked", git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "new tip"))
 				}
 				if tc.name == "conflict" && !dry {
 					http.Error(w, "private-value", 409)

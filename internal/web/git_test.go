@@ -243,6 +243,7 @@ action("git-drift").then(() => {
   input.value = "work/scale-1.2";
   input.oninput();
   assert.match(output.innerHTML, /rel="noopener noreferrer" href="https:\/\/github\.com\/org\/project\/compare\/main\.\.\.work\/scale-1\.2\?expand=1"/);
+  assert.match(output.innerHTML, /nothing pr -repo org\/project -base main -at a{40} -head work\/scale-1\.2/);
   for (const bad of ["", "main", "HEAD", "refs/heads/x", "..", "fork:x", "x#y", "//evil", "x?y", "a.lock", "<x>", "x...y", "a".repeat(257)]) {
     input.value = bad;
     input.oninput();

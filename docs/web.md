@@ -309,7 +309,10 @@ live state and the console still has cluster root access.
    branch names like `deploy/web-2` (letters, digits, `_`, `-`, `.`, `/`).
 3. Enter the pushed branch in the report. Compare opens GitHub in a new
    tab. Verify both branches and the diff there before creating the PR.
-   GitHub compares current branch tips, not the commit pinned in the report.
+   The browser link compares current tips, not the commit in the report.
+   Alternatively, use the displayed [`nothing pr`](cli.md#open-a-draft-pr)
+   command on a separate machine to preview and approve a draft based on
+   this checkout's commit. Never put a GitHub token in the console.
 4. After merge, update the local checkout and review `nothing sync --preview`.
    Creating or merging the PR doesn't run sync.
 

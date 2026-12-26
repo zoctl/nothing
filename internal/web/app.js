@@ -1205,13 +1205,16 @@ function proposalView({ github, commit }) {
     '<label>Pushed branch <input id="topic" autocomplete="off" spellcheck="false" maxlength="256"></label>' +
     '<div id="compare" role="status"></div></section>';
 }
-function proposalLink({ repo, base }, topic) {
+function proposalLink({ repo, base }, topic, commit) {
   if (!topic) return "";
   if (topic === base || topic === "HEAD" || topic.startsWith("refs/") || topic.length > 256 ||
       topic.includes("..") || topic.endsWith(".") || topic.split("/").some(part =>
         !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part) || part.endsWith(".lock")))
     return "Enter a different branch using letters, digits, underscore, slash, dot or dash.";
-  return githubLink(repo, `compare/${base}...${topic}?expand=1`, `Compare ${topic} on GitHub`);
+  const link = githubLink(repo, `compare/${base}...${topic}?expand=1`, `Compare ${topic} on GitHub`);
+  if (!/^[0-9a-f]{40}$/.test(commit)) return link;
+  return link + `<p>Or preview a draft PR on a separate machine with GitHub access. The base must still match this checkout.</p>` +
+    `<code>nothing pr -repo ${esc(repo)} -base ${esc(base)} -at ${commit} -head ${esc(topic)}</code>`;
 }
 function driftView(r) {
   return (
@@ -1401,7 +1404,7 @@ async function action(a) {
   if (a === "git-drift") return showReport("Git drift", "git-drift", driftView, (data) => {
     if (!data.github) return;
     const input = $("#topic"), result = $("#compare");
-    input.oninput = () => { result.innerHTML = proposalLink(data.github, input.value); };
+    input.oninput = () => { result.innerHTML = proposalLink(data.github, input.value, data.commit); };
   });
   if (a === "capacity") return showReport("Capacity", "report/capacity", capacityView);
   if (a === "why-pending") return showReport("Pending work", "report/why-pending", pendingView);

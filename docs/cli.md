@@ -461,7 +461,7 @@ manage the same replica count from both Git and an autoscale timer.
 ## Git sync
 
 Use `sync` to record the approved revision or run periodic comparisons.
-It uses the [same checkout, inventory and limits](#git-drift) as `drift`.
+It defaults to the [same checkout, inventory and limits](#git-drift) as `drift`.
 Upgrade all servers first: older leaders can lose source and rollback
 metadata. Use verified HTTPS addresses and a cluster token even for
 preview, which calls the dry checked apply endpoint. A bad configured CA,
@@ -504,6 +504,57 @@ syncing the same spec doesn't restart that plan.
 `blocked` or `unconfirmed`. A hold, orphan, changed approval, failed read
 or write stops the loop with a nonzero exit. Early errors can have no
 report. Check live state before retrying an unconfirmed write.
+
+### Track a remote branch
+
+Use `-remote` and `-branch` together instead of `-repo`. For example:
+
+```sh
+nothing sync -remote ssh://git@git.example.com/ops/deploy.git -branch main \
+  -dir manifests -set prod -preview -interval 1m -o json -alerts
+```
+
+Use a trusted repository and a simple branch name, not a ref or tag. Each
+pass fetches the tip into a new private temporary directory without checking
+out files or following submodules. Budget disk and bandwidth for the whole
+shallow fetch, not just the manifest limits. The one-minute timeout includes
+Git. Use anonymous HTTPS without redirects or SSH with the default user or
+`git`. SSH uses the account's default keys and requires a known host key.
+Use a dedicated read-only deploy key. No agent, prompts, Git configuration,
+SSH config, URL passwords, query strings or local paths.
+
+Preview follows the branch. For a write, replace `-preview -alerts` with
+`-approve FULL_COMMIT_ID`. An approved writer checks the branch again
+before a write and stops on a different tip. Git and the cluster aren't
+locked together. A push during the write can't substitute new content.
+
+`-alerts` requires `-preview -o json`. Route lines with an `alert` field
+to your monitor. `drift` means the first difference, including source only,
+and `resolved` the first clean comparison after drift. State resets on
+restart. `blocked` and `failed` stop the loop. A failed pass can have an
+empty commit. Monitor process exit too: setup or output failures can leave
+no report. Nothing sends a notification outside stdout.
+
+### Open a draft PR
+
+On a separate machine use a fine-grained or installation token for that
+repository with Contents read and Pull requests write in `NOTHING_GITHUB_PR_TOKEN`.
+Leave cluster, run, hook and status credentials unset. Push a topic branch
+in the same repository. Use the base commit from [Git drift](web.md#propose-a-change-on-github):
+
+```sh
+nothing pr -repo org/deploy -base main -at BASE_SHA -head work/web
+# Review both SHAs, their diff and the draft fields before approving.
+nothing pr -repo org/deploy -base main -at BASE_SHA -head work/web -approve DIGEST
+```
+
+Both commands read branch tips from api.github.com. Only approval creates
+a draft. The digest covers the repository, draft and both full SHA-1 IDs.
+GitHub takes branch names, so a push can race creation. The command checks
+the resulting tips and reports a mismatch, but the draft can still exist.
+Inspect GitHub before retrying. Protect both branches and review the final
+diff before merging. No merge, push, cluster write or sync runs here.
+
 ## Guard a rollout
 
 After applying a fixed-replica Service, run `nothing guard -generation 4 web`

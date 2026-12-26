@@ -48,7 +48,7 @@ func TestCommitStatusMapping(t *testing.T) {
 
 func TestCommitStatus(t *testing.T) {
 	const token = "github_pat_fixture"
-	for _, k := range []string{"NOTHING_TOKEN", "NOTHING_RUN_TOKEN", "NOTHING_HOOK_SECRET", "NOTHING_GITHUB_STATUS_TOKEN"} {
+	for _, k := range []string{"NOTHING_TOKEN", "NOTHING_RUN_TOKEN", "NOTHING_HOOK_SECRET", "NOTHING_GITHUB_STATUS_TOKEN", "NOTHING_GITHUB_PR_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	args := []string{"-repo", "org/app", "-workflow", "build", "-require", "test", "-sha", hookTestSHA}
@@ -95,7 +95,7 @@ func TestCommitStatus(t *testing.T) {
 		t.Fatal("missing credential")
 	}
 	t.Setenv("NOTHING_GITHUB_STATUS_TOKEN", token)
-	for _, k := range []string{"NOTHING_TOKEN", "NOTHING_RUN_TOKEN", "NOTHING_HOOK_SECRET"} {
+	for _, k := range []string{"NOTHING_TOKEN", "NOTHING_RUN_TOKEN", "NOTHING_HOOK_SECRET", "NOTHING_GITHUB_PR_TOKEN"} {
 		t.Setenv(k, "other")
 		if run(data, approved) == nil {
 			t.Fatal("mixed credentials", k)
