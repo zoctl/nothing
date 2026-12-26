@@ -115,7 +115,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume])
                [-interval 1m] [-o json]  report or reconcile a Git set over HTTPS
-  nothing upgrade status [-o json]       show node versions and upgrade waits
+  nothing upgrade status [-target VERSION [-node NAME ...]] [-o json]   show versions or check a target
   nothing doctor [--failure-domain LABEL] [-o json]
                  [` + roleUsage + `]
                  [` + monitorUsage + `]

@@ -37,6 +37,12 @@ func CheckedRunPath(name string, uid, version uint64) (string, error) {
 	return fmt.Sprintf("/v1/workflows/%s/run/%d/%d", name, uid, version), nil
 }
 
+// UpgradeNode is a leader's point-in-time view, not a restart grant.
+type UpgradeNode struct {
+	Node  *spec.Node `json:"node"`
+	Fresh bool       `json:"fresh"`
+}
+
 // Error is a non-2xx answer.
 type Error struct {
 	Status  int

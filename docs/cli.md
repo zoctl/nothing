@@ -566,7 +566,7 @@ change can cause [Pool growth](pools.md#growth-limits).
 
 ## Upgrade status
 
-`nothing upgrade status` reads the Node list once. It doesn't install,
+`nothing upgrade status` without `-target` reads the Node list once. It doesn't install,
 drain or restart anything. `CONTROL`, `SUPERVISOR` and `INSTALLED` are the
 last reported versions. `-` means unknown. `versions match` compares
 labels on one ready node, not checksums, cluster health or a desired tag.
@@ -592,6 +592,27 @@ during a partition.
 `control`, `supervisor`, `installed`, `idleUpgrade` and `status`. Unknown
 versions and absent checks are empty strings. A successful read exits 0
 even when some nodes are waiting.
+
+To check the release after a rollout, name the expected version:
+
+```sh
+nothing upgrade status -target v0.3.2 -node worker-a -node worker-b -o json
+```
+
+`-target` checks all registered Nodes unless you name the ones to check
+with `-node`. Name them when a removed Node should fail the check. Use the
+exact version label, including any Git suffix, not a range. The report adds
+`TARGET` in text or `target` and `atTarget` in JSON. The command prints the
+report and exits nonzero for an empty fleet, a missing Node or any selected
+Node that isn't ready, lacks a fresh heartbeat or doesn't report the target
+for all three versions. A match doesn't verify the binaries, workloads or
+whether a restart is safe.
+
+The check asks the leader to confirm quorum. It needs a heartbeat for the
+current Node revision in this leader's term, within the heartbeat timeout.
+After an election, a cordon or a worker key rotation, wait for the agent to
+report again. An older server without the [upgrade endpoint](api.md) fails
+the check rather than falling back to the ordinary Node list.
 
 ## Doctor
 

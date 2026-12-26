@@ -75,14 +75,15 @@ type Server struct {
 	traffic    canaryTraffic
 	preemptKey [32]byte // approvals last at most one leader term, never across restarts
 
-	mu          sync.Mutex
-	beats       map[string]time.Time
-	workerBeats map[string]string    // digest used for the last heartbeat, leader-local
-	leases      map[int64]time.Time  // KV leases' last keepalive, on the leader
-	gone        map[string]time.Time // nodes whose machines a pool ended, on the leader
-	leaderTerm  uint64
-	leaderSince time.Time
-	watched     map[string]*watched // each kind's objects as the agents' watch sends them
+	mu           sync.Mutex
+	beats        map[string]time.Time
+	upgradeBeats map[string]uint64    // Node versions confirmed by a heartbeat this term
+	workerBeats  map[string]string    // digest used for the last heartbeat, leader-local
+	leases       map[int64]time.Time  // KV leases' last keepalive, on the leader
+	gone         map[string]time.Time // nodes whose machines a pool ended, on the leader
+	leaderTerm   uint64
+	leaderSince  time.Time
+	watched      map[string]*watched // each kind's objects as the agents' watch sends them
 
 	views ctrl.Cache // the controllers' decoded objects; loop's alone
 
@@ -361,10 +362,17 @@ const raceTries = 5
 // aren't a conflict with what somebody asked for. A nil batch is nothing
 // to write.
 func (s *Server) applyFresh(ctx context.Context, plan func() (*store.Batch, error)) error {
+	_, err := s.applyFreshResult(ctx, plan)
+	return err
+}
+
+// Return the actual committed revision rather than reading back a possibly
+// newer object. An unchanged plan returns no result.
+func (s *Server) applyFreshResult(ctx context.Context, plan func() (*store.Batch, error)) (*store.Result, error) {
 	for try := 1; ; try++ {
 		b, err := plan()
 		if err != nil || b == nil {
-			return err
+			return nil, err
 		}
 		if s.beforeWrite != nil {
 			s.beforeWrite()
@@ -374,7 +382,7 @@ func (s *Server) applyFresh(ctx context.Context, plan func() (*store.Batch, erro
 			err = res.Err()
 		}
 		if err == nil || !errors.Is(err, store.ErrConflict) || try == raceTries {
-			return err
+			return res, err
 		}
 	}
 }
@@ -418,6 +426,7 @@ func (s *Server) beginTermLocked(term uint64) {
 	}
 	s.traffic = canaryTraffic{}
 	clear(s.workerBeats)
+	s.upgradeBeats = make(map[string]uint64)
 	s.leaderSince, s.leaderTerm = time.Now(), term
 	objs, _ := s.store.List(spec.KindNode, nil)
 	for _, o := range objs {
@@ -539,7 +548,8 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 	}
 	// Read again when the node was written meanwhile (a cordon, the
 	// controllers), so news isn't refused and the agent left to look late.
-	err := s.applyFresh(ctx, func() (*store.Batch, error) {
+	var confirmed uint64
+	result, err := s.applyFreshResult(ctx, func() (*store.Batch, error) {
 		n := &spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: name}}
 		var version uint64
 		if o := s.store.Get(spec.KindNode, name); o != nil {
@@ -560,6 +570,7 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 		a, _ := json.Marshal(n.Status)
 		b, _ := json.Marshal(st)
 		if version != 0 && string(a) == string(b) && maps.Equal(n.Labels, hb.Labels) {
+			confirmed = version
 			return nil, nil
 		}
 		n.Labels, n.Status = hb.Labels, st
@@ -567,6 +578,9 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 	})
 	if err != nil {
 		return err
+	}
+	if result != nil {
+		confirmed = result.Objects[0].Version
 	}
 	// Unchanged reports skip the Raft write, but still extend liveness.
 	if check != nil {
@@ -577,11 +591,17 @@ func (s *Server) heartbeat(ctx context.Context, name string, hb *node.Heartbeat,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, worker := s.cfg.Workers[name]
-	if worker && s.cfg.WorkerKeysFile != "" {
-		if term == 0 || term != s.raft.ReadyTerm() {
-			return raft.ErrLeadershipLost
-		}
+	// A report crossing an election can't confirm a version for the new
+	// leader. Nor can a report overtaken by another Node write.
+	if term != 0 && term == s.raft.ReadyTerm() {
 		s.beginTermLocked(term)
+		s.upgradeBeats[name] = confirmed
+	} else if worker && s.cfg.WorkerKeysFile != "" {
+		return raft.ErrLeadershipLost
+	} else {
+		delete(s.upgradeBeats, name)
+	}
+	if worker && s.cfg.WorkerKeysFile != "" {
 		if s.workerBeats == nil {
 			s.workerBeats = make(map[string]string)
 		}

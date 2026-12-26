@@ -112,6 +112,13 @@ func testWorkers(t *testing.T, rotate bool) {
 	hb.Status.Disk, hb.Status.IOPS = 9999, 9999
 	hb.Status.Pressure = map[string]string{"cpuPressure": "clear"}
 	request(a, "POST", "/v1/nodes/alice/heartbeat", hb, 200)
+	request(a, "GET", "/v1/upgrade/status", nil, 403)
+	checkUpgradeBeat(t, f, "alice", true)
+	if rotate {
+		replaceWorkerKeys(t, s.cfg.WorkerKeysFile, workerLines("replacement", b))
+		checkUpgradeBeat(t, s, "alice", false)
+		replaceWorkerKeys(t, s.cfg.WorkerKeysFile, workerLines(a, b))
+	}
 	checkIdle := func(want bool) {
 		t.Helper()
 		resp := request(a, "POST", "/v1/nodes/alice/heartbeat?idle=1", hb, 200)

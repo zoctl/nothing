@@ -139,8 +139,9 @@ node with no workloads. Leave this off where that's not acceptable. A
 settings-only change still needs a manual restart.
 
 See [`nothing upgrade status`](cli.md#upgrade-status) for the versions and
-last reported wait on each node. The optional Node status field
-`idleUpgrade` comes from the supervisor, not the control process.
+last reported wait on each node. Use `nothing upgrade status -target VERSION`
+to require an exact match and a fresh heartbeat. The optional Node status
+field `idleUpgrade` comes from the supervisor, not the control process.
 
 ## Hand off one running Service
 

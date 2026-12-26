@@ -43,6 +43,7 @@ import (
 //	GET    /v1/instances/{name}/logs         ?run=&tail=&follow=1, from the node
 //	GET    /v1/top                           every node's CPU, memory and instances, from the agents
 //	GET    /v1/status                        Raft
+//	GET    /v1/upgrade/status                Node reports with current leader heartbeat evidence
 //	GET    /v1/metrics                       Raft and the cluster's objects, for Prometheus
 //	GET    /v1/targets                       Prometheus HTTP service discovery
 //	POST   /v1/raft/join                     {"id":"host:port"} adds a server once it caught up
@@ -103,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.store.Index(), s.raft.Status())
 	})
+	mux.HandleFunc("GET /v1/upgrade/status", s.onLeader(s.handleUpgradeStatus))
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/targets", s.handleTargets)
 	mux.HandleFunc("POST /v1/snapshot", s.handleOnlineSnapshot)

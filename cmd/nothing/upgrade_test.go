@@ -51,3 +51,69 @@ func TestUpgradeStatus(t *testing.T) {
 		t.Fatal("invalid response accepted")
 	}
 }
+
+func TestUpgradeTarget(t *testing.T) {
+	const good = `{"node":{"kind":"Node","name":"a","version":3,"status":{"ready":true,"version":"v2","supervisorVersion":"v2","installedVersion":"v2"}},"fresh":true}`
+	const old = `{"node":{"kind":"Node","name":"b","version":4,"status":{"ready":true,"version":"v1","supervisorVersion":"v1","installedVersion":"v1"}},"fresh":true}`
+	body := `[` + old + `,` + good + `]`
+	calls, code := 0, 200
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "GET" || r.URL.RequestURI() != "/v1/upgrade/status" {
+			t.Fatalf("%s %s", r.Method, r.URL)
+		}
+		w.WriteHeader(code)
+		fmt.Fprint(w, body)
+	})
+	c := &api.Client{Addrs: []string{"http://cluster"}, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	var out bytes.Buffer
+	run := func(args ...string) error {
+		out.Reset()
+		return upgradeStatus(t.Context(), &out, c, append([]string{"status"}, args...))
+	}
+	for _, args := range [][]string{{"-target", ""}, {"-target", "supervisor-only"}, {"-target", "v1\nv2"}, {"-target", "v1", "-target", "v2"}, {"-node", "a"}, {"-target", "v2", "-node", "a", "-node", "a"}, {"-target", "v2", "-node", "a/b"}} {
+		if run(args...) == nil || calls != 0 {
+			t.Fatal(args)
+		}
+	}
+	if err := run("-target", "v2", "-node", "a"); err != nil || !strings.Contains(out.String(), "at target") || strings.Contains(out.String(), "v1") {
+		t.Fatalf("selected: %v %s", err, &out)
+	}
+	if run("-target", "v2", "-o", "json") == nil {
+		t.Fatal("old release passed")
+	}
+	var rows []upgradeRow
+	if json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 2 || rows[0].Node != "a" || rows[0].AtTarget == nil || !*rows[0].AtTarget ||
+		rows[1].Target != "v2" || rows[1].AtTarget == nil || *rows[1].AtTarget || rows[1].Status != "waiting: different version" {
+		t.Fatal(out.String())
+	}
+	if run("-target", "v2", "-node", "c", "-node", "a") == nil || !strings.Contains(out.String(), "missing node") {
+		t.Fatal(out.String())
+	}
+	for _, tc := range []struct{ from, to, want string }{
+		{`"fresh":true`, `"fresh":false`, "fresh heartbeat"},
+		{`,"fresh":true`, ``, "fresh heartbeat"},
+		{`"ready":true`, `"ready":false`, "offline"},
+		{`"version":"v2"`, `"version":"v1"`, "control version"},
+		{`"installedVersion":"v2"`, `"installedVersion":""`, "unknown installed"},
+		{`"supervisorVersion":"v2"`, `"supervisorVersion":"v1","idleUpgrade":"reports"`, "status delivery"},
+	} {
+		body = `[` + strings.Replace(good, tc.from, tc.to, 1) + `]`
+		if run("-target", "v2") == nil || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%s: %s", tc.want, &out)
+		}
+	}
+	body = `[` + strings.ReplaceAll(old, "v1", "v2") + `,` + good + `]`
+	if err := run("-target", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	for _, body = range []string{`[]`, `null`, `[null]`, `[` + good + `,` + good + `]`, strings.Replace(body, `"Node"`, `"Service"`, 1)} {
+		if run("-target", "v2") == nil {
+			t.Fatal("accepted missing or invalid report")
+		}
+	}
+	code, body = 404, "private-error"
+	if err := run("-target", "v2"); err == nil || !api.IsNotFound(err) || strings.Contains(err.Error(), body) || out.Len() != 0 {
+		t.Fatal("expected failure on older server")
+	}
+}
