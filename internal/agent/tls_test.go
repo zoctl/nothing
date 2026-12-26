@@ -267,6 +267,85 @@ func TestPlainWhileSwitching(t *testing.T) {
 	}
 }
 
+func TestIngressTLS(t *testing.T) {
+	const base = "advertise: a:1\nservers: [a:1]\ntoken: x\n"
+	for _, bad := range []string{
+		"ingress: {tls: null}", "ingress: {tls: {}}", "ingress: {tls: {cert: /c}}",
+		"ingress: {tls: {cert: /c, key: k}}", "ingress: {tls: {cert: /c, key: /c}}",
+		"ingress: {tls: {cert: /c, key: /k, plain: true}}",
+		"ingress: {h2c: true, tls: {cert: /c, key: /k}}", "dns: {tls: {cert: /c, key: /k}}",
+	} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if tc, err := (IngressTLS{}).server(); err != nil || tc != nil {
+		t.Fatal("default listener changed")
+	}
+	ca := newCA(t)
+	files := ca.node(t, "web.example.com")
+	cfg, err := Parse([]byte(base + fmt.Sprintf("ingress: {tls: {cert: %q, key: %q}}", files.Cert, files.Key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, err := cfg.Ingress.TLS.server()
+	if err != nil || tc == nil || cfg.TLS != nil {
+		t.Fatalf("independent ingress TLS: %v", err)
+	}
+	p := newPipes()
+	var plain atomic.Bool
+	srv := cfg.Ingress.ingressServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			plain.Store(true)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.ErrorLog = log.New(io.Discard, "", 0)
+	go serve(srv, p, tc, false)
+	defer srv.Close()
+	if _, err := get(t, nil, p, "http"); err == nil || plain.Load() {
+		t.Fatal("served plaintext")
+	}
+	client, err := files.client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial := func() string {
+		t.Helper()
+		tr := &http.Transport{DialContext: p.dial, TLSClientConfig: client.Clone(), ForceAttemptHTTP2: true}
+		defer tr.CloseIdleConnections()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://web.example.com/", nil)
+		res, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 204 || res.ProtoMajor != 2 {
+			t.Fatalf("%s %s", res.Proto, res.Status)
+		}
+		return res.TLS.PeerCertificates[0].SerialNumber.String()
+	}
+	first := serial()
+	next := ca.node(t, "web.example.com")
+	if err := os.Rename(next.Key, files.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Ingress.TLS.server(); err == nil {
+		t.Fatal("started with mismatched key")
+	}
+	if serial() != first {
+		t.Fatal("lost last good pair during renewal")
+	}
+	if err := os.Rename(next.Cert, files.Cert); err != nil {
+		t.Fatal(err)
+	}
+	if serial() == first {
+		t.Fatal("still serving old certificate")
+	}
+}
+
 // A renewed certificate is served from the next connection on.
 func TestRenewedCertificateIsServed(t *testing.T) {
 	ca := newCA(t)

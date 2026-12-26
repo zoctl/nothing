@@ -1,7 +1,7 @@
 # DNS and the ingress
 
 On Linux, [systemd socket activation](cluster.md#keep-dns-and-ingress-sockets-open)
-can keep DNS and HTTP ingress ports bound during supervisor restarts.
+can keep DNS and HTTP or HTTPS ingress ports bound during supervisor restarts.
 
 ## DNS
 
@@ -124,7 +124,7 @@ or fence an old primary. Verify the role before writes.
 
 ## The ingress
 
-An agent with `ingress` serves HTTP on `listen` and sends a request whose
+An agent with `ingress` serves HTTP by default on `listen` and sends a request whose
 `Host` and path prefix match a `Route` to its Service's ready instances,
 round robin. The longest matching path wins. For up to 5s it can retry
 bodyless `GET`, `HEAD` and `OPTIONS` requests after network errors. On a
@@ -141,6 +141,45 @@ with a stale watch, an ingress that still has the Route returns 410 once
 its clock reaches `previewUntil`. It checks on entry and before retries,
 without cutting off requests already at a backend.
 
+### HTTPS ingress
+
+Set this on each ingress supervisor and restart it. Keep the listener
+private until you've verified the served certificate and protocol.
+
+```yaml
+ingress:
+  listen: ":8443"
+  tls:
+    cert: /etc/nothing/edge/cert.pem
+    key: /etc/nothing/edge/key.pem
+```
+
+This serves HTTP/1.1 and HTTP/2 over TLS only, including on a systemd
+socket. Don't set `h2c`. The top-level `tls` settings, including `plain`,
+apply to the cluster, not ingress. `backendTLS` protects the other hop.
+The zgap template writes a plaintext ingress. Keep this block in your
+managed config instead of overwriting it on upgrade.
+
+Use absolute paths to a PEM certificate chain (leaf first) and a separate
+private key, outside workload directories. One certificate must cover all
+the hostnames. The supervisor refuses to start without a readable,
+matching pair. Publish a changed key first and replace the certificate
+by atomic rename last. New handshakes use the new pair without a restart.
+An unreadable or mismatched update leaves the last good pair in use.
+Monitor the served names and expiry, not just the files.
+
+For a private ingress with clients that trust the cluster CA, use a
+separate key and directory for [scheduled renewal](tls.md#scheduled-renewal).
+After initial issuance for `web.example.com`, run daily on the trusted
+node with the same names and order:
+
+```sh
+nothing cert renew -dir /etc/nothing/edge -before 30 -days 90 web.example.com
+```
+
+For public certificates use an external issuer or terminate TLS at a proxy.
+Ingress doesn't request certificates from a public CA or authenticate clients.
+
 ### Draining requests
 
 DNS and ingress stop selecting a Service instance as soon as each agent
@@ -153,13 +192,12 @@ clients can still reach the instance. Long streams can still break.
 
 ### Route gRPC
 
-Upgrade the servers and ingress supervisors first. On each ingress agent,
-set `ingress: {listen: ":8080", h2c: true}` and restart the supervisor.
-This adds cleartext HTTP/2 alongside HTTP/1 on the same port for all
-Routes. Clients must speak HTTP/2 from the first byte, not use an HTTP/1
-Upgrade request. Keep this listener private. For public clients, terminate
-TLS at a proxy that speaks HTTP/2 to ingress. The agent's `tls` block
-protects the cluster API, not this listener.
+Upgrade the servers and ingress supervisors first. Use [HTTPS](#https-ingress)
+or, for a private cleartext listener, set `ingress: {listen: ":8080", h2c: true}`
+and restart the supervisor. Only `h2c` adds cleartext HTTP/2 alongside
+HTTP/1 for all Routes. Cleartext clients must speak HTTP/2 from the first byte,
+not use an HTTP/1 Upgrade request. A proxy terminating TLS needs to speak
+HTTP/2 to ingress.
 
 ```yaml
 kind: Route

@@ -1,6 +1,6 @@
 # TLS
 
-Without `tls` everything is plain HTTP, the token in every request with
+Without top-level `tls` the cluster API uses plain HTTP, the token in every request with
 it: fine on a network nobody else is on, and not otherwise. With it, each
 node has the cluster CA's certificate and its own certificate and key,
 which `nothing cert` makes. The CA's key is in no file: `ca` prints it,
@@ -37,8 +37,8 @@ server's `/v1/metrics` says when its certificate ends
 is served without a restart. Go's TLS defaults are
 left as they are (TLS 1.3 with the X25519MLKEM768 key exchange between
 agents). Off a node the commands take `NOTHING_ADDR=https://...` and
-`NOTHING_CACERT=ca.pem`; on one they read the config. The ingress stays
-HTTP: put what terminates TLS for the outside in front of it.
+`NOTHING_CACERT=ca.pem`; on one they read the config. Configure
+[HTTPS ingress](network.md#https-ingress) separately.
 
 `cert issue` is for machines trusted with the full cluster token, not
 scoped workers. Only if that trust is appropriate, put the CA in the

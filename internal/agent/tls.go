@@ -48,7 +48,18 @@ func (k *keyPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 // server is the TLS side of this agent's listeners. Go's defaults are
 // left alone: TLS 1.2 and up, and the key exchange it prefers.
 func (t *TLS) server() (*tls.Config, error) {
-	k := &keyPair{cert: t.Cert, key: t.Key}
+	return serverTLS(t.Cert, t.Key)
+}
+
+func (f IngressTLS) server() (*tls.Config, error) {
+	if f == (IngressTLS{}) {
+		return nil, nil
+	}
+	return serverTLS(f.Cert, f.Key)
+}
+
+func serverTLS(cert, key string) (*tls.Config, error) {
+	k := &keyPair{cert: cert, key: key}
 	if _, err := k.get(nil); err != nil {
 		return nil, fmt.Errorf("tls: %w", err)
 	}

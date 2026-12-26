@@ -130,10 +130,32 @@ type TLS struct {
 }
 
 type Listen struct {
-	Listen      string   `json:"listen"`
-	Domain      string   `json:"domain,omitempty"`      // DNS only: nothing
-	H2C         bool     `json:"h2c,omitempty"`         // ingress only: HTTP/2 without TLS
-	SingleRoles []string `json:"singleRoles,omitempty"` // DNS only: ROLE.SERVICE
+	Listen      string     `json:"listen"`
+	Domain      string     `json:"domain,omitempty"`      // DNS only: nothing
+	H2C         bool       `json:"h2c,omitempty"`         // ingress only: HTTP/2 without TLS
+	TLS         IngressTLS `json:"tls,omitzero"`          // ingress only, independent of cluster TLS
+	SingleRoles []string   `json:"singleRoles,omitempty"` // DNS only: ROLE.SERVICE
+}
+
+type IngressTLS struct {
+	Cert string `json:"cert"`
+	Key  string `json:"key"`
+}
+
+// An empty tls: block must not silently open a plaintext listener.
+func (f *IngressTLS) UnmarshalJSON(b []byte) error {
+	type files IngressTLS
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var pair files
+	if err := dec.Decode(&pair); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(pair.Cert) || !filepath.IsAbs(pair.Key) || filepath.Clean(pair.Cert) == filepath.Clean(pair.Key) {
+		return errors.New("ingress.tls needs distinct absolute cert and key paths")
+	}
+	*f = IngressTLS(pair)
+	return nil
 }
 
 type Tuning struct {
@@ -282,9 +304,14 @@ func (c *Config) fill() error {
 		c.DNS = &Listen{Listen: "127.0.0.1:5354"}
 	} else if c.DNS.H2C {
 		return errors.New("h2c is only supported on ingress")
+	} else if c.DNS.TLS != (IngressTLS{}) {
+		return errors.New("dns doesn't support tls")
 	}
 	if c.Ingress != nil && c.Ingress.SingleRoles != nil {
 		return errors.New("singleRoles is only supported on dns")
+	}
+	if l := c.Ingress; l != nil && l.H2C && l.TLS != (IngressTLS{}) {
+		return errors.New("ingress.tls conflicts with h2c")
 	}
 	if len(c.DNS.SingleRoles) > 0 {
 		if c.DNS.Listen == "" || c.DNS.Listen == "off" {
@@ -512,6 +539,12 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 	if err != nil {
 		return err
 	}
+	var ingressTLS *tls.Config
+	if supervise && c.Ingress != nil {
+		if ingressTLS, err = c.Ingress.TLS.server(); err != nil {
+			return fmt.Errorf("ingress: %w", err)
+		}
+	}
 	var tc *tls.Config
 	plain := false
 	if control && c.TLS != nil {
@@ -637,7 +670,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 					go zone.Serve(ctx, activated.udp, activated.tcp)
 				}
 				if activated.ingress != nil {
-					go func() { errc <- ingressSrv.Serve(activated.ingress) }()
+					go func() { errc <- serve(ingressSrv, activated.ingress, ingressTLS, false) }()
 				}
 				logf("serving systemd sockets after first watch")
 			})
@@ -716,7 +749,7 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 		if err != nil {
 			return err
 		}
-		go func() { errc <- ingressSrv.Serve(il) }()
+		go func() { errc <- serve(ingressSrv, il, ingressTLS, false) }()
 		logf("ingress on %s", listen)
 	}
 

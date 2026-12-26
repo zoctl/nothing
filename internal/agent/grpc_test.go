@@ -26,11 +26,25 @@ func TestIngressH2C(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"h2c", "tls", "no-h2"} {
-		t.Run(mode, func(t *testing.T) { testIngressRPC(t, cfg.Ingress, mode) })
+		t.Run(mode, func(t *testing.T) { testIngressRPC(t, cfg.Ingress, mode, nil) })
 	}
 }
 
-func testIngressRPC(t *testing.T, listener *Listen, mode string) {
+func TestIngressHTTPSRPC(t *testing.T) {
+	files := newCA(t).node(t, "rpc.example.com")
+	listener := &Listen{Listen: ":8090", TLS: IngressTLS{Cert: files.Cert, Key: files.Key}}
+	client, err := files.client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIngressRPC(t, listener, "tls", client)
+}
+
+func testIngressRPC(t *testing.T, listener *Listen, mode string, client *tls.Config) {
+	scheme := "http"
+	if client != nil {
+		scheme = "https"
+	}
 	routes, err := spec.ParseYAML([]byte(`kind: Route
 name: echo
 spec: {host: rpc.example.com, path: /example.Echo, grpc: true, service: echo, port: rpc}`))
@@ -54,7 +68,7 @@ spec: {host: rpc.example.com, path: /example.Echo, grpc: true, service: echo, po
 			t.Errorf("unexpected backend protocol in %s", mode)
 		}
 		if r.ProtoMajor != 2 || r.URL.Path != path || r.Host != "rpc.example.com" ||
-			r.Header.Get("Te") != "trailers" || r.Header.Get("Grpc-Timeout") != "10S" {
+			r.Header.Get("X-Forwarded-Proto") != scheme || r.Header.Get("Te") != "trailers" || r.Header.Get("Grpc-Timeout") != "10S" {
 			t.Errorf("wrong request %s %s %s %v", r.Proto, r.Host, r.URL.Path, r.Header)
 		}
 		w.Header().Set("Content-Type", "application/grpc")
@@ -101,13 +115,18 @@ spec: {host: rpc.example.com, path: /example.Echo, grpc: true, service: echo, po
 	router.Update(append(routes, node.Object(), in.Object()))
 	front := newPipes()
 	proxy := listener.ingressServer(router)
-	if proxy.Addr != ":8090" || !proxy.Protocols.HTTP1() || !proxy.Protocols.UnencryptedHTTP2() {
+	if proxy.Addr != ":8090" || listener.H2C && (!proxy.Protocols.HTTP1() || !proxy.Protocols.UnencryptedHTTP2()) {
 		t.Fatal("missing listener or protocol")
 	}
-	go proxy.Serve(front)
+	tc, err := listener.TLS.server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go serve(proxy, front, tc, false)
 	defer proxy.Close()
-	tr := &http.Transport{DialContext: front.dial, Protocols: new(http.Protocols)}
-	tr.Protocols.SetUnencryptedHTTP2(true)
+	tr := &http.Transport{DialContext: front.dial, Protocols: new(http.Protocols), TLSClientConfig: client}
+	tr.Protocols.SetUnencryptedHTTP2(client == nil)
+	tr.Protocols.SetHTTP2(client != nil)
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -117,7 +136,7 @@ spec: {host: rpc.example.com, path: /example.Echo, grpc: true, service: echo, po
 	if mode == "no-h2" {
 		body = strings.NewReader(frame + frame)
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", "http://rpc.example.com"+path, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", scheme+"://rpc.example.com"+path, body)
 	if err != nil {
 		t.Fatal(err)
 	}

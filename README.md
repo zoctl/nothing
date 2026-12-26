@@ -90,7 +90,7 @@ other way.
 | [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, one-start grants, build artifacts, push hooks, GitHub commit status and PR previews |
 | [docs/web.md](docs/web.md) | private operator UI, topology, maintenance and upgrades, deployment and incident timelines, placement, failure domain simulation, Git drift and PR links, backup drills, Secret rotation checks, events, logs and graphs of health and resource pressure |
 | [docs/cli.md](docs/cli.md) | the commands, Git drift and sync, Service sizing and autoscaling, rollout guards, node loss simulation and scheduled backups, drills and recovery |
-| [docs/network.md](docs/network.md) | the cluster's DNS zone, HTTP and gRPC ingress and local TCP routes |
+| [docs/network.md](docs/network.md) | the cluster's DNS zone, HTTP, HTTPS and gRPC ingress and local TCP routes |
 | [docs/pools.md](docs/pools.md) | AWS and GCP groups, growth limits and estimated hourly budgets |
 | [docs/etcd.md](docs/etcd.md) | the etcd v3 gateway, for Patroni |
 | [docs/api.md](docs/api.md) | endpoints, scoped credentials, delegated promotions, rollbacks and Workflow starts, events, metrics and Prometheus discovery |
