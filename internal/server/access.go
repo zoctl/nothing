@@ -32,6 +32,10 @@ func accessTarget(action, resource string) (string, string) {
 		if path := promotionTarget(resource); path != "" {
 			return "POST", path
 		}
+	case "rollback":
+		if path := rollbackTarget(resource); path != "" {
+			return "POST", path
+		}
 	case "watch":
 		if resource == "assignments" {
 			return "GET", "/v1/watch"

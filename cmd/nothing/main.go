@@ -51,6 +51,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing rollback KIND NAME [-to GEN [-uid U -version V]]   restore an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
+  nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
   nothing preempt SERVICE INSTANCE [-approve PLAN]   check or request one low-priority stop
   nothing guard -generation GEN SERVICE   watch a rollout and roll back on timeout
   nothing recommend [-interval 30s] [-count 20] [-o json] SERVICE   sample CPU and memory for sizing
@@ -309,7 +310,11 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		c.HTTP.Timeout = 10 * time.Second
 		return autoscale(ctx, out, c, args)
 	case "rollback":
-		return rollback(ctx, out, cli(), args)
+		c, err := bearerClient("rollback")
+		if err != nil {
+			return err
+		}
+		return rollback(ctx, out, c, args)
 	case "logs":
 		return logs(ctx, out, os.Stderr, cli(), args)
 	case "run":
@@ -508,6 +513,14 @@ func rollback(ctx context.Context, out io.Writer, c *api.Client, args []string) 
 		}
 	} else {
 		path = "/v1/objects/" + url.PathEscape(rest[0]) + "/" + url.PathEscape(rest[1]) + "/rollback?generation=" + strconv.FormatUint(*to, 10)
+	}
+	if strings.HasPrefix(c.Token, server.PromoterPrefix) {
+		if !checked {
+			return errors.New("delegated rollback requires -uid, -version and -to")
+		}
+		if _, err := httpsRequests(ctx, c, http.MethodPost, path); err != nil {
+			return err
+		}
 	}
 	var r server.ApplyResult
 	if err := c.Do(ctx, http.MethodPost, path, nil, &r); err != nil {

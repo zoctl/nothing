@@ -38,12 +38,25 @@ func promote(ctx context.Context, out io.Writer, c *api.Client, args []string) e
 func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("promoter mint", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	scope := fs.String("rollback", "", "service or route: kind/name/uid/version/generation")
 	route := fs.String("route", "", "Route name")
 	version := fs.Uint64("version", 0, "Route version")
 	weight := fs.Int("weight", 0, "awaiting weight")
 	ttl := fs.Duration("ttl", 5*time.Minute, "credential lifetime")
 	if len(args) == 0 || args[0] != "mint" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-		return errors.New("usage: nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME")
+		return errors.New("usage: nothing promoter mint (-route ROUTE -version V -weight W | -rollback KIND/NAME/UID/VERSION/GEN) [-ttl 5m] NAME")
+	}
+	var restore, promote bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "rollback":
+			restore = true
+		case "route", "version", "weight":
+			promote = true
+		}
+	})
+	if restore && promote {
+		return errors.New("cannot combine promotion and rollback scopes")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -52,7 +65,12 @@ func mintPromoter(ctx context.Context, out io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
-	credential, err := server.PromoterToken(c.Token, fs.Arg(0), *route, *version, *weight, *ttl)
+	var credential string
+	if restore {
+		credential, err = server.RollbackToken(c.Token, fs.Arg(0), *scope, *ttl)
+	} else {
+		credential, err = server.PromoterToken(c.Token, fs.Arg(0), *route, *version, *weight, *ttl)
+	}
 	if err != nil {
 		return err
 	}

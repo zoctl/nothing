@@ -15,7 +15,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
 | `GET`, `DELETE /v1/objects/{kind}/{name}` | `?reveal=1` shows a secret's values |
 | `POST /v1/objects/{kind}/{name}/rollback` (`?generation=N`) | Restore a retained spec, by default the preceding one. Doesn't pin the object reviewed by the caller. |
-| `POST /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}` | [Reviewed rollback](web.md#deployment-timeline). No query or body. Pass the current UID and version and the **earlier** generation to restore. Only user-applied objects with revision history, not previews or generated objects. Returns 404 for a missing object or revision, 409 for a stale review or a spec already current. |
+| `POST /v1/objects/{kind}/{name}/restore/{uid}/{version}/{generation}` | [Reviewed rollback](web.md#deployment-timeline). For `Service` and `Route` only, also accepts a [delegated rollback](cli.md#delegate-one-rollback) over HTTPS. No query or body. Pass the current UID and version and the **earlier** generation to restore. Only user-applied objects with revision history, not previews or generated objects. Returns 404 for a missing object or revision, 409 for a stale review or a spec already current. |
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
 | `POST /v1/schedules/{name}/run` | |
@@ -146,13 +146,15 @@ identifies the credential, not the person holding it.
 ## Named promoters
 
 A `promoter-v1.` bearer credential signs a name, issue and expiry times
-and the exact promotion path with HMAC-SHA256 under the cluster token.
-Apart from checking permissions it permits only that HTTPS POST. Use the
-literal path with decimal numbers without leading zeros, no query or body.
+and one exact path with HMAC-SHA256 under the cluster token. That path
+is either a Route promotion or a checked `Service` or `Route` restore,
+never both. Apart from checking permissions it permits only that HTTPS
+POST. Use the literal path, including the case of the kind, with decimal
+numbers without leading zeros, no query or body.
 A follower forwards the credential over HTTPS. The leader verifies it again
 and checks expiry before appending to Raft. Expiry doesn't cancel an entry
-already appended. A successful write changes the Route version, so replay
-can't advance it again. A stale offer requires fresh review and a new token.
+already appended. A successful write changes the object's version, so
+replay fails. A stale version requires fresh review and a new token.
 
 ## Cluster events
 
@@ -183,8 +185,9 @@ entries mark phases (`running`, `failed`, `succeeded`, etc.), `ready`,
 `notReady`, `restarted`, Instance `preemptionRequested`, Node `pressureChanged`, rollout guard changes (`rolloutStarted`,
 `rolloutReady`, `rolloutIncomplete`, `rolledBack`), staged Route changes
 (`canaryStep`, `canaryApprovalNeeded`, `canaryApproved`, `canaryPromoted`,
-`canaryRolledBack`) and controller progress (`status`). Only a delegated
-`canaryApproved` event includes `approver`, the signed credential name.
+`canaryRolledBack`) and controller progress (`status`). Only delegated
+`canaryApproved` and `manualRollback` events include `approver`, the
+signed credential name.
 A leader's rollout guard records both `spec` and `rolledBack` at the
 new generation. A manual rollback that changes the spec records `spec`
 and `manualRollback` at the same index. Upgrade all servers to see the

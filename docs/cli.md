@@ -128,6 +128,39 @@ even if the list refreshes. Both clients require servers with the
 Without either pin, `nothing rollback KIND NAME [-to GEN]` still targets
 by name. Omitting `-to` restores the preceding spec. A [rollback](objects.md)
 creates a new generation, not a restore of data or dependent objects.
+`rollback` rejects an empty `NOTHING_TOKEN` override and an unreadable
+configured CA. Unset `NOTHING_TOKEN` to use the agent credential.
+
+### Delegate one rollback
+
+An administrator can delegate a checked Service or Route rollback. Upgrade
+all servers and [switch to TLS](tls.md#switch-a-running-cluster) first.
+Review the current object and retained spec before minting. Use the
+cluster token locally, with shell tracing off:
+
+```sh
+approval=$(nothing promoter mint -rollback service/web/7/20/3 -ttl 5m on-call)
+```
+
+The scope is `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN`.
+Use positive decimal numbers without leading zeros. Minting doesn't check
+the cluster. Never take the scope from an untrusted job or guess a future
+version. The same [name and lifetime limits](#delegate-one-promotion) apply.
+
+Pass only the resulting credential through a secret store. Set it as
+`NOTHING_TOKEN` on the receiving side, configure the cluster CA and only
+HTTPS server addresses, then run:
+
+```sh
+nothing auth can-i rollback service/web/7/20/3 &&
+  nothing rollback service web -uid 7 -version 20 -to 3
+```
+
+This grants no reads, promotion or rollback by name. A successful restore
+changes the version. After a conflict or lost reply, have the administrator
+check the result and [events](api.md#cluster-events) before issuing another
+credential. The rollback pauses Git sync for managed objects and clears
+staged Route approvals. It doesn't start a rollout guard.
 
 ## Check permissions
 
@@ -151,6 +184,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `deploy` | `service/NAME` (same permission as apply) |
 | `preempt` | `instance/NAME` (check or request a stop) |
 | `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |
+| `rollback` | `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN` (one checked rollback) |
 | `run` | `workflow/NAME` |
 | `reveal` | `secret/NAME` |
 | `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |

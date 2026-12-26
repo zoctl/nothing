@@ -47,7 +47,9 @@ func (r *eventRing) add(e ClusterEvent) {
 	if !ok || !slices.Contains(spec.Kinds, kind) || len(name) > 63 || spec.ValidName(name, 63) != nil {
 		return
 	}
-	if kind != spec.KindRoute || e.Type != "canaryApproved" || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
+	delegated := kind == spec.KindRoute && e.Type == "canaryApproved" ||
+		(kind == spec.KindService || kind == spec.KindRoute) && e.Type == "manualRollback"
+	if !delegated || e.Approver != "" && spec.ValidName(e.Approver, 63) != nil {
 		e.Approver = ""
 	}
 	e.Time = e.Time.UTC()

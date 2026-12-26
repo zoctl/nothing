@@ -25,8 +25,11 @@ one before anything is made public. Only the latest release is fixed.
   include workload names and network addresses. Anyone with the bearer
   token can use that name until expiry. There's no per-token revocation.
 - A [named promoter](docs/cli.md#delegate-one-promotion) can approve one
-  exact Route version and weight over TLS for up to 15 minutes. Anyone
-  with the credential can try until the offer changes or the token expires.
+  exact Route version and weight or [roll back](docs/cli.md#delegate-one-rollback)
+  one Service or Route at a specific UID and version to a specific generation.
+  A rollback can run older code or change traffic. Review the spec first.
+  Anyone with the credential can try over TLS until the version changes
+  or the token expires (at most 15 minutes).
   There's no per-token revocation. Use a different cluster token per cluster
   and after disaster recovery so credentials can't cross clusters.
 - An optional [backup credential](docs/cli.md#scheduled-backups) can export

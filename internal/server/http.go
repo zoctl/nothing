@@ -725,7 +725,11 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		out = ApplyResult{Ref: o.Ref(), Action: "changed", Generation: cur.Generation + 1}
 		op := store.Put(o).IfVersion(cur.Version)
 		op.UID, op.IfRollout = cur.UID, read
-		return &store.Batch{Ops: []store.Op{op}, ManualRollback: r.PathValue("over") == ""}, nil
+		b := &store.Batch{Ops: []store.Op{op}, ManualRollback: r.PathValue("over") == ""}
+		if g, ok := r.Context().Value(promotionKey{}).(promotionGrant); ok {
+			g.bind(b)
+		}
+		return b, nil
 	})
 	if err != nil {
 		code := errCode(err)

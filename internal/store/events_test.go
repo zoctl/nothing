@@ -78,7 +78,7 @@ func TestEventsManualRollback(t *testing.T) {
 	o.Spec = json.RawMessage(`{"service":"new"}`)
 	apply(t, s, 2, &Batch{Ops: []Op{Put(o)}})
 	o.Spec = json.RawMessage(`{"service":"old"}`)
-	apply(t, s, 3, &Batch{ManualRollback: true, Ops: []Op{Put(o)}})
+	apply(t, s, 3, &Batch{ManualRollback: true, Approver: "ops", Ops: []Op{Put(o)}})
 	data, err := s.Snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,8 @@ func TestEventsManualRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := restored.ClusterEvents()
-	if len(got) != 4 || got[2].Type != "spec" || got[3].Type != "manualRollback" || got[3].Generation != 3 || got[3].Index != got[2].Index {
+	if len(got) != 4 || got[2].Type != "spec" || got[3].Type != "manualRollback" || got[3].Generation != 3 || got[3].Index != got[2].Index ||
+		got[2].Approver != "" || got[3].Approver != "ops" {
 		t.Fatal(got)
 	}
 }
