@@ -55,38 +55,64 @@ also read every Secret. Without `cluster-ca` the cluster signs nothing.
 
 ## Scheduled renewal
 
-On a node already trusted with the full cluster token and using the
-cluster signer, run this once a day from a local timer as the agent user:
+On a node already trusted with the full cluster token, the agent can
+renew existing certificates through the cluster signer. Requires TLS
+without `plain`. Upgrade both parts before adding `renew` to the config:
+old agents reject unknown fields. Omit it to leave renewal off.
+
+```yaml
+tls:
+  ca: /etc/nothing/tls/ca.pem
+  cert: /etc/nothing/tls/cert.pem
+  key: /etc/nothing/tls/key.pem
+  renew:
+    names: [node1, 10.0.0.11, localhost, 127.0.0.1]
+    before: 30
+    days: 90
+```
+
+Use the names and addresses from inventory in the original request order.
+`before` and `days` are whole days, defaulting to 30 and 90 respectively
+when omitted or zero. Set `1 <= before < days <= 825`. You can also renew
+[private ingress](network.md#https-ingress) independently.
+
+Restart the agent after changing the config. On a split node, control
+runs both checks, not the supervisor. It checks at startup and every 12
+hours, or after one hour if either check fails. It logs each result and
+continues serving on failure. Monitor the served expiry as well as the
+logs. It uses `servers`, the agent token and the CA loaded at startup,
+not CLI environment overrides.
+
+Alternatively, run the same check from a daily timer as the agent user
+with the usual CLI addresses, CA and token:
 
 ```sh
 nothing cert renew -dir /etc/nothing/tls -before 30 -days 90 \
   node1 10.0.0.11 localhost 127.0.0.1
 ```
 
-Use the names and addresses from inventory in the original request order.
-Don't give a scoped worker the cluster token for this. If you keep the CA
-key offline, keep using `request` and `sign` instead.
+Both methods use the same safeguards:
 
-- Use a private local directory (`0700`) with the original `ca.pem`,
-  `key.pem` (`0600`) and `cert.pem` from `nothing cert`, one PEM per file.
-  No symlinks, group or other writes, or paths writable by workloads.
-  The command locks the directory. Stop the timer for manual changes.
+- Give each certificate a private local directory (`0700`) with the
+  original `ca.pem`, `key.pem` (`0600`) and `cert.pem` from `nothing cert`,
+  one PEM per file. Use absolute paths in the agent config. No symlinks,
+  group or other writes, or paths writable by workloads. Renewal locks the
+  directory. Use one scheduler and disable it for manual changes.
 - The current certificate must still be valid under that CA for that key
-  and exactly those names. With more than `-before` days left (default 30)
-  it prints `not due` with the expiry and doesn't contact the cluster.
-- Otherwise it sends a fresh request with the existing key's public part
-  to `/v1/certificates`. Use the usual CLI addresses and token, HTTPS only.
-  The configured CA (`tls.ca` or `NOTHING_CACERT`) must match `ca.pem` in
-  `-dir`. No redirects. `-days` defaults to 90 and must be more than
-  `-before` (at least 1) and at most 825.
+  and exactly those names. Outside the renewal window the check reports
+  `not due` with the expiry and doesn't contact the cluster.
+- When due it sends a fresh request with the existing key's public part
+  to `/v1/certificates` over HTTPS, without redirects. The configured CA
+  must match the directory's `ca.pem`.
 - The new certificate must pass the same checks, extend past the renewal
-  window and not outlive the CA. The command rechecks the files, replaces
-  only `cert.pem` by rename (`0600`) and prints `renewed` with the expiry.
+  window and not outlive the CA. Renewal rechecks the files, replaces only
+  `cert.pem` by rename (`0600`) and reports `renewed` with the expiry.
   New handshakes pick it up without restarting the agent.
 
-Alert on timer failures and monitor the served expiry. If the old certificate
-expires, issue a new one manually. This doesn't rotate the node key, renew
-the CA or manage public ingress certificates.
+Don't give a scoped worker the cluster token for this. If you keep the CA
+key offline, keep using `request` and `sign`. If the old certificate
+expires, issue a new one manually. Renewal doesn't rotate the node key,
+renew the CA or manage public ingress certificates.
 
 ## Switch a running cluster
 

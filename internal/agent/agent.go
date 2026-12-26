@@ -131,7 +131,8 @@ type TLS struct {
 	// Plain also takes plain HTTP, and falls back to it for a server
 	// that doesn't speak TLS: for switching a running cluster over one
 	// node at a time, and taken out again once every node has it.
-	Plain bool `json:"plain,omitempty"`
+	Plain bool           `json:"plain,omitempty"`
+	Renew *RenewalPolicy `json:"renew,omitempty"`
 }
 
 type Listen struct {
@@ -143,8 +144,9 @@ type Listen struct {
 }
 
 type IngressTLS struct {
-	Cert string `json:"cert"`
-	Key  string `json:"key"`
+	Cert  string         `json:"cert"`
+	Key   string         `json:"key"`
+	Renew *RenewalPolicy `json:"renew,omitempty"`
 }
 
 // An empty tls: block must not silently open a plaintext listener.
@@ -289,6 +291,9 @@ func (c *Config) fill() error {
 		if err := c.WorkerNetwork.Validate(c.Advertise, c.Servers, c.Workers, c.WorkerKeysFile); err != nil {
 			return err
 		}
+	}
+	if err := c.checkRenewals(); err != nil {
+		return err
 	}
 	if server.IsWorkerToken(c.Token) {
 		if c.TokenFile == "" || !server.ValidWorkerToken(c.Token) || c.Server || slices.Contains(c.Servers, c.Advertise) {
@@ -800,6 +805,12 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 				}
 			}
 		}
+	}
+	// Only control writes certificates, including for a split supervisor.
+	if control && c.hasRenewals() {
+		done := make(chan struct{})
+		go func() { defer close(done); c.renewCertificates(ctx, hc, logf) }()
+		defer func() { <-done }()
 	}
 	agentDone := make(chan error, 1)
 	if supervise {

@@ -168,14 +168,22 @@ by atomic rename last. New handshakes use the new pair without a restart.
 An unreadable or mismatched update leaves the last good pair in use.
 Monitor the served names and expiry, not just the files.
 
-For a private ingress with clients that trust the cluster CA, use a
+For private ingress with clients that trust the cluster CA, use a
 separate key and directory for [scheduled renewal](tls.md#scheduled-renewal).
-After initial issuance for `web.example.com`, run daily on the trusted
-node with the same names and order:
+After initial issuance for `web.example.com`, put a copy of the cluster's
+`ca.pem` beside the ingress pair and add `renew` under `ingress.tls`:
 
-```sh
-nothing cert renew -dir /etc/nothing/edge -before 30 -days 90 web.example.com
+```yaml
+ingress:
+  listen: ":8443"
+  tls:
+    cert: /etc/nothing/edge/cert.pem
+    key: /etc/nothing/edge/key.pem
+    renew: {names: [web.example.com]}
 ```
+
+This requires cluster TLS without `plain` and a full node. It works with
+or without `tls.renew` on the API certificate.
 
 For public certificates use an external issuer or terminate TLS at a proxy.
 Ingress doesn't request certificates from a public CA or authenticate clients.

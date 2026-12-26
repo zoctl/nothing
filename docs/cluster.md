@@ -19,6 +19,7 @@ ingress: {listen: ":8080"}
 | `servers` | every server's `advertise`, the same list everywhere |
 | `server` | this agent is a server; leave false on client-only nodes |
 | `token`, `tokenFile` | the cluster token (`nothing token` makes one) keys the secrets. On a [scoped worker](#scoped-workers), use its own token file instead |
+| `operatorRolesFile` | TLS servers only: [roles and live revocation](#operator-roles) for named grants |
 | `namespaces` | TLS servers only: [Service ownership, replica quotas and delegated scaling](#service-namespaces) |
 | `stageSigner` | TLS servers only: require a [signed package statement](workflows.md#require-a-signed-package-statement) for staging |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
@@ -43,7 +44,7 @@ ingress: {listen: ":8080"}
 | `dns` | `listen` (`127.0.0.1:5354`, `off` for none), `domain` (`nothing`), optional [`singleRoles`](network.md#single-holder-roles) for names like `primary.pg` |
 | `ingress` | `listen`, optional [`tls`](network.md#https-ingress) for HTTPS or `h2c: true` for [cleartext HTTP/2 and gRPC](network.md#route-grpc); no ingress when absent |
 | `tcpRoutes` | optional [loopback TCP listeners](network.md#local-tcp-routes) for named Service ports, independent of `ingress`; not on scoped workers |
-| `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only ([tls.md](tls.md)) |
+| `tls` | `ca`, `cert`, `key`: the API and the etcd gateway are served in TLS, and agents reach each other over HTTPS, trusting that CA only. Optional [`renew`](tls.md#scheduled-renewal) for the node certificate |
 | `etcd` | servers only: `listen` (`:2379`) serves etcd's v3 API, `users` names a Secret of user: password |
 | `tuning` | `heartbeatTTL` (30s), `gcAge` (15m), `nodeGC` (24h), `serverGC` (off, remove silent servers down to three), [`raftEvents` and `decisionEvents`](#servers), [audit](api.md#mutation-audit) (all off) |
 | `gc` | `every` (1h), `images` (72h), `files` (24h), each a duration or `off`: what runs here left and no longer use goes ([below](#gc)) |
