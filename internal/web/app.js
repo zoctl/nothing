@@ -44,6 +44,7 @@ let state = {},
   busy = false,
   historyID = 0,
   logAbort,
+  selectedUID,
   paused = false,
   buffer = "",
   selected = "";
@@ -692,11 +693,13 @@ function draw() {
       .forEach((x) => (x.open = opened.includes(x.firstChild.textContent)));
   if (logAbort) syncLogs();
 }
-// A log stays attached across health refreshes. Switch only if the instance disappears.
+// Stay attached across health refreshes, but never reuse a previous lifetime's buffer.
 function closeLogs() {
   logAbort?.abort();
   logAbort = null;
   selected = "";
+  selectedUID = undefined;
+  $("#incident").disabled = true;
   $("#terminal").hidden = true;
   $("#lines").textContent = buffer = "";
 }
@@ -717,6 +720,8 @@ async function stream(name) {
   logAbort = new AbortController();
   const signal = logAbort.signal;
   selected = name;
+  selectedUID = objects.get("Instance/" + name)?.uid;
+  $("#incident").disabled = !validID(selectedUID);
   buffer = "";
   paused = false;
   $("#pause").textContent = "Pause";
@@ -773,7 +778,8 @@ function syncLogs() {
     )
     .join("");
   if (ins.some((i) => i.name === selected)) source.value = selected;
-  if (!logAbort || source.value !== selected) switchLogs();
+  if (!logAbort || source.value !== selected || objects.get("Instance/" + selected)?.uid !== selectedUID)
+    switchLogs();
 }
 function switchLogs() {
   const name = $("#source").value,
@@ -798,6 +804,80 @@ $("#pause").onclick = (e) => {
   e.target.textContent = paused ? "Resume" : "Pause";
   display();
 };
+// Application timestamps are hints. Never invent one from the time we
+// received a tail, which can include lines from long before this session.
+function logTime(line) {
+  const m = /^(\d{4}-\d\d-\d\d)(T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)(?=\s|$)/.exec(line);
+  if (!m) return NaN;
+  const day = Date.parse(m[1]);
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== m[1]) return NaN;
+  const ms = (m[3] || "").padEnd(3, "0").slice(0, 3);
+  return Date.parse(`${m[1]}${m[2]}.${ms}${m[4]}`);
+}
+function incidentView({ lines, recent, refs }, events) {
+  const rows = [], other = [], samples = new Map();
+  for (const text of lines) {
+    const at = logTime(text);
+    if (Number.isFinite(at)) rows.push({ at, source: "Log", text });
+    else other.push(text);
+  }
+  for (const e of events || []) {
+    if (!e.uid || refs.get(e.object) !== e.uid) continue;
+    const at = Date.parse(e.time);
+    if (Number.isFinite(at)) rows.push({ at, source: "Event",
+      text: `${e.object} · ${e.type}${e.approver ? " by " + e.approver : ""} · g${e.generation} · index ${e.index}` });
+  }
+  for (const k of ["CPU", "Memory", "Load"]) {
+    for (const [t, v] of recent?.[k] || []) {
+      if (!Number.isFinite(t) || !valid(v)) continue;
+      if (!samples.has(t)) samples.set(t, new Map());
+      samples.get(t).set(k, `${k} ${units(k, v)}`);
+    }
+  }
+  for (const [t, values] of samples)
+    rows.push({ at: Math.round(t * 1000), source: "Node", text: [...values.values()].join(" · ") });
+  rows.sort((a, b) => b.at - a.at);
+  const counts = ["Log", "Event", "Node"].map(source => {
+    const n = source === "Log" ? lines.length : rows.filter(r => r.source === source).length;
+    return `<label><input type="checkbox" data-source="${source}" checked> ${source} (${n})</label>`;
+  });
+  return `<p>${[...refs].map(([key, uid]) => `${esc(key)} · UID ${uid || "unknown"}`).join(" / ")}</p>` +
+    "<p>Snapshot, newest first (UTC). Logs and node samples are by name. Only events match UIDs. Clocks may differ.</p>" +
+    (events ? "" : '<p class="warn">Events unavailable</p>') +
+    (other.length ? `<details data-entry="Log"><summary>Logs without a recognized time (${other.length})</summary><pre>${esc(other.join("\n"))}</pre></details>` : "") +
+    `<section class="row">${counts.join("")}</section>` +
+    rows.map(({ at, source, text }) => `<div class="item" data-entry="${source}">` +
+      `<small>${new Date(at).toISOString()}</small> <strong>${source}</strong>` +
+      `<div class="sub"><bdi>${esc(text)}</bdi></div></div>`).join("");
+}
+async function incident() {
+  const i = objects.get("Instance/" + selected);
+  if (!validID(selectedUID) || i?.uid !== selectedUID) return;
+  // Freeze the displayed (possibly paused and filtered) lines and identities
+  // before the event read. The live stream can switch replicas meanwhile.
+  const refs = new Map();
+  for (const key of [ref(i), i.owner, "Node/" + i.spec.node]) {
+    if (!key) continue;
+    const uid = objects.get(key)?.uid;
+    refs.set(key, validID(uid) ? String(uid) : null);
+  }
+  const snapshot = { refs, recent: usage.get(i.spec.node)?.recent,
+    lines: $("#lines").textContent.split("\n").filter(Boolean).slice(-200) };
+  modal(`Incident timeline · ${selected} · ${$("#task").value}`, "Reading events...");
+  const id = revision;
+  const reply = await api("events").catch(() => null);
+  if (id !== revision || !dialog.open) return;
+  const events = Array.isArray(reply) ? reply : null;
+  const fields = $("#fields");
+  fields.innerHTML = incidentView(snapshot, events);
+  for (const toggle of fields.querySelectorAll("input[data-source]")) {
+    toggle.onchange = () => {
+      for (const row of fields.querySelectorAll("[data-entry]"))
+        if (row.dataset.entry === toggle.dataset.source) row.hidden = !toggle.checked;
+    };
+  }
+}
+$("#incident").onclick = incident;
 const dialog = $("dialog");
 let revision = 0;
 function modal(title, fields) {

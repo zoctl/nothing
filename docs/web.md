@@ -69,6 +69,28 @@ membership. Press `/` to search across kinds, owners, labels and status.
   the latest 256,000 characters. Close it or navigate away to disconnect.
   Treat logs, configs, workflow inputs and workload specs as private.
 
+## Incident timeline
+
+In Live logs, choose the replica and task, optionally filter or pause the
+log, then open Incident timeline. It combines three sources, newest first:
+
+- The last 200 nonempty lines on display, including any partial lines.
+  A line must start with a timestamp like `2026-07-01T09:00:00.123Z`
+  or `2026-07-01T08:00:00-01:00`, followed by whitespace or end of line.
+  Other lines stay together in a separate list, in log order.
+- Events for the instance, its immediate owner and its node from the last
+  1024 cluster events. Both the object name and UID must match the objects
+  in the tab when you opened the report. Unknown UIDs don't match.
+- Up to 120 live node CPU, memory and load samples from this tab. No
+  `-metrics` server is needed.
+
+Use the checkboxes to hide sources. Close and reopen to take a new snapshot.
+The report requests events, not another tail. The tail keeps running. Switching
+replicas or tasks or detecting a new instance UID clears the live buffer.
+The log and node samples are by name, not proof of a particular lifetime.
+Application timestamps are untrusted and clocks can disagree. Compare the
+UTC times to the Raft indexes before inferring an order.
+
 ## Pressure history
 
 With `-metrics`, open a node, select 1h, 6h or 24h under Vitals and choose

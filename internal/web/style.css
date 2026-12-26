@@ -383,6 +383,11 @@ label {
   color: #d0ebdf;
   resize: vertical;
 }
+#fields [data-entry="Log"] .sub {
+  font: 13px/1.55 var(--mono);
+  white-space: pre-wrap;
+}
+#fields [data-entry][hidden],
 #terminal[hidden] {
   display: none;
 }
