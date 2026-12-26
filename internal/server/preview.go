@@ -12,11 +12,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoctl/nothing/internal/ctrl"
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
 )
 
 const PreviewPath = "/v1/previews"
+const ClosePreviewPath = PreviewPath + "/close"
+
+type PreviewLifetime struct {
+	Name  string    `json:"name"`
+	UID   uint64    `json:"uid,string"`
+	Until time.Time `json:"previewUntil"`
+}
+
+type PreviewClosed struct {
+	PreviewLifetime
+	Closed bool `json:"closed"`
+}
 
 type PreviewRequest struct {
 	App      string        `json:"app"`
@@ -99,12 +112,41 @@ func (p PreviewRequest) Plan() (PreviewPlan, error) {
 	return plan, nil
 }
 
-func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || s.cfg.Scheme != "https" || !clusterKey(s.cfg.Token) {
-		writeErr(w, http.StatusForbidden, errors.New("previews require a TLS cluster with authentication"))
+func (s *Server) handlePreview(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || s.cfg.Scheme != "https" || !clusterKey(s.cfg.Token) {
+			writeErr(w, http.StatusForbidden, errors.New("previews require a TLS cluster with authentication"))
+			return
+		}
+		s.onLeader(h)(w, r)
+	}
+}
+
+func (s *Server) handleClosePreview(w http.ResponseWriter, r *http.Request) {
+	var p PreviewLifetime
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if r.URL.RawQuery != "" || dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF || spec.ValidName(p.Name, 63) != nil || p.UID == 0 || p.Until.IsZero() {
+		writeErr(w, 400, errors.New("expected a preview name, UID and expiry"))
 		return
 	}
-	s.onLeader(s.handleCreatePreview)(w, r)
+	err := s.applyFresh(r.Context(), func() (*store.Batch, error) {
+		v, _ := ctrl.Load(s.store)
+		b := v.ClosePreview(p.Name, p.UID, p.Until)
+		if b == nil {
+			return nil, store.ErrConflict
+		}
+		return b, nil
+	})
+	if err != nil {
+		code := errCode(err)
+		if errors.Is(err, store.ErrNotFound) {
+			code = 409
+		}
+		writeErr(w, code, errors.New("could not close preview; check the cluster before retrying"))
+		return
+	}
+	writeJSON(w, s.store.Index(), PreviewClosed{PreviewLifetime: p, Closed: true})
 }
 
 func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {

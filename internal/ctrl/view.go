@@ -40,7 +40,7 @@ type View struct {
 	WorkerGrants map[string]WorkerGrant
 	// PlacementNodes pins Node versions for pressure, storage, worker and reserve checks.
 	PlacementNodes map[string]uint64
-	// DisruptionServices pins budgets shared with explicit preemptions.
+	// DisruptionServices pins budgets and preview lifetimes against preemption and early cleanup.
 	DisruptionServices map[string]uint64
 	// Check the whole placement view for competing writes before committing
 	// a resource move, loss replacement or topology spread decision.
@@ -399,6 +399,13 @@ func running(in *spec.Instance) bool { return !in.Status.Terminal() }
 // finished, or a stable one, which starts again where it is.
 func holds(in *spec.Instance) bool { return running(in) || in.Spec.Ordinal != nil }
 
+func (v *View) pinService(s *spec.Service) {
+	if v.DisruptionServices == nil {
+		v.DisruptionServices = make(map[string]uint64)
+	}
+	v.DisruptionServices[s.Name] = s.Version
+}
+
 func (v *View) stop(in *spec.Instance, reason string) {
 	if in.Spec.Desired == spec.DesiredStop {
 		return
@@ -408,10 +415,7 @@ func (v *View) stop(in *spec.Instance, reason string) {
 	// if the owner opted in after this view was loaded.
 	if name, ok := strings.CutPrefix(in.Owner, "Service/"); ok {
 		if s := v.Services[name]; s != nil {
-			if v.DisruptionServices == nil {
-				v.DisruptionServices = make(map[string]uint64)
-			}
-			v.DisruptionServices[name] = s.Version
+			v.pinService(s)
 		}
 	}
 	in.Spec.Desired, in.Spec.Reason = spec.DesiredStop, reason
@@ -448,6 +452,8 @@ func (v *View) newInstance(ownerKind, ownerName string, gen uint64, ownerLabels 
 	}
 	if ownerKind == spec.KindService {
 		if svc := v.Services[ownerName]; svc != nil && !svc.PreviewUntil.IsZero() {
+			// Don't append a stale placement after the preview was closed.
+			v.pinService(svc)
 			in.Spec.PreviewUID = svc.UID
 		}
 	}

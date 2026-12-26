@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +20,37 @@ import (
 
 const previewUsage = "nothing preview -app NAME -pr N -image IMAGE@sha256:HEX -domain DOMAIN [-ttl 1h] [-approve DIGEST]"
 
+const closePreviewUsage = "nothing preview close NAME/UID -until PREVIEW_UNTIL"
+
+func closePreview(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
+	usage := errors.New("usage: " + closePreviewUsage)
+	if len(args) != 3 || args[1] != "-until" {
+		return usage
+	}
+	name, id, _ := strings.Cut(args[0], "/")
+	uid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != id || spec.ValidName(name, 63) != nil {
+		return usage
+	}
+	until, err := time.Parse(time.RFC3339Nano, args[2])
+	if err != nil || until.IsZero() || until.UTC().Format(time.RFC3339Nano) != args[2] {
+		return usage
+	}
+	p := server.PreviewLifetime{Name: name, UID: uid, Until: until}
+	var got server.PreviewClosed
+	if err := postPlan(ctx, client, "preview", server.ClosePreviewPath, p, &got); err != nil {
+		return err
+	}
+	if !got.Closed || got.PreviewLifetime != p {
+		return errors.New("unexpected close response; check the cluster before retrying")
+	}
+	return json.NewEncoder(out).Encode(got)
+}
+
 func previewCmd(ctx context.Context, out io.Writer, args []string, client func(string) (*api.Client, error)) error {
+	if len(args) > 0 && args[0] == "close" {
+		return closePreview(ctx, out, args[1:], client)
+	}
 	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var p server.PreviewRequest
@@ -36,7 +67,7 @@ func previewCmd(ctx context.Context, out io.Writer, args []string, client func(s
 		return nil
 	})
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		_, err = fmt.Fprintln(out, previewUsage)
+		_, err = fmt.Fprintln(out, previewUsage+"\n"+closePreviewUsage)
 		return err
 	} else if err != nil || fs.NArg() != 0 {
 		return errors.New("usage: " + previewUsage)

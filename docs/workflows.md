@@ -718,8 +718,24 @@ nothing preview -app web -pr 42 -image "$image" -domain preview.example.com -ttl
   250 millicores and 256 MiB, with caps of 500 millicores and 256 MiB where
   enforced. Its partition stop delay is 1m.
 - The lifetime starts at creation, not readiness. You can't renew or apply
-  over the objects. For early cleanup check the UID, then delete the Route
-  and Service in that order. At expiry the leader removes them and requests
-  instance shutdown. Quorum, watch delays and clock skew can delay cleanup.
+  over the objects. At expiry the leader removes them and requests instance
+  shutdown. Quorum, watch delays and clock skew can delay cleanup.
   [Ingress](network.md#the-ingress) checks expiry locally. This isn't a
   hard deadline on running processes or streams.
+
+### Close a preview early
+
+Keep `name`, `uid` (exact decimal digits) and `previewUntil` (the full UTC
+timestamp) from the creation reply. When the PR closes, use those values
+on the same cluster with the cluster token over HTTPS:
+
+```sh
+nothing preview close "$name/$uid" -until "$previewUntil"
+```
+
+This writes immediately. The leader removes the Route and Service and
+requests stops for their running or pending instances in one Raft batch.
+`closed: true` confirms the write, not that processes or streams have
+stopped. A missing half, a different lifetime or a replacement under the
+same name returns HTTP 409. Check the cluster rather than looking up a
+new UID to retry. No command is needed if you let the preview expire.

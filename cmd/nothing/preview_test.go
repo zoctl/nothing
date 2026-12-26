@@ -12,6 +12,54 @@ import (
 	"github.com/zoctl/nothing/internal/server"
 )
 
+func TestPreviewCloseCommand(t *testing.T) {
+	var out bytes.Buffer
+	const stamp = "2030-01-01T00:00:00.123456789Z"
+	for _, bad := range [][]string{{"web/01", "-until", stamp}, {"web/0", "-until", stamp}, {"web", "-until", stamp}, {"web/1"}, {"web/1", "-until", "now"}, {"web/1", "-until", stamp, "-approve", "extra"}} {
+		if err := previewCmd(t.Context(), &out, append([]string{"close"}, bad...), nil); err == nil || out.Len() != 0 {
+			t.Fatal("accepted", bad)
+		}
+	}
+	until, _ := time.Parse(time.RFC3339Nano, stamp)
+	pin := server.PreviewLifetime{Name: "pr-42-web-abc1abc1abc1", UID: 9007199254740993, Until: until}
+	reply := server.PreviewClosed{PreviewLifetime: pin, Closed: true}
+	calls, status := 0, 200
+	tr := handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var got server.PreviewLifetime
+		if r.Method != "POST" || r.URL.Path != server.ClosePreviewPath || json.NewDecoder(r.Body).Decode(&got) != nil || got != pin {
+			t.Fatal("wrong close request")
+		}
+		if status != 200 {
+			w.WriteHeader(status)
+			w.Write([]byte("private detail"))
+			return
+		}
+		json.NewEncoder(w).Encode(reply)
+	})}
+	c := &api.Client{HTTP: &http.Client{Transport: tr}, Addrs: []string{"https://cluster.example.com", "https://other.example.com"}, Token: "fixture"}
+	run := func() error {
+		out.Reset()
+		return previewCmd(t.Context(), &out, []string{"close", pin.Name + "/9007199254740993", "-until", stamp}, func(string) (*api.Client, error) { return c, nil })
+	}
+	if err := run(); err != nil || !strings.Contains(out.String(), `"uid":"9007199254740993"`) {
+		t.Fatal("close", err)
+	}
+	reply.Closed = false
+	if err := run(); err == nil || out.Len() != 0 {
+		t.Fatal("missing confirmation")
+	}
+	reply.Closed = true
+	reply.UID++
+	if err := run(); err == nil || out.Len() != 0 {
+		t.Fatal("wrong receipt")
+	}
+	status = 409
+	if err := run(); err == nil || strings.Contains(err.Error(), "private detail") || out.Len() != 0 || calls != 4 {
+		t.Fatal("retried or exposed a conflict", calls)
+	}
+}
+
 func TestPreviewCommand(t *testing.T) {
 	args := []string{"-app", "web", "-pr", "42", "-domain", "preview.example.com", "-image", "registry.example.com/org/app@sha256:" + strings.Repeat("abc1", 16)}
 	var out bytes.Buffer

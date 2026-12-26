@@ -53,6 +53,8 @@ an artifact offline for [signature verification](workflows.md#require-a-signed-p
 and installs a copy under a local static file root.
 [`nothing preview`](workflows.md#pull-request-previews) plans an expiring Service
 and Route for a trusted image offline. Only `-approve DIGEST` creates them.
+`nothing preview close NAME/UID -until PREVIEW_UNTIL` removes that pair
+early using the values returned at creation.
 
 `nothing edit service web` (or `nothing edit svc/web`) opens the live
 labels and spec as YAML. Set `NOTHING_EDITOR`, `VISUAL` or `EDITOR`, in

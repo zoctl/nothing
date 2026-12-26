@@ -98,6 +98,116 @@ func TestPreviewCreate(t *testing.T) {
 	}
 }
 
+func TestPreviewClose(t *testing.T) {
+	ss, _ := clusterWithScheme(t, 3, "https")
+	s, f := leader(t, ss)
+	p, _ := previewFixture(t)
+	const path = "https://example.com" + ClosePreviewPath
+	create := func() PreviewLifetime {
+		t.Helper()
+		w := call(t, s, "POST", "https://example.com"+PreviewPath, tok, p)
+		var got PreviewCreated
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatal("create", w.Code)
+		}
+		return PreviewLifetime{Name: got.Name, UID: got.UID, Until: got.Until}
+	}
+	first := create()
+	changed := first
+	changed.Until = changed.Until.Add(time.Nanosecond)
+	for _, tc := range []struct {
+		path, auth string
+		body       any
+		code       int
+	}{
+		{ClosePreviewPath, tok, first, 403}, {path, RunToken(tok, "build"), first, 401}, {path + "?dry=1", tok, first, 400},
+		{path, tok, PreviewLifetime{Name: first.Name, UID: first.UID}, 400}, {path, tok, changed, 409},
+		{path, tok, strings.Repeat(" ", 4097) + "{}", 400},
+	} {
+		if w := call(t, s, "POST", tc.path, tc.auth, tc.body); w.Code != tc.code {
+			t.Fatalf("got %d want %d", w.Code, tc.code)
+		}
+	}
+	w := call(t, f, "POST", path, tok, first)
+	var out PreviewClosed
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.Closed || out.PreviewLifetime != first || strings.Contains(w.Body.String(), p.Image) {
+		t.Fatal("close through follower", w.Code)
+	}
+	second := create()
+	changed = second
+	changed.UID = first.UID
+	for _, stale := range []PreviewLifetime{first, changed} {
+		if w := call(t, s, "POST", path, tok, stale); w.Code != 409 {
+			t.Fatal("accepted old receipt", w.Code)
+		}
+	}
+	if _, err := s.apply(t.Context(), &store.Batch{Ops: []store.Op{store.Delete(spec.KindRoute, second.Name)}}); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(t, s, "POST", path, tok, second); w.Code != 409 || s.store.Get(spec.KindService, second.Name) == nil {
+		t.Fatal("closed a partial pair", w.Code)
+	}
+}
+
+func TestPreviewClosePlacementRace(t *testing.T) {
+	p, plan := previewFixture(t)
+	now := time.Now().UTC()
+	s := &Server{store: store.New()}
+	b, err := s.createPreview(plan, now)
+	if err != nil || guardWrite(s.store, b.Ops...) != nil {
+		t.Fatal("create", err)
+	}
+	n := spec.Node{Meta: spec.Meta{Kind: spec.KindNode, Name: "builder", Labels: map[string]string{"preview": p.App}}, Status: spec.NodeStatus{Ready: true, Runtimes: []string{spec.RuntimeContainerd}, CPU: 1000, Memory: 512}}
+	if err := guardWrite(s.store, store.Put(n.Object())); err != nil {
+		t.Fatal(err)
+	}
+	closePlan := func() *store.Batch {
+		v, _ := ctrl.Load(s.store)
+		return v.ClosePreview(plan.Service.Name, 1, now.Add(p.TTL.D()))
+	}
+	before := closePlan()
+	v, _ := ctrl.Load(s.store)
+	v.Now = now
+	v.Seen = map[string]time.Time{n.Name: now}
+	ops := controllerOps(v)
+	if before == nil || len(v.Instances) != 1 || s.checkPlacement(v) != nil {
+		t.Fatal("placement")
+	}
+	data, err := s.store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guardWrite(s.store, before.Ops...); err != nil || !errors.Is(s.checkPlacement(v), store.ErrConflict) {
+		t.Fatal("stale placement after close", err)
+	}
+	s.store = store.New()
+	if err := s.store.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := guardWrite(s.store, ops...); err != nil || !errors.Is(s.store.CheckRollouts(before.Ops), store.ErrConflict) {
+		t.Fatal("missed concurrent placement", err)
+	}
+	close := closePlan()
+	if close == nil || !close.Atomic || len(close.Ops) != 3 {
+		t.Fatal("missing atomic stop")
+	}
+	ins, _ := s.store.List(spec.KindInstance, nil)
+	if err := guardWrite(s.store, store.Status(spec.KindInstance, ins[0].Name, json.RawMessage(`{"phase":"running"}`))); err != nil {
+		t.Fatal(err)
+	}
+	if err, _ := s.store.Apply(s.store.Index()+1, store.Encode(close)).(error); !errors.Is(err, store.ErrConflict) || s.store.Get(spec.KindRoute, plan.Route.Name) == nil || s.store.Get(spec.KindService, plan.Service.Name) == nil {
+		t.Fatal("partial close after report", err)
+	}
+	if _, ok := s.store.Apply(s.store.Index()+1, store.Encode(closePlan())).(*store.Result); !ok {
+		t.Fatal("close")
+	}
+	after, _ := ctrl.Load(s.store)
+	in := after.Instances[ins[0].Name]
+	if len(after.Services) != 0 || len(after.Routes) != 0 || in == nil || in.Spec.Desired != spec.DesiredStop || in.Status.Phase != spec.PhaseRunning {
+		t.Fatal("close lost status or failed to stop")
+	}
+}
+
 func TestPreviewConflicts(t *testing.T) {
 	_, plan := previewFixture(t)
 	for _, which := range []string{"service", "route", "host", "backend", "canary", "instance"} {

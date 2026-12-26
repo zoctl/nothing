@@ -98,6 +98,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          review or approve a build candidate and its canary
   ` + previewUsage + `
                                          plan a temporary PR Service and Route; approval creates them
+  ` + closePreviewUsage + `
+                                         remove one preview early using its creation receipt
   nothing ui [-d 2s] [KIND [FILTER]]     a live view to move around in, like k9s: lists
                                          that change with the cluster, Enter goes in,
                                          d describes, l logs, ctrl-d deletes, ? for keys
