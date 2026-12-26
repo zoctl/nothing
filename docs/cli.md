@@ -419,6 +419,29 @@ read exits 1 with an error on stderr and no partial report on stdout.
 `Raft` or `cluster`) and `detail`. `findings` is `[]` when healthy.
 Neither format prints specs, status messages or job output.
 
+`nothing doctor --failure-domain rack` also checks the immediate loss of
+any one rack. Give one node label key, not a value. `name` checks any one
+node. The report counts distinct nonempty values on ready nodes and
+Services checked (`domainCheck.domains` and `domainCheck.services` in
+JSON). It doesn't print label values. Missing `caught_up` is a readiness
+finding with this option.
+
+- `failure-domain` flags a ready node missing the label, a loss that
+  would leave fewer voters than quorum or a Service with fewer than
+  `minAvailable` ready copies left (at least one, even without a budget).
+  Each finding gives the worst count for that object. Different racks can
+  be worst for different Services. `every` and scaled-to-zero Services
+  are skipped. A singleton can't pass this check.
+- A copy must be wanted, running and ready for `rollout.minReady` on a
+  ready node. As with disruption budgets, stable ordinals beyond the
+  target don't count. Nodes without a value and those at risk from an
+  ongoing maintenance update or reboot don't count as survivors, even
+  for Raft. The check uses the CLI clock and the same reads as `doctor`.
+
+This doesn't predict recovery or test application-level quorum. Use
+`nothing resilience --lose-domain rack=a` to try placing replacements
+for a particular loss.
+
 ## Placement and dependencies
 
 ```sh

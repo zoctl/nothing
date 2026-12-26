@@ -9,8 +9,10 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/ctrl"
 	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/spec"
 )
@@ -24,7 +26,13 @@ type doctorReport struct {
 	Quorum      int             `json:"quorum"`
 	ReadyNodes  int             `json:"readyNodes"`
 	Nodes       int             `json:"nodes"`
+	DomainCheck *domainCheck    `json:"domainCheck,omitempty"`
 	Findings    []doctorFinding `json:"findings"`
+}
+
+type domainCheck struct {
+	Domains  int `json:"domains"`
+	Services int `json:"services"`
 }
 
 type doctorFinding struct {
@@ -40,15 +48,23 @@ func (r *doctorReport) add(check, object, detail string) {
 func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	format := fs.String("o", "", "output format: json (default: text)")
+	var domain string
+	fs.Func("failure-domain", "check loss of any one value of a node label", func(key string) error {
+		if domain != "" || !spec.ValidLabelKey(key) {
+			return errors.New("provide one node label key")
+		}
+		domain = key
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
-		return errors.New("usage: nothing doctor [-o json]")
+		return errors.New("usage: nothing doctor [--failure-domain LABEL] [-o json]")
 	}
 
 	r := doctorReport{Findings: []doctorFinding{}}
-	if err := r.inspect(ctx, c); err != nil {
+	if err := r.inspect(ctx, c, domain); err != nil {
 		return err
 	}
 	slices.SortFunc(r.Findings, func(a, b doctorFinding) int {
@@ -62,6 +78,9 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	} else {
 		var text strings.Builder
 		fmt.Fprintf(&text, "ready voters %d/%d (quorum %d), ready nodes %d/%d, %d findings\n", r.ReadyVoters, r.Voters, r.Quorum, r.ReadyNodes, r.Nodes, len(r.Findings))
+		if d := r.DomainCheck; d != nil {
+			fmt.Fprintf(&text, "single-domain loss: %d domains, Raft and %d services checked\n", d.Domains, d.Services)
+		}
 		for _, f := range r.Findings {
 			fmt.Fprintf(&text, "%s %s: %s\n", f.Check, f.Object, f.Detail)
 		}
@@ -79,7 +98,7 @@ func doctorReadError(what string, err error) error {
 	return diagnostic.ReadError("doctor", what, err)
 }
 
-func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
+func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string) error {
 	var st struct {
 		Peers    []string
 		Leader   string
@@ -92,9 +111,11 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 	if err != nil {
 		return doctorReadError("nodes", err)
 	}
-	r.checkNodes(nodes, st.Peers, st.Leader)
+	voters := r.checkNodes(nodes, st.Peers, st.Leader)
 	if st.CaughtUp != nil && !*st.CaughtUp {
 		r.add("readiness", "Raft", "answering server has not caught up")
+	} else if domain != "" && st.CaughtUp == nil {
+		r.add("readiness", "Raft", "cannot confirm answering server has caught up")
 	}
 
 	services, err := diagnostic.List[spec.ServiceSpec, spec.ServiceStatus](ctx, c, spec.KindService)
@@ -105,7 +126,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 		r.checkService(s, nodes)
 	}
 
-	jobs, err := diagnostic.List[struct{}, spec.JobStatus](ctx, c, spec.KindJob)
+	jobs, err := diagnostic.List[spec.JobSpec, spec.JobStatus](ctx, c, spec.KindJob)
 	if err != nil {
 		return doctorReadError("jobs", err)
 	}
@@ -120,8 +141,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 		}
 	}
 
-	type instanceSpec struct{ Desired string }
-	instances, err := diagnostic.List[instanceSpec, spec.InstanceStatus](ctx, c, spec.KindInstance)
+	instances, err := diagnostic.List[spec.InstanceSpec, spec.InstanceStatus](ctx, c, spec.KindInstance)
 	if err != nil {
 		return doctorReadError("instances", err)
 	}
@@ -140,6 +160,17 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 			if !in.Status.Ready {
 				r.add("workload", in.Ref(), "wanted but not ready")
 			}
+		}
+	}
+	if domain != "" {
+		v := ctrl.View{Now: time.Now(), Nodes: nodes, Services: services, Jobs: jobs, Instances: instances}
+		d := v.DomainLoss(domain, voters, r.Quorum)
+		r.DomainCheck = &domainCheck{Domains: d.Domains, Services: d.Services}
+		if d.Unlabeled != 0 {
+			r.add("failure-domain", "cluster", fmt.Sprintf("ready nodes excluded for missing label: %d", d.Unlabeled))
+		}
+		for _, risk := range d.Risks {
+			r.add("failure-domain", risk.Object, fmt.Sprintf("worst single loss leaves %d ready, need %d", risk.Remaining, risk.Required))
 		}
 	}
 	return nil
@@ -165,9 +196,9 @@ func (r *doctorReport) checkService(s *spec.Service, nodes map[string]*spec.Node
 	}
 }
 
-func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, leader string) {
+func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, leader string) []string {
 	r.Nodes, r.Voters, r.Quorum = len(nodes), len(peers), len(peers)/2+1
-	ready := make(map[string]int)
+	ready := make(map[string]string)
 	versions := make(map[string]bool)
 	for _, n := range nodes {
 		s := n.Status
@@ -176,7 +207,11 @@ func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, l
 		} else {
 			r.ReadyNodes++
 			if s.Address != "" && s.Version != "supervisor-only" {
-				ready[s.Address]++
+				if _, duplicate := ready[s.Address]; duplicate {
+					ready[s.Address] = ""
+				} else {
+					ready[s.Address] = n.Name
+				}
 			}
 		}
 		control := s.Version
@@ -205,12 +240,14 @@ func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, l
 
 	// Membership, not the number of nodes we could match, sets quorum.
 	// A duplicate or ambiguous address must not inflate the ready count.
+	var voters []string
 	for _, addr := range peers {
-		if ready[addr] == 1 {
-			r.ReadyVoters++
+		if name := ready[addr]; name != "" {
+			voters = append(voters, name)
 			delete(ready, addr)
 		}
 	}
+	r.ReadyVoters = len(voters)
 	if leader == "" || !slices.Contains(peers, leader) {
 		r.add("quorum", "Raft", "no elected voter reported as leader")
 	}
@@ -219,4 +256,5 @@ func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, l
 	} else if r.ReadyVoters < r.Voters {
 		r.add("readiness", "Raft", "not every voter matches one ready node")
 	}
+	return voters
 }

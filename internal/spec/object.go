@@ -196,9 +196,12 @@ func ValidName(s string, max int) error {
 
 var labelRE = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_./]*[A-Za-z0-9])?$`)
 
+// ValidLabelKey accepts the same keys for placement and diagnostic queries.
+func ValidLabelKey(k string) bool { return len(k) <= 63 && labelRE.MatchString(k) }
+
 func validLabels(m map[string]string) error {
 	for k, v := range m {
-		if len(k) > 63 || !labelRE.MatchString(k) {
+		if !ValidLabelKey(k) {
 			return fmt.Errorf("label %q: letters, digits, -, _, . and /", k)
 		}
 		if v != "" && (len(v) > 63 || !labelRE.MatchString(v)) {

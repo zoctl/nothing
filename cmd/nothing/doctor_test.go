@@ -146,3 +146,60 @@ func TestDoctorReadFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorDomain(t *testing.T) {
+	r := doctorCluster()
+	r["/v1/status"] = `{"peers":["a:1","b:1","c:1"],"learners":["other:1"],"leader":"a:1","caught_up":true}`
+	const nodes = `[
+		{"kind":"Node","name":"a","labels":{"rack":"private-data"},"status":{"address":"a:1","ready":true}},
+		{"kind":"Node","name":"b","labels":{"rack":"two"},"status":{"address":"b:1","ready":true}},
+		{"kind":"Node","name":"c","labels":{"rack":"three"},"status":{"address":"c:1","ready":true}}]`
+	r["/v1/objects/Node"] = nodes
+	r["/v1/objects/Service"] = `[
+		{"kind":"Service","name":"off","spec":{"replicas":0}},
+		{"kind":"Service","name":"each","spec":{"every":true},"status":{"replicas":3,"ready":3,"updated":3}},
+		{"kind":"Service","name":"db","spec":{"replicas":3,"minAvailable":2},"status":{"replicas":3,"ready":3,"updated":3}}]`
+	var copies []string
+	for _, node := range []string{"a", "b", "c"} {
+		copies = append(copies, fmt.Sprintf(`{"kind":"Instance","name":"db-%s","owner":"Service/db","spec":{"desired":"run","node":"%s"},"status":{"phase":"running","ready":true,"readySince":"2020-01-01T00:00:00Z"}}`, node, node))
+	}
+	instances := "[" + strings.Join(copies, ",") + "]"
+	r["/v1/objects/Instance"] = instances
+	check := func(want ...doctorFinding) {
+		t.Helper()
+		out, err := runDoctor(t, r, "--failure-domain", "rack", "-o", "json")
+		var report doctorReport
+		if json.Unmarshal([]byte(out), &report) != nil || report.DomainCheck == nil || report.DomainCheck.Services != 1 || report.OK != (len(want) == 0) || (err == nil) != report.OK || !slices.Equal(report.Findings, want) {
+			t.Fatalf("want %v, got %v: %s", want, err, out)
+		}
+	}
+	check()
+	raft := doctorFinding{"failure-domain", "Raft", "worst single loss leaves 1 ready, need 2"}
+	db := doctorFinding{"failure-domain", "Service/db", raft.Detail}
+	r["/v1/objects/Instance"] = strings.Replace(instances, `"node":"b"`, `"node":"a"`, 1)
+	check(db)
+	r["/v1/objects/Instance"] = instances
+	r["/v1/objects/Node"] = strings.Replace(nodes, `"two"`, `"private-data"`, 1)
+	check(raft, db)
+	out, err := runDoctor(t, r, "--failure-domain=rack")
+	if err == nil || !strings.Contains(out, "2 domains") || !strings.Contains(out, "failure-domain Service/db: "+db.Detail) {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if out, err := runDoctor(t, r); err != nil || strings.Contains(out, "domain") {
+		t.Fatalf("unexpected default check %v: %s", err, out)
+	}
+	r["/v1/objects/Node"] = strings.Replace(nodes, `"two"`, `""`, 1)
+	check(raft, db, doctorFinding{"failure-domain", "cluster", "ready nodes excluded for missing label: 1"})
+	r["/v1/objects/Node"] = nodes
+	r["/v1/objects/Job"] = `[{"kind":"Job","name":"update","status":{"phase":"running","maintenance":{"target":"a","stage":"update","instance":"update-a"}}}]`
+	check(raft, db)
+	r["/v1/objects/Job"] = strings.Replace(r["/v1/objects/Job"], `"status":`, `"spec":{"maintenance":{"dryRun":true}},"status":`, 1)
+	check()
+	r["/v1/status"] = strings.Replace(r["/v1/status"], `,"caught_up":true`, "", 1)
+	check(doctorFinding{"readiness", "Raft", "cannot confirm answering server has caught up"})
+	for _, args := range [][]string{{"--failure-domain="}, {"--failure-domain=rack=a"}, {"--failure-domain=rack", "--failure-domain=name"}} {
+		if out, err := runDoctor(t, nil, args...); err == nil || out != "" {
+			t.Errorf("accepted %q: %s", args, out)
+		}
+	}
+}

@@ -105,7 +105,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume])
                [-interval 1m] [-o json]  report or reconcile a Git set over HTTPS
   nothing upgrade status [-o json]       show node versions and upgrade waits
-  nothing doctor [-o json]               check cluster health, exit 1 on findings or read failure
+  nothing doctor [--failure-domain LABEL] [-o json]
+                                         check cluster health, exit 1 on findings or read failure
   nothing capacity [-o json]             show node reservations and capacity
   nothing why-pending [-o json]          list placement and startup waits
   nothing explain service|job|instance NAME [-o json]  inspect placement or assignment

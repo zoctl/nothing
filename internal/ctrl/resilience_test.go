@@ -105,6 +105,52 @@ func TestResilienceExcessClaims(t *testing.T) {
 	}
 }
 
+func TestDomainLoss(t *testing.T) {
+	s := newSim(t, "a", "b", "c")
+	s.apply(`kind: Service
+name: db
+spec:
+  replicas: 2
+  stable: true
+  run: {exec: db}
+  rollout: {surge: 0, unavailable: 1, minReady: 5s}
+---
+kind: Service
+name: web
+spec: {run: {exec: web}}
+`)
+	s.tick(time.Second)
+	s.tick(time.Second)
+	v, errs := Load(s.st)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	v.Now = s.now.Add(5 * time.Second)
+	check := func(dbRisk bool) {
+		t.Helper()
+		var want []DomainRisk
+		if dbRisk {
+			want = append(want, DomainRisk{"Service/db", 0, 1})
+		}
+		want = append(want, DomainRisk{"Service/web", 0, 1})
+		got := v.DomainLoss("name", []string{"a", "b", "c"}, 2)
+		if got.Domains != 3 || got.Services != 2 || !reflect.DeepEqual(got.Risks, want) {
+			t.Fatalf("got %+v, want risks %v", got, want)
+		}
+	}
+	check(false)
+	in := v.Instances["db-1"]
+	in.Status.ReadySince = in.Status.ReadySince.Add(time.Nanosecond)
+	check(true)
+	in.Status.ReadySince = s.now
+	in.Spec.Desired = spec.DesiredStop
+	check(true)
+	in.Spec.Desired = spec.DesiredRun
+	check(false)
+	*v.Services["db"].Spec.Replicas = 1
+	check(true)
+}
+
 func TestResilienceServiceModes(t *testing.T) {
 	s := newSim(t, "a", "b")
 	s.apply(`kind: Service
