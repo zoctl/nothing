@@ -80,6 +80,8 @@ func accessTarget(action, resource string) (string, string) {
 		return "POST", PreemptPath
 	case action == "reveal" && kind == spec.KindSecret:
 		return "GET", "/v1/objects/Secret/" + name + "?reveal=1"
+	case action == "push" && kind == spec.KindWorkflow && len(name) <= spec.MaxWorkflowName:
+		return "POST", pushPath(name)
 	case action == "run" && kind == spec.KindWorkflow:
 		return "POST", "/v1/workflows/" + name + "/run"
 	case action == "heartbeat" && kind == spec.KindNode:
@@ -144,7 +146,7 @@ func (s *Server) checkAccess(w http.ResponseWriter, r *http.Request) {
 		allowed = name != "" && s.workerOperation(target, name) != nil
 	default:
 		g, err := s.operatorPolicy()(target)
-		allowed = err == nil
+		allowed = err == nil && (q.Get("action") != "push" || g.push.name != "")
 		if allowed && strings.HasPrefix(path, scalePrefix) {
 			allowed = s.allowsScale(path, g.promoter)
 		}

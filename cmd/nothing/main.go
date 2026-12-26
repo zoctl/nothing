@@ -87,6 +87,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   ` + receiveUsage + `
                                          Git post-receive on stdin; needs NOTHING_ADDR
                                          and NOTHING_RUN_TOKEN, not NOTHING_TOKEN
+  ` + hookMintUsage + `
   ` + hookUsage + `
                                          signed GitHub pushes; needs NOTHING_ADDR,
                                          NOTHING_HOOK_SECRET and NOTHING_RUN_TOKEN

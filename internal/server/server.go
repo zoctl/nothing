@@ -275,6 +275,7 @@ type grant struct {
 	observer   string
 	promoter   promotionGrant
 	admin      namespaceAdmin
+	push       pushGrant
 	permission string
 	roles      *operatorRoles
 	runToken   bool
@@ -287,7 +288,8 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 	scrape := []byte("Bearer " + ScrapeToken(token))
 	return func(r *http.Request) (grant, error) {
 		auth := r.Header.Get("Authorization")
-		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) || strings.HasPrefix(auth, "Bearer "+api.NamespaceAdminPrefix) {
+		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) ||
+			strings.HasPrefix(auth, "Bearer "+api.NamespaceAdminPrefix) || strings.HasPrefix(auth, "Bearer "+api.PushPrefix) {
 			return grant{}, errors.New("invalid credentials")
 		}
 		if credential, ok := strings.CutPrefix(auth, "Bearer "); ok && strings.HasPrefix(credential, PromoterPrefix) {
@@ -361,6 +363,12 @@ func authorize(check func(*http.Request) (grant, error), h http.Handler) http.Ha
 			r = r.Clone(context.WithValue(ctx, auditActorKey{}, "admin/"+g.admin.name))
 			r.Header.Set("X-Nothing-By", "admin "+g.admin.name)
 			w.Header().Set("Cache-Control", "no-store")
+		} else if g.push.name != "" {
+			ctx := context.WithValue(r.Context(), pushKey{}, g.push)
+			ctx = context.WithValue(ctx, operatorKey{}, g.roles)
+			r = r.Clone(context.WithValue(ctx, auditActorKey{}, "push/"+g.push.name))
+			r.Header.Set("X-Nothing-By", "push "+g.push.name)
+			w.Header().Set("Cache-Control", "no-store")
 		} else if g.runToken {
 			wf, _ := runTokenPath(r)
 			r = r.Clone(context.WithValue(r.Context(), auditActorKey{}, "run/"+wf))
@@ -415,7 +423,11 @@ func (s *Server) apply(ctx context.Context, b *store.Batch) (*store.Result, erro
 	if named {
 		check = expiryGuard(admin.expires, check)
 	}
-	if named || delegated && s.cfg.OperatorRolesFile != "" {
+	push, hook := ctx.Value(pushKey{}).(pushGrant)
+	if hook {
+		check = expiryGuard(push.expires, check)
+	}
+	if named || hook || delegated && s.cfg.OperatorRolesFile != "" {
 		roles, _ := ctx.Value(operatorKey{}).(*operatorRoles)
 		check, err = s.operatorGuard(roles, check)
 		if err != nil {

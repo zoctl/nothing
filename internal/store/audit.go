@@ -94,7 +94,7 @@ func (e AuditRecord) valid() bool {
 		return true
 	}
 	role, id, _ := strings.Cut(e.Actor, "/")
-	return (role == "worker" || role == "run" || role == "promoter" || role == "admin") && spec.ValidName(id, 63) == nil
+	return (role == "worker" || role == "run" || role == "push" || role == "promoter" || role == "admin") && spec.ValidName(id, 63) == nil
 }
 
 func (s *Store) auditPage() *AuditPage {

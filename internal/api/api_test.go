@@ -33,6 +33,10 @@ func TestObserverTLSAndNoRedirect(t *testing.T) {
 	if _, err := c.Get(t.Context(), "/v1/status", nil); err == nil || tr.calls != 0 {
 		t.Fatal("sent plaintext credential")
 	}
+	c.Token = PushPrefix + "test"
+	if err := c.Do(t.Context(), "POST", "/v1/workflows/build/push", nil, nil); err == nil || tr.calls != 0 {
+		t.Fatal("sent plaintext push credential")
+	}
 	c.Token = "promoter-v1.test"
 	if err := c.Do(t.Context(), "POST", "/v1/routes/web/promote/41/25", nil, nil); err == nil || tr.calls != 0 {
 		t.Fatal("sent plaintext promotion credential")

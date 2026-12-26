@@ -59,7 +59,7 @@ func validPermission(p string) bool {
 		return validObserverReads([]string{target})
 	case "promote", "admin":
 		return spec.ValidName(target, 63) == nil
-	case "run":
+	case "run", "push":
 		return spec.ValidName(target, spec.MaxWorkflowName) == nil
 	case "rollback":
 		kind, name, _ := strings.Cut(target, "/")
@@ -161,10 +161,12 @@ func (s *Server) operatorPolicy() func(*http.Request) (grant, error) {
 		var err error
 		if bearer && strings.HasPrefix(credential, api.NamespaceAdminPrefix) {
 			g, err = s.namespaceAdminPolicy(r, credential)
+		} else if bearer && strings.HasPrefix(credential, api.PushPrefix) {
+			g, err = s.pushPolicy(r, credential)
 		} else {
 			g, err = base(r)
 		}
-		name := cmp.Or(g.observer, g.promoter.name, g.admin.name)
+		name := cmp.Or(g.observer, g.promoter.name, g.admin.name, g.push.name)
 		if err != nil || name == "" {
 			return g, err
 		}

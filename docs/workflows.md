@@ -206,8 +206,8 @@ A Schedule with `workflow:` and `inputs:` in place of `job:` starts a run
 on its cron; the workflow's `concurrency` and `keep` hold, not the
 schedule's.
 
-`nothing token -run release` prints a token for a git hook or another
-system. It can start runs of `release` and check its own permissions with
+For Git hooks prefer [push grants](#push-grants). For other automation,
+`nothing token -run release` prints a permanent run token. It can start runs of `release` and check its own permissions with
 [`nothing auth can-i run workflow/release`](cli.md#check-permissions):
 
 ```sh
@@ -274,8 +274,8 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
   owned by `builder`. Install `nothing`, Git, `sha256sum`,
   [everything](https://github.com/zoctl/everything) and
   [zgap](https://github.com/zoctl/zgap) on the node's `PATH`.
-  Protect `main` and trust its whole history. A run token can select
-  older commits. Don't share this worker, its credentials or its cache
+  Protect `main` and trust its whole history. Both push grants and run
+  tokens can select older commits. Don't share this worker, its credentials or its cache
   with untrusted builds.
 - Adapt `//:app` to the target to ship. `everything test //...` has to
   pass before `everything build //:app`. Put `zgap.yaml` in the app
@@ -489,6 +489,47 @@ nothing artifact gc -dir "$store" -older 720h -apply   # delete
   change or delete the files. They're not replicated: losing the disk
   loses them. Copy releases elsewhere before relying on them.
 
+## Push grants
+
+For either push hook, give each repository its own Workflow and hook
+identity. Upgrade the CLI and all servers first. Require TLS without
+`plain`, `tuning.audit: true` and [operator roles](cluster.md#operator-roles)
+on every server. Bind the hook account to just `push/build`, not `run/build`.
+
+As an administrator, review `nothing get workflow build -o json`, including
+its jobs, defaults and worker privileges. Use its `uid` and `generation`
+(not `version`, which changes on every start). With shell tracing off,
+mint locally using the cluster token:
+
+```sh
+push=$(nothing hook mint -ttl 1h workflow/build/7/2 git-app)
+NOTHING_TOKEN="$push" nothing auth can-i push workflow/build
+```
+
+Minting doesn't check the Workflow or role. The permission check tests the
+server's policy, not the current UID or generation. Deliver `push` privately
+as `NOTHING_RUN_TOKEN` and unset the local variable. Renew before expiry
+(default one hour, whole seconds from 1s to 24h). Restart `nothing hook`
+with the new environment, keeping its replay directory. A spec change or
+replacement requires a new review and grant. Remove the binding or revoke
+the token digest on every server to stop new starts. Existing Runs continue.
+
+Each start sets only `ref` to a full Git object ID. The server uses the
+other defaults, priority zero and key `git:ID` for both hooks. Normal
+Workflow deduplication applies, not permanent replay protection. A grant
+can't raise another Run's priority or cancel it with `concurrency: replace`.
+Writes appear in the audit trail as `push/git-app`.
+
+The credential holder can submit **any** commit ID repeatedly. The server
+doesn't authenticate Git events or check branch membership. Use a fixed
+repository and verify ancestry in trusted code before running a checkout.
+The grant doesn't pin external dependencies, Secrets or worker state.
+
+Both hooks still accept `nothing token -run build` in `NOTHING_RUN_TOKEN`.
+That legacy token doesn't expire, follows the name across replacements and
+allows arbitrary declared inputs and priority. The GitHub hook sends no
+key with a legacy token. Neither hook retries a refused grant as a run token.
+
 ## Git post-receive hook
 
 On a Git server you control, use the repository's `hooks/post-receive`
@@ -505,8 +546,8 @@ exec nothing post-receive -branch main -workflow build
   can run code with the build's privileges. Don't accept environment
   settings from pushers. The hook trusts its stdin, not a remote webhook.
 - Set `NOTHING_ADDR` to one HTTPS server, `NOTHING_CACERT` to its CA file
-  if needed and `NOTHING_RUN_TOKEN` to the output of `nothing token -run
-  build` from a trusted machine. Keep credentials out of arguments and
+  if needed and `NOTHING_RUN_TOKEN` to a [push grant](#push-grants)
+  from a trusted machine. Keep credentials out of arguments and
   logs. Leave `NOTHING_TOKEN` unset. No agent config or listener is used.
 - Declare `inputs: {ref: ""}`. Check out `${inputs.ref}` from a fixed
   repository. Use `concurrency: queue` if pushes can overlap. Only the new
@@ -548,7 +589,7 @@ nothing hook -socket /run/hook/github.sock -state /var/lib/hook \
   no stale socket on restart. Keep `-state` outside the runtime directory.
 - Set `NOTHING_ADDR` to one HTTPS server, e.g. `https://10.0.0.11:4650`,
   and `NOTHING_CACERT` to the CA file if needed. On a trusted machine,
-  capture `nothing token -run build` directly into the service's secret
+  capture a [push grant](#push-grants) directly into the service's secret
   store as `NOTHING_RUN_TOKEN`. Use a separate random `NOTHING_HOOK_SECRET`
   of at least 32 bytes. Keep both out of arguments and logs. Leave
   `NOTHING_TOKEN` unset. The hook never reads the agent config.

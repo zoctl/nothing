@@ -131,6 +131,10 @@ func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartReques
 		if review != nil && (o.UID != review.UID || o.Version != review.Version) {
 			return nil, fmt.Errorf("%w: review the Workflow again", store.ErrConflict)
 		}
+		push, hook := ctx.Value(pushKey{}).(pushGrant)
+		if hook && (o.UID != push.uid || o.Generation != push.generation) {
+			return nil, fmt.Errorf("%w: review the Workflow and renew the push grant", store.ErrConflict)
+		}
 		wf, err := spec.Decode[spec.WorkflowSpec, spec.WorkflowStatus](o)
 		if err != nil {
 			code = http.StatusInternalServerError
@@ -154,6 +158,11 @@ func (s *Server) startRun(ctx context.Context, name string, req ctrl.StartReques
 		}
 		if review != nil && (!st.New || len(st.Cancel) > 0) {
 			return nil, fmt.Errorf("%w: checked starts cannot change another Run", store.ErrConflict)
+		}
+		// A key collision must never raise priority, cancel another build or
+		// acknowledge a different commit or an older Workflow's Run.
+		if hook && (len(st.Cancel) != 0 || st.Raised || !st.New && !push.sameBuild(st.Run, wf, req.Inputs["ref"])) {
+			return nil, fmt.Errorf("%w: conflicting push build", store.ErrConflict)
 		}
 		out.Run, out.Existing = st.Run.Name, !st.New
 		var ops []store.Op

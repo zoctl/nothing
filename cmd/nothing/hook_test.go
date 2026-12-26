@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/server"
 )
 
@@ -86,6 +87,51 @@ func TestHookPush(t *testing.T) {
 	a, b := <-codes, <-codes
 	if !((a == 202 && b == 409) || (a == 409 && b == 202)) || calls.Load() != 1 {
 		t.Fatalf("statuses %d, %d; runs %d", a, b, calls.Load())
+	}
+}
+
+func TestHookMint(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", t.TempDir()+"/missing")
+	t.Setenv("NOTHING_CACERT", "")
+	t.Setenv("NOTHING_TOKEN", "test-key")
+	var out strings.Builder
+	for _, args := range []string{"mint", "mint workflow/build/1 ci", "mint workflow/build/0/1 ci", "mint workflow/build/1/03 ci", "mint -ttl 25h workflow/build/1/3 ci", "mint workflow/build/1/3 ../ci"} {
+		if dispatch(t.Context(), &out, "hook", strings.Fields(args)) == nil || out.Len() != 0 {
+			t.Fatal("accepted", args)
+		}
+	}
+	if err := dispatch(t.Context(), &out, "hook", strings.Fields("mint -ttl 24h workflow/build/1/3 ci")); err != nil {
+		t.Fatal(err)
+	}
+	grant := strings.TrimSpace(out.String())
+	calls := 0
+	h := testHook(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		b, err := io.ReadAll(r.Body)
+		if err != nil || string(b) != `"`+hookTestSHA+`"` || r.Method != "POST" || r.URL.RequestURI() != "/v1/workflows/build/push" || r.Header.Get("Authorization") != "Bearer "+grant {
+			t.Error("unexpected push request")
+		}
+		io.WriteString(w, `{"run":"build-1"}`)
+	})
+	t.Setenv("NOTHING_RUN_TOKEN", grant)
+	c, err := hookClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.HTTP = h.client.HTTP
+	h.client = c
+	if got := hookStatus(h, hookRequest(hookBody(time.Now()))); got != 202 {
+		t.Fatal(got)
+	}
+	update := strings.Repeat("0", 40) + " " + hookTestSHA + " refs/heads/main\n"
+	for _, name := range []string{"build", "other"} {
+		err := postReceive(t.Context(), strings.NewReader(update), io.Discard, []string{"-workflow", name, "-branch", "main"}, func() (*api.Client, error) { return c, nil })
+		if (err == nil) != (name == "build") {
+			t.Fatal("unexpected grant scope", name, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal("unexpected calls", calls)
 	}
 }
 

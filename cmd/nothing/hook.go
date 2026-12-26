@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -39,7 +40,31 @@ type pushHook struct {
 	client                        *api.Client
 }
 
+const hookMintUsage = "nothing hook mint [-ttl 1h] workflow/NAME/UID/GENERATION ACTOR"
+
+func mintHook(out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("hook mint", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ttl := fs.Duration("ttl", time.Hour, "credential lifetime")
+	if fs.Parse(args) != nil || fs.NArg() != 2 {
+		return errors.New("usage: " + hookMintUsage)
+	}
+	c, err := bearerClient("hook mint")
+	if err != nil {
+		return err
+	}
+	credential, err := server.PushToken(c.Token, fs.Arg(1), fs.Arg(0), *ttl)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, credential)
+	return err
+}
+
 func hookCmd(ctx context.Context, out io.Writer, args []string) error {
+	if len(args) > 0 && args[0] == "mint" {
+		return mintHook(out, args[1:])
+	}
 	var h pushHook
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -69,6 +94,9 @@ func hookCmd(ctx context.Context, out io.Writer, args []string) error {
 	h.client, err = hookClient()
 	if err != nil {
 		return err
+	}
+	if target := server.PushWorkflow(h.client.Token); target != "" && target != h.workflow {
+		return errors.New("push grant is for another Workflow")
 	}
 	l, err := net.Listen("unix", *socket)
 	if err != nil {
@@ -101,7 +129,8 @@ func hookDir(path string, forbidden os.FileMode) bool {
 func hookClient() (*api.Client, error) {
 	token := os.Getenv("NOTHING_RUN_TOKEN")
 	b, err := hex.DecodeString(token)
-	if err != nil || len(b) != sha256.Size || os.Getenv("NOTHING_TOKEN") != "" || token == os.Getenv("NOTHING_HOOK_SECRET") {
+	legacy := err == nil && len(b) == sha256.Size
+	if !legacy && server.PushWorkflow(token) == "" || os.Getenv("NOTHING_TOKEN") != "" || token == os.Getenv("NOTHING_HOOK_SECRET") {
 		return nil, errors.New("hook needs a separate NOTHING_RUN_TOKEN and NOTHING_TOKEN unset")
 	}
 	addr := os.Getenv("NOTHING_ADDR")
@@ -205,9 +234,16 @@ func (h *pushHook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func startPush(ctx context.Context, c *api.Client, workflow, commit, key string) error {
-	req := server.RunRequest{Inputs: map[string]string{"ref": commit}, Key: key}
+	path := "/v1/workflows/" + workflow + "/run"
+	var req any = server.RunRequest{Inputs: map[string]string{"ref": commit}, Key: key}
+	if strings.HasPrefix(c.Token, api.PushPrefix) {
+		if server.PushWorkflow(c.Token) != workflow {
+			return errors.New("push grant does not match Workflow")
+		}
+		path, req = "/v1/workflows/"+workflow+"/push", commit
+	}
 	var started server.RunStarted
-	if err := c.DoWithin(ctx, 4*time.Second, http.MethodPost, "/v1/workflows/"+workflow+"/run", req, &started); err != nil {
+	if err := c.DoWithin(ctx, 4*time.Second, http.MethodPost, path, req, &started); err != nil {
 		return err
 	}
 	n, err := strconv.Atoi(strings.TrimPrefix(started.Run, workflow+"-"))

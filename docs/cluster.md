@@ -549,19 +549,22 @@ every server and set `operatorRolesFile: /etc/nothing/operators` in
 each server's config. Requires TLS without `plain` and a cluster token.
 Restart each server once. Without this setting, servers still accept
 signed observer and promoter grants without checking roles, but reject
-[namespace administrators](cli.md#administer-one-namespace). The file
+[namespace administrators](cli.md#administer-one-namespace) and
+[push grants](workflows.md#push-grants). The file
 isn't in Raft or backups. Install it before joining or recovering a server.
 
 ```text
 role watch read/status read/events read/upgrade/status
 role deploy read/canary/web promote/web rollback/service/web rollback/route/web deploy/blue/web
 role build run/build stage
+role hook push/build
 role resize scale/blue/web
 role maintain admin/blue
 bind ops maintain 2026-01-01T00:00:00Z
 bind on-call watch 2026-01-01T00:00:00Z
 bind release deploy 2026-01-01T00:00:00Z
 bind ci build 2026-01-01T00:00:00Z
+bind git-app hook 2026-01-01T00:00:00Z
 bind oncall resize 2026-01-01T00:00:00Z
 ```
 
@@ -579,7 +582,9 @@ workers and backups keep their separate permissions.
   names, not patterns. `scale/NAMESPACE/SERVICE` and `deploy/NAMESPACE/SERVICE`
   also require the corresponding namespace binding. `stage` covers any
   independently signed staging plan, but each token still authorizes just
-  one exact request.
+  one exact request. `push/WORKFLOW` requires auditing and a separate
+  grant pinned to the Workflow UID and generation. It permits repeated
+  starts with a Git ID, not the default-only checked start of `run/WORKFLOW`.
 - `bind ACTOR ROLE SINCE` assigns one role per actor. Role and actor names
   are lower-case DNS labels up to 63 characters. Only tokens issued at or
   after `SINCE` (UTC, whole seconds) work. To revoke all grants for an

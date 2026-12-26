@@ -26,6 +26,9 @@ func ValidateBackup(token, digest, path string, secureServer bool) error {
 	if strings.HasPrefix(token, observerPrefix) {
 		return errors.New("an observer credential cannot be an agent token")
 	}
+	if strings.HasPrefix(token, api.PushPrefix) {
+		return errors.New("a push credential cannot be an agent token")
+	}
 	if strings.HasPrefix(token, api.NamespaceAdminPrefix) {
 		return errors.New("a namespace administrator credential cannot be an agent token")
 	}

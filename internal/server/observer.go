@@ -72,7 +72,7 @@ func CanMint(token string) bool { return clusterKey(token) }
 func clusterKey(token string) bool {
 	return token != "" && strings.TrimSpace(token) == token && !IsWorkerToken(token) && !strings.HasPrefix(token, BackupPrefix) &&
 		!strings.HasPrefix(token, "callback-v1.") && !strings.HasPrefix(token, observerPrefix) && !strings.HasPrefix(token, PromoterPrefix) &&
-		!strings.HasPrefix(token, api.NamespaceAdminPrefix)
+		!strings.HasPrefix(token, api.NamespaceAdminPrefix) && !strings.HasPrefix(token, api.PushPrefix)
 }
 
 func signObserver(token, name string, issued, expires int64) string {

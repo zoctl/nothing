@@ -40,6 +40,7 @@ import (
 //	                                         unchanged=1 for no objects when nothing is new,
 //	                                         delta=1 for only the ones written since index
 //	POST   /v1/schedules/{name}/run          a run now
+//	POST   /v1/workflows/{name}/push        start a pinned build with a Git commit
 //	POST   /v1/workflows/{name}/run         start with caller inputs
 //	POST   /v1/workflows/{name}/run/{uid}/{version}  start once with reviewed defaults
 //	GET    /v1/instances/{name}/logs         ?run=&tail=&follow=1, from the node
@@ -103,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 		watch(w, r)
 	})
 	mux.HandleFunc("POST /v1/schedules/{name}/run", write(s.handleRunSchedule))
+	mux.HandleFunc("POST /v1/workflows/{name}/push", write(s.handlePush))
 	mux.HandleFunc("POST /v1/workflows/{name}/run", write(s.handleRunWorkflow))
 	mux.HandleFunc("POST /v1/workflows/{name}/run/{uid}/{version}", write(s.handleCheckedRun))
 	mux.HandleFunc("POST /v1/runs/{name}/{action}", write(s.handleRunAction))

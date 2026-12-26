@@ -39,7 +39,9 @@ rejects an empty `NOTHING_TOKEN` override or an unreadable configured CA.
 
 To start a Workflow from a push, use [`nothing post-receive`](workflows.md#git-post-receive-hook)
 on a Git server or [`nothing hook`](workflows.md#github-push-hook) for
-signed GitHub events. Both use a Workflow run token, not agent credentials.
+signed GitHub events. Both accept a [push grant](workflows.md#push-grants)
+from `nothing hook mint [-ttl 1h] workflow/NAME/UID/GENERATION ACTOR` or a
+legacy Workflow run token, not agent credentials.
 [`nothing artifact`](workflows.md#local-artifacts) stores and retrieves build
 outputs by digest on the worker, without cluster access.
 [`nothing commit-status`](workflows.md#github-commit-status) previews a GitHub
@@ -315,6 +317,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | `promote` | `route/NAME/VERSION/WEIGHT` (one manual canary step) |
 | `rollback` | `service/NAME/UID/VERSION/GEN` or `route/NAME/UID/VERSION/GEN` (one checked rollback) |
 | `run` | `workflow/NAME` (regular start) or `workflow/NAME/UID/VERSION` (checked start) |
+| `push` | `workflow/NAME` (hook start with a Git commit ID) |
 | `reveal` | `secret/NAME` |
 | `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |
 | `watch` | `assignments` (a scoped worker sees only its own) |

@@ -26,6 +26,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Accepts the cluster token or a [named promoter](cli.md#delegate-one-promotion) over HTTPS. Returns the new `weight`, or 409 for a stale or unready step. |
 | `GET /v1/canary/{name}/{uid}/{generation}` | [Check a staged Route](cli.md#check-a-canary) with the cluster token or a [named observer](#named-observers). Returns `{name, uid, generation, phase, weight, confirmed}` after a Raft no-op. Check `confirmed`, not HTTP 200 or the weight. Returns 409 for a missing, replaced, changed or unstaged Route. |
 | `POST /v1/schedules/{name}/run` | |
+| `POST /v1/workflows/{name}/push` | [Push grant](workflows.md#push-grants) only, over HTTPS. No query. Send one JSON string (nonzero Git ID, 40 or 64 lowercase hex digits), known length up to 128 bytes. Returns `{"run":"NAME"}` with `existing:true` on deduplication, 404 if missing or 409 for a stale grant pin or conflicting build. |
 | `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
 | `POST /v1/workflows/{name}/run/{uid}/{version}` | [Checked start](workflows.md#delegate-one-start). No query or body. Accepts the cluster token or a named promoter over HTTPS. Creates one Run with default inputs, no key and priority zero. Returns `{"run":"NAME"}`, 404 if missing or 409 for a stale review or a conflict with `forbid` or `replace`. |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
@@ -291,8 +292,8 @@ Each record includes `index`, `time`, `actor`, `action` and `object`:
   changes). Only applied operations count, including successful operations
   in a partially rejected batch. `admin` means the shared credential,
   including trusted agents and the web UI, not an individual operator.
-  Scoped credentials use `admin/NAME`, `promoter/NAME`, `worker/NODE`
-  or `run/WORKFLOW`.
+  Scoped credentials use `admin/NAME`, `promoter/NAME`, `worker/NODE`,
+  `push/NAME` or `run/WORKFLOW`.
   `X-Nothing-By` isn't an identity. Internal writes use `controller`.
 - `kv` records `txn`, `grant` and `revoke` against `KV/cluster`. `changes`
   counts keys written or removed and leases granted or removed, not reads.

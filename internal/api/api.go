@@ -122,9 +122,10 @@ func (c *Client) Get(ctx context.Context, path string, out any) (uint64, error) 
 }
 
 const NamespaceAdminPrefix = "namespace-admin-v1."
+const PushPrefix = "push-v1."
 
 func (c *Client) do(ctx context.Context, d time.Duration, method, path string, in, out any) (uint64, error) {
-	if strings.HasPrefix(c.Token, NamespaceAdminPrefix) {
+	if strings.HasPrefix(c.Token, NamespaceAdminPrefix) || strings.HasPrefix(c.Token, PushPrefix) {
 		if _, err := c.HTTPSRequests(ctx, method, path); err != nil {
 			return 0, err
 		}
