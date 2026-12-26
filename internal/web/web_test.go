@@ -223,6 +223,26 @@ const fetch = () => new Promise(() => {}), setInterval = () => {};
 	}
 }
 
+func TestRepositoryView(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const repo = {kind:"Repository", name:"prod", spec:{url:"<private>", branch:"main", path:"env/prod", interval:"1m", mode:"sync", approvedCommit:"a".repeat(40)}};
+const config = {kind:"Config", name:"included", labels:{gitset:"prod"}, spec:{}};
+const other = {...config, name:"unrelated", labels:{gitset:"other"}};
+objects = new Map([repo,config,other].map((o)=>[ref(o),o]));
+assert.ok(kinds.includes("Repository"));
+assert.match(rows([repo]), /main:env\/prod every 1m/);
+const html=detail(repo);
+assert.match(html,/Repositories/);
+assert.match(html,/&#60;private&#62;/);
+assert.match(html,/Approved commit <code>a{40}/);
+assert.match(html,/included/);
+assert.doesNotMatch(html,/unrelated|<private>/);
+assert.match(detail(config),/#Repository\/prod/);
+assert.doesNotMatch(detail(other),/Repository policy/);
+`)
+}
+
 func TestCanaryRoute(t *testing.T) {
 	testViews(t, `
 const assert = require("node:assert/strict");

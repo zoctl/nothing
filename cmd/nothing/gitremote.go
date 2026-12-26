@@ -3,34 +3,25 @@ package main
 import (
 	"context"
 	"errors"
-	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
-	"strings"
 	"time"
+
+	"github.com/zoctl/nothing/internal/spec"
 )
 
 const syncUsage = "nothing sync -dir DIR -set NAME [-repo PATH | -remote URL -branch NAME] (-preview | -approve COMMIT [-resume]) [-interval 1m] [-o json [-alerts]]"
 
 type gitRemote struct{ url, branch, protocol string }
 
-var gitHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
-
-func gitBranch(name string) bool {
-	return validGitDir(name) && validPushRef("refs/heads/"+name) && !strings.HasPrefix(name, "refs/") && name != "HEAD"
-}
+func gitBranch(name string) bool { return spec.ValidGitBranch(name) }
 
 func parseGitRemote(raw, branch string) *gitRemote {
-	u, err := url.Parse(raw)
-	if err != nil || u.String() != raw || !gitBranch(branch) || !gitHost.MatchString(u.Hostname()) ||
-		u.Host != u.Hostname() && u.Port() == "" || !validGitDir(strings.TrimPrefix(u.Path, "/")) || strings.ContainsAny(raw, "%?#") {
+	protocol := spec.GitRemoteProtocol(raw)
+	if protocol == "" || !gitBranch(branch) {
 		return nil
 	}
-	if !(u.Scheme == "https" && u.User == nil || u.Scheme == "ssh" && (u.User == nil || u.User.String() == "git")) {
-		return nil
-	}
-	return &gitRemote{raw, branch, u.Scheme}
+	return &gitRemote{raw, branch, protocol}
 }
 
 // Each pass gets a private object database, no work tree files and no

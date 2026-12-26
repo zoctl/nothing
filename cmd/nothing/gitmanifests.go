@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,19 +21,7 @@ const (
 	maxGitInput   = 8 << 20
 )
 
-var gitManifestDirPart = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$`)
-
-func validGitDir(dir string) bool {
-	if dir == "" || len(dir) > 256 {
-		return false
-	}
-	for part := range strings.SplitSeq(dir, "/") {
-		if !gitManifestDirPart.MatchString(part) || part == "." || part == ".." || strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	return true
-}
+func validGitDir(dir string) bool { return spec.ValidGitDir(dir) }
 
 // gitManifests trusts the local checkout, not the contents of its manifests.
 // Resolve HEAD once. Neither paths nor YAML errors belong in drift output.

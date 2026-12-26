@@ -410,7 +410,7 @@ func (u *ui) key(k string) {
 	}
 }
 
-var uiKindNames = []string{"instances", "services", "jobs", "schedules", "routes", "nodes", "pools", "configs", "secrets"}
+var uiKindNames = []string{"instances", "services", "jobs", "schedules", "routes", "nodes", "pools", "configs", "secrets", "repositories"}
 
 // complete is the kind name text starts, for the : prompt.
 func complete(text string) string {
@@ -1343,7 +1343,7 @@ func (u *ui) titled(title string, w int) string {
 func (u *ui) footer(w int) string {
 	var crumbs []string
 	for _, v := range u.stack {
-		name := strings.ToLower(v.kind) + "s"
+		name := spec.Plural(v.kind)
 		switch v.mode {
 		case modeLogs:
 			name = "logs"
@@ -1437,7 +1437,7 @@ func (u *ui) listBody(v *uiView, w, room int) ([]string, int) {
 	n := room - len(body)
 	u.bodyRows = max(1, n)
 	if len(rows) == 0 {
-		what := "no " + strings.ToLower(v.kind) + "s"
+		what := "no " + spec.Plural(v.kind)
 		if v.filter != "" {
 			what += " match " + v.filter
 		}
@@ -1607,7 +1607,7 @@ func fit(s string, w int) string {
 
 var helpLines = strings.Split(`Everywhere
   :KIND [FILTER]   list a kind: instances, services, jobs, schedules, routes,
-                   nodes, pools, configs, secrets (svc, inst work; tab completes)
+                   nodes, pools, configs, secrets, repositories (tab completes)
   ?                this help
   esc              clear the filter or search, or go back
   q                go back; quit from the first list

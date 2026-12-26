@@ -124,6 +124,13 @@ For a write the leader rechecks the full set before appending the atomic
 batch. A conflict returns 409. Read again rather than dropping conditions
 or falling back to `/v1/apply` on older servers.
 
+- `repository` is a `{"uid":12,"version":42}` match on the
+  [Repository](cli.md#repository-policy) named by `gitset`. Include a full
+  `gitCommit` and omit `members`. Required on Git writes to a set with a
+  policy. The leader checks identity, version and mode before append.
+  `report` blocks writes, `approval` takes the caller's commit and `sync`
+  requires `approvedCommit`. A stale pin conflicts even on a dry run;
+  dry comparisons without a pin remain available.
 - `gitset` names the inventory for [drift](cli.md#git-drift). Manifests must
   carry that label. Existing objects must belong to that set and have no
   owner. Extra Services, Routes, Configs, Schedules or Workflows with the

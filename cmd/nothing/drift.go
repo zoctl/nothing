@@ -16,12 +16,13 @@ import (
 
 // A generation alone doesn't cover relabels or delete/recreate.
 type checkedApply struct {
-	Objects   []*spec.Object          `json:"objects"`
-	Expect    map[string]server.Match `json:"expect"`
-	GitSet    string                  `json:"gitset,omitempty"`
-	GitCommit string                  `json:"gitCommit,omitempty"`
-	GitResume bool                    `json:"gitResume,omitempty"`
-	Members   map[string]server.Match `json:"members,omitempty"`
+	Objects    []*spec.Object          `json:"objects"`
+	Expect     map[string]server.Match `json:"expect"`
+	GitSet     string                  `json:"gitset,omitempty"`
+	GitCommit  string                  `json:"gitCommit,omitempty"`
+	GitResume  bool                    `json:"gitResume,omitempty"`
+	Members    map[string]server.Match `json:"members,omitempty"`
+	Repository *server.Match           `json:"repository,omitempty"`
 }
 
 func newCheckedApply(objs []*spec.Object) checkedApply {
@@ -116,6 +117,9 @@ func (s gitSource) run(ctx context.Context, out io.Writer, c *api.Client, mode g
 	req.GitSet = s.set
 	if mode.sync {
 		req.GitCommit = commit
+		if mode.repository != nil {
+			req.Repository = &mode.repository.match
+		}
 	}
 	report := gitReport{Commit: commit, Set: s.set, Time: time.Now().UTC()}
 	// List just our inventory. If a name is in use outside the set, even

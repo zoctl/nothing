@@ -16,29 +16,31 @@ import (
 )
 
 const (
-	KindService  = "Service"
-	KindJob      = "Job"
-	KindSchedule = "Schedule"
-	KindRoute    = "Route"
-	KindSecret   = "Secret"
-	KindConfig   = "Config"
-	KindNode     = "Node"
-	KindInstance = "Instance"
-	KindPool     = "Pool"
-	KindWorkflow = "Workflow"
-	KindRun      = "Run"
+	KindService    = "Service"
+	KindJob        = "Job"
+	KindSchedule   = "Schedule"
+	KindRoute      = "Route"
+	KindSecret     = "Secret"
+	KindConfig     = "Config"
+	KindNode       = "Node"
+	KindInstance   = "Instance"
+	KindPool       = "Pool"
+	KindRepository = "Repository"
+	KindWorkflow   = "Workflow"
+	KindRun        = "Run"
 )
 
 // Kinds are every kind, in the order apply writes them: what others refer
 // to comes first.
-var Kinds = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool, KindNode, KindRun, KindInstance}
+var Kinds = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool, KindRepository, KindNode, KindRun, KindInstance}
 
 // Applied are the kinds people write with apply; the cluster writes the
 // rest.
-var Applied = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool}
+var Applied = []string{KindSecret, KindConfig, KindService, KindJob, KindWorkflow, KindSchedule, KindRoute, KindPool, KindRepository}
 
 // GitKinds is the inventory both drift and checked apply compare. Never
-// import credentials, start one-off jobs or provision machines from Git.
+// import credentials, start one-off jobs, provision machines or change
+// the source of the inventory from Git.
 var GitKinds = []string{KindService, KindConfig, KindRoute, KindSchedule, KindWorkflow}
 
 var gitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -56,11 +58,19 @@ func KnownKind(s string) (string, bool) {
 	}
 	for _, k := range Kinds {
 		kl := strings.ToLower(k)
-		if l == kl || l == kl+"s" {
+		if l == kl || l == Plural(k) {
 			return k, true
 		}
 	}
 	return "", false
+}
+
+// Plural is the lowercase inventory name for a canonical kind.
+func Plural(kind string) string {
+	if kind == KindRepository {
+		return "repositories"
+	}
+	return strings.ToLower(kind) + "s"
 }
 
 // Meta is what every object has.
@@ -132,15 +142,16 @@ type Typed[S, T any] struct {
 }
 
 type (
-	Service  = Typed[ServiceSpec, ServiceStatus]
-	Job      = Typed[JobSpec, JobStatus]
-	Schedule = Typed[ScheduleSpec, ScheduleStatus]
-	Route    = Typed[RouteSpec, RouteStatus]
-	Secret   = Typed[SecretSpec, struct{}]
-	Config   = Typed[ConfigSpec, struct{}]
-	Node     = Typed[NodeSpec, NodeStatus]
-	Instance = Typed[InstanceSpec, InstanceStatus]
-	Workflow = Typed[WorkflowSpec, WorkflowStatus]
+	Service    = Typed[ServiceSpec, ServiceStatus]
+	Job        = Typed[JobSpec, JobStatus]
+	Schedule   = Typed[ScheduleSpec, ScheduleStatus]
+	Route      = Typed[RouteSpec, RouteStatus]
+	Secret     = Typed[SecretSpec, struct{}]
+	Config     = Typed[ConfigSpec, struct{}]
+	Repository = Typed[RepositorySpec, struct{}]
+	Node       = Typed[NodeSpec, NodeStatus]
+	Instance   = Typed[InstanceSpec, InstanceStatus]
+	Workflow   = Typed[WorkflowSpec, WorkflowStatus]
 	// WorkflowRun is a Run: the name Run is a process's.
 	WorkflowRun = Typed[WorkflowRunSpec, WorkflowRunStatus]
 )

@@ -273,14 +273,16 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	var commit string
 	var resume bool
 	var members map[string]Match
+	var repository *Match
 	if r.URL.Path == "/v1/apply-checked" {
 		var req struct {
-			Objects   json.RawMessage  `json:"objects"`
-			Expect    map[string]Match `json:"expect"`
-			GitSet    string           `json:"gitset"`
-			GitCommit string           `json:"gitCommit"`
-			GitResume bool             `json:"gitResume"`
-			Members   map[string]Match `json:"members"`
+			Objects    json.RawMessage  `json:"objects"`
+			Expect     map[string]Match `json:"expect"`
+			GitSet     string           `json:"gitset"`
+			GitCommit  string           `json:"gitCommit"`
+			GitResume  bool             `json:"gitResume"`
+			Members    map[string]Match `json:"members"`
+			Repository *Match           `json:"repository"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
@@ -291,6 +293,11 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		body, expect = req.Objects, req.Expect
 		gitset, members = req.GitSet, req.Members
 		commit, resume = req.GitCommit, req.GitResume
+		repository = req.Repository
+		if repository != nil && (repository.UID == 0 || repository.Version == 0 || commit == "") {
+			writeErr(w, http.StatusBadRequest, errors.New("need repository uid, version and gitCommit"))
+			return
+		}
 		if commit != "" && (gitset == "" || members != nil || !spec.ValidGitID(commit)) || resume && commit == "" {
 			writeErr(w, http.StatusBadRequest, errors.New("need gitset and full gitCommit for sync"))
 			return
@@ -347,15 +354,22 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[o.Ref()] = true
 	}
+	dry := r.URL.Query().Get("dry") != ""
 	var check func() error
 	if expect != nil {
 		if gitset != "" && spec.ValidName(gitset, 50) != nil || members != nil && (len(objs) != 1 || objs[0].Kind != spec.KindService || len(members) == 0) {
 			writeErr(w, http.StatusBadRequest, errors.New("invalid gitset or members"))
 			return
 		}
-		check = func() error { return s.checkExpected(objs, expect, gitset) }
+		check = func() error {
+			if gitset != "" {
+				if err := s.checkRepository(gitset, repository, commit, dry); err != nil {
+					return err
+				}
+			}
+			return s.checkExpected(objs, expect, gitset)
+		}
 	}
-	dry := r.URL.Query().Get("dry") != ""
 	// ?generation=N: only over that generation of the one object (0:
 	// only when it isn't there), for a read, a change and an apply back
 	// that mustn't undo what somebody else applied in between.

@@ -264,6 +264,12 @@ doesn't mean every service stays available.
 
 ## Compare with Git
 
+Open Repositories to see a [Git set's policy](cli.md#repository-policy),
+approved commit and related live objects. Each member links back to its
+policy. Editing a policy doesn't start a fetch or redirect a running
+writer. It invalidates the writer's pin. The console comparison uses its
+own local checkout, not the Repository URL.
+
 To see which fields differ from a trusted local checkout, give `nothing web`
 `-git-repo`, `-git-dir` and `-git-set`. Omit them to leave the button and
 endpoint disabled.

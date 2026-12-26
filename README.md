@@ -11,7 +11,7 @@ Three of them are also servers: they keep the cluster's objects in Raft
 move the cluster toward what the objects ask for. The same binary is the
 CLI.
 
-What runs where is YAML you `apply`, like Kubernetes but smaller: eight
+What runs where is YAML you `apply`, like Kubernetes but smaller: nine
 kinds, no pods or deployments, no CRDs.
 
 | Kind | What it does |
@@ -24,6 +24,7 @@ kinds, no pods or deployments, no CRDs.
 | `Secret` | values sealed in Raft, for `${secret.NAME.KEY}` |
 | `Config` | plain values, for `${config.NAME.KEY}` |
 | `Pool` | an AWS Auto Scaling group or GCP managed instance group, grown for work that fits nowhere and shrunk when idle |
+| `Repository` | pins a Git set's source and approval policy for [nothing sync](docs/cli.md#repository-policy) |
 
 The cluster writes `Node`, `Instance` and `Run` objects itself.
 

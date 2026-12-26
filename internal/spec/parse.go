@@ -103,6 +103,18 @@ func parseDoc(raw any) (*Object, error) {
 		return nil, fmt.Errorf("%s objects are written by the cluster, not applied", kind)
 	}
 	o := &Object{Meta: Meta{Kind: kind, Name: d.Name, Labels: map[string]string(d.Labels)}}
+	if kind == KindRepository {
+		fields, _ := raw.(map[string]any)
+		if err := checkRepositoryFields(fields, "kind", "name", "labels", "spec"); err != nil {
+			return nil, fmt.Errorf("Repository: %w", err)
+		}
+		labels, _ := fields["labels"].(map[string]any)
+		for k, v := range labels {
+			if v == nil {
+				return nil, fmt.Errorf("Repository: label %q can't be null", k)
+			}
+		}
+	}
 	if kind == KindPool {
 		fields, _ := d.Spec.(map[string]any)
 		for k, value := range fields {
@@ -263,6 +275,12 @@ func Check(o *Object) error {
 	case KindPool:
 		s := &PoolSpec{}
 		target, validate = s, func() error { return s.validate() }
+	case KindRepository:
+		if _, present := o.Labels["gitset"]; present {
+			return fmt.Errorf("%s: a Repository can't have a gitset label", o.Ref())
+		}
+		s := &RepositorySpec{}
+		target, validate = s, s.validate
 	case KindWorkflow:
 		if len(o.Spec) > maxWorkflowSpec {
 			return fmt.Errorf("%s: a spec of %d KiB, more than %d", o.Ref(), len(o.Spec)>>10, maxWorkflowSpec>>10)
@@ -302,7 +320,7 @@ func Check(o *Object) error {
 // the service's plus "-" and up to 8 more.
 func maxName(kind string) int {
 	switch kind {
-	case KindService, KindJob:
+	case KindService, KindJob, KindRepository:
 		return 50
 	case KindSchedule:
 		return 40 // its jobs add -<unix time>

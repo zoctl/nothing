@@ -54,6 +54,11 @@ one before anything is made public. Only the latest release is fixed.
   distribute revocations to every server, including
   new and recovering ones. Use a different cluster token per cluster and
   after disaster recovery so credentials can't cross clusters.
+- A [Repository](docs/cli.md#repository-policy) governs checked Git writes,
+  not direct administrator edits. The server trusts the caller's commit
+  and manifests. Review the URL, branch, path and commit on the intended
+  cluster before pinning a policy. Never put credentials in a Repository.
+  Give the foreground reconciler a separate read-only Git key.
 - `stageSigner` requires an independent package signature on the staging
   endpoints, not on direct administrator writes. A signer must verify the
   source and package independently. Keep its private key outside the cluster

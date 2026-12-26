@@ -604,7 +604,9 @@ Review the commit before approving its full ID. Approval pins the Git
 input, not the previous preview. The second invocation compares again and
 applies that comparison in one [checked write](api.md#checked-apply).
 A concurrent change can abort it. Recheck drift after an error. Don't
-manage the same replica count from both Git and `autoscale`.
+manage the same replica count from both Git and `autoscale`. If there's
+a [Repository](#repository-policy) for the set, compare here but write
+with `sync -repository` instead.
 
 ## Git sync
 
@@ -682,6 +684,53 @@ and `resolved` the first clean comparison after drift. State resets on
 restart. `blocked` and `failed` stop the loop. A failed pass can have an
 empty commit. Monitor process exit too: setup or output failures can leave
 no report. Nothing sends a notification outside stdout.
+
+### Repository policy
+
+Apply a `Repository` separately from the manifests it tracks. Its name is
+their `gitset` (up to 50 characters). Don't put a `gitset` label on the
+policy itself. Run `nothing sync` on a trusted machine with a cluster
+token. Applying the policy neither starts a timer nor runs Git on the
+servers. The [remote branch](#track-a-remote-branch) credentials, limits
+and tip checks still apply. The URL is visible to cluster readers.
+
+```yaml
+kind: Repository
+name: prod
+spec:
+  url: ssh://git@git.example.com/ops/deploy.git
+  branch: main
+  path: manifests/
+  interval: 1m
+  mode: report
+  prune: false
+```
+
+```sh
+nothing apply -f repository.yaml
+nothing get repositories
+# After checking the source and policy, use the displayed name, UID and version.
+nothing sync -repository prod/12/42 -preview -watch -o json -alerts
+```
+
+- `report`: preview only. In any mode `-preview` follows the branch and
+  never writes. Omit `-watch` to compare once.
+- `approval`: preview, review the commit and run `nothing sync -repository
+  prod/12/43 -approve FULL_COMMIT_ID` once. The version here and below is
+  an example. Use `-resume` only for a reviewed rollback hold.
+- `sync`: add `approvedCommit: 'FULL_COMMIT_ID'` to the spec. Run
+  `nothing sync -repository prod/12/44 -reconcile` once, then add `-watch`
+  to repair drift at that commit. It won't deploy a new branch tip or
+  overwrite a different recorded commit on a timer. Use `-approve` with
+  that same ID for a one-shot write or to resume a hold.
+
+Use a relative manifest directory and an interval of `10s` to `24h`.
+Pruning isn't supported. Don't supply source or interval flags with
+`-repository`. Each pass rereads the policy before fetching. Editing or
+recreating it requires a new pin. Stop the old writer and review the new
+policy before restarting, including after restoring a backup. Never
+generate pins from an unreviewed API response. Deleting the policy allows
+ordinary unpinned Git writes again. It doesn't delete set members.
 
 ### Open a draft PR
 

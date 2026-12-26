@@ -4,6 +4,7 @@ const $ = (s) => document.querySelector(s),
     String(s ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";"),
   json = (v) => JSON.stringify(v, null, 2),
   ref = (o) => o.kind + "/" + o.name;
+const plural = (k) => k === "Repository" ? "Repositories" : k + "s";
 const kinds = [
     "Node",
     "Service",
@@ -14,6 +15,7 @@ const kinds = [
     "Run",
     "Route",
     "Pool",
+    "Repository",
     "Config",
     "Secret",
   ],
@@ -24,6 +26,7 @@ const kinds = [
     "Schedule",
     "Route",
     "Pool",
+    "Repository",
     "Config",
   ];
 const date = (s) => (s ? new Date(s).toLocaleString() : "not set"),
@@ -353,6 +356,8 @@ function describe(o) {
           : p.service,
         p.host + (p.path || "/"),
       ];
+    case "Repository":
+      return [p.mode, `${p.branch}:${p.path} every ${p.interval}`];
     case "Pool":
       return [`${s.desired ?? 0} desired`, `${p.min ?? 0} to ${p.max} nodes`];
     case "Schedule":
@@ -563,13 +568,20 @@ function detail(o) {
     actions += btn("history", deployment(o) ? "Deployment timeline" : "Revisions");
     if (!propose) actions += btn("delete", "Delete", "bad");
   }
+  if (k === "Repository") {
+    related = [...objects.values()].filter((x) => gitManaged(x) && x.labels.gitset === n);
+    const approval = p.approvedCommit ? `<p>Approved commit <code>${esc(p.approvedCommit)}</code></p>` : "";
+    extra = `<section><h2>${esc(p.mode)} · ${esc(p.interval)}</h2><code>${esc(p.url)}</code><p>${esc(p.branch)}: ${esc(p.path)}</p>${approval}<p>Policy only. Run nothing sync separately. Review a new version before restarting sync.</p></section>`;
+  }
   if (gitManaged(o)) {
+    if (objects.has(`Repository/${o.labels.gitset}`))
+      actions += `<a class="pill" href="#Repository/${esc(o.labels.gitset)}">Repository policy</a>`;
     if (compare) actions += btn("git-drift", propose ? "Git drift &amp; propose PR" : "Git drift");
     const source = o.gitCommit ? `Commit <code>${esc(o.gitCommit)}</code>` : "No recorded commit";
     const hold = o.gitHold ? `<p class="warn">Rollback paused sync for this Git set. Review before resuming.</p>` : "";
     extra = `<section><h2>Git set ${esc(o.labels.gitset)}</h2>${source}${hold}</section>` + extra;
   }
-  return `<div class="eyebrow"><a href="#${k}">${k}s</a> / g${o.generation || 0}</div><h1>${esc(n)}</h1>${o.owner ? `<a class="pill" href="#${esc(o.owner)}">${esc(o.owner)}</a>` : ""}<section class="row">${actions}</section>${bad ? `<section class="warn">${esc(bad)}</section>` : ""}${extra}${related.length ? `<section><h2>Related · ${related.length}</h2>${rows(related)}</section>` : ""}${fold("Status", s, true)}${fold("Spec", p)}${fold("Metadata", { ...o, spec: undefined, status: undefined })}`;
+  return `<div class="eyebrow"><a href="#${k}">${plural(k)}</a> / g${o.generation || 0}</div><h1>${esc(n)}</h1>${o.owner ? `<a class="pill" href="#${esc(o.owner)}">${esc(o.owner)}</a>` : ""}<section class="row">${actions}</section>${bad ? `<section class="warn">${esc(bad)}</section>` : ""}${extra}${related.length ? `<section><h2>Related · ${related.length}</h2>${rows(related)}</section>` : ""}${fold("Status", s, true)}${fold("Spec", p)}${fold("Metadata", { ...o, spec: undefined, status: undefined })}`;
 }
 function maintenanceJob(j) {
   const m = j.spec.maintenance, s = j.status || {}, p = s.maintenance || {};
@@ -699,7 +711,7 @@ function draw() {
   $("nav").innerHTML = ["", "Topology", "Maintenance", ...kinds]
     .map((k) => {
       const inventory = kinds.includes(k);
-      return `<a href="#${k}" class="${kind === k ? "current" : ""}">${inventory ? k + "s" : k || "Overview"} <b>${inventory ? list(k).length : ""}</b></a>`;
+      return `<a href="#${k}" class="${kind === k ? "current" : ""}">${inventory ? plural(k) : k || "Overview"} <b>${inventory ? list(k).length : ""}</b></a>`;
     })
     .join("");
   const opened = [...document.querySelectorAll("#view details[open]")].map(
@@ -726,7 +738,7 @@ function draw() {
   else if (obj()) html = detail(obj());
   else if (kinds.includes(r))
     html =
-      `<div class="eyebrow">Inventory / ${list(r).length}</div><h1>${r}s</h1>` +
+      `<div class="eyebrow">Inventory / ${list(r).length}</div><h1>${plural(r)}</h1>` +
       (r === "Node"
         ? btn("capacity", "Capacity") + (nodes().length ? btn("simulate", "Simulate node loss") : "")
         : "") +

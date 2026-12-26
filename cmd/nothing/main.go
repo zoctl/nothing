@@ -127,6 +127,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing worker retire -key worker.key -keys worker.keys -out NEW  prepare a new policy offline without the matching one-run key
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   ` + syncUsage + `
+  ` + repositoryUsage + `
                                          report or reconcile a Git set over HTTPS
   ` + prUsage + `
                                          review GitHub branch tips and open a draft pull request
@@ -157,8 +158,8 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing version
 
 Kinds: services, jobs, workflows, runs, schedules, routes, secrets,
-configs, pools, nodes, instances (singular and short forms work: svc,
-inst, wf).
+configs, pools, repositories, nodes, instances (singular and short forms
+work: svc, inst, wf).
 
 The commands find the cluster on their own on any machine with an agent:
 the servers, CA and token in its config (/etc/nothing/agent.yaml, or
@@ -1072,6 +1073,16 @@ func rowsWithServices(kind, title string, objs []*spec.Object, services map[stri
 				}
 			}
 			row(r.Name, r.Spec.Host, r.Spec.Path, target, dash(r.Spec.Port))
+		}
+	case spec.KindRepository:
+		row(title, "UID", "VERSION", "MODE", "INTERVAL", "BRANCH", "PATH", "URL", "APPROVED")
+		for _, o := range objs {
+			r, err := spec.Decode[spec.RepositorySpec, struct{}](o)
+			if err != nil {
+				return nil, err
+			}
+			p := r.Spec
+			row(r.Name, r.UID, r.Version, p.Mode, p.Interval.D(), p.Branch, p.Path, p.URL, dash(p.ApprovedCommit))
 		}
 	case spec.KindPool:
 		row(title, "CLOUD", "NODES", "DESIRED", "MIN", "MAX", "CHANGED", "MESSAGE")

@@ -23,7 +23,7 @@ func postReceive(ctx context.Context, in io.Reader, out io.Writer, args []string
 		fs.PrintDefaults()
 		return nil
 	} else if err != nil || fs.NArg() != 0 || spec.ValidName(*workflow, spec.MaxWorkflowName) != nil ||
-		strings.HasPrefix(*branch, "-") || strings.HasPrefix(*branch, "refs/") || !validPushRef("refs/heads/"+*branch) {
+		strings.HasPrefix(*branch, "-") || strings.HasPrefix(*branch, "refs/") || !spec.ValidPushRef("refs/heads/"+*branch) {
 		return errors.New("usage: " + receiveUsage)
 	}
 	commit, err := receivedCommit(in, "refs/heads/"+*branch)
@@ -58,7 +58,7 @@ func receivedCommit(in io.Reader, target string) (string, error) {
 		if width == 0 {
 			width = len(old)
 		}
-		if len(old) != width || len(next) != width || !spec.ValidGitID(old) || !spec.ValidGitID(next) || !validPushRef(ref) {
+		if len(old) != width || len(next) != width || !spec.ValidGitID(old) || !spec.ValidGitID(next) || !spec.ValidPushRef(ref) {
 			return "", invalid
 		}
 		if ref == target {
@@ -72,22 +72,4 @@ func receivedCommit(in io.Reader, target string) (string, error) {
 		return "", nil
 	}
 	return commit, nil
-}
-
-func validPushRef(ref string) bool {
-	if !strings.HasPrefix(ref, "refs/") || strings.HasSuffix(ref, ".") ||
-		strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.ContainsAny(ref, " ~^:?*[\\") {
-		return false
-	}
-	for _, c := range ref {
-		if c < ' ' || c == 127 {
-			return false
-		}
-	}
-	for part := range strings.SplitSeq(ref, "/") {
-		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") {
-			return false
-		}
-	}
-	return true
 }
