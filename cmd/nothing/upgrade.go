@@ -16,14 +16,15 @@ import (
 )
 
 type upgradeRow struct {
-	Node        string           `json:"node"`
-	Control     string           `json:"control"`
-	Supervisor  string           `json:"supervisor"`
-	Installed   string           `json:"installed"`
-	IdleUpgrade spec.IdleUpgrade `json:"idleUpgrade"`
-	Status      string           `json:"status"`
-	Target      string           `json:"target,omitempty"`
-	AtTarget    *bool            `json:"atTarget,omitempty"`
+	Node        string            `json:"node"`
+	Control     string            `json:"control"`
+	Supervisor  string            `json:"supervisor"`
+	Installed   string            `json:"installed"`
+	IdleUpgrade spec.IdleUpgrade  `json:"idleUpgrade"`
+	Rescue      spec.RescueStatus `json:"rescue,omitempty"`
+	Status      string            `json:"status"`
+	Target      string            `json:"target,omitempty"`
+	AtTarget    *bool             `json:"atTarget,omitempty"`
 }
 
 const fleetUsage = "nothing upgrade -version VERSION -job NAME -voters N -node CANARY [-node NAME ...] [-window 2h] [-apply]"
@@ -119,7 +120,7 @@ func upgradeStatus(ctx context.Context, out io.Writer, c *api.Client, args []str
 
 func upgradeSummary(n *spec.Node) upgradeRow {
 	s := n.Status
-	return upgradeRow{Node: n.Name, Control: s.Version, Supervisor: s.SupervisorVersion, Installed: s.InstalledVersion, IdleUpgrade: s.IdleUpgrade, Status: spec.UpgradeStatus(n)}
+	return upgradeRow{Node: n.Name, Control: s.Version, Supervisor: s.SupervisorVersion, Installed: s.InstalledVersion, IdleUpgrade: s.IdleUpgrade, Rescue: s.Rescue, Status: spec.UpgradeStatus(n)}
 }
 
 func checkUpgrade(ctx context.Context, out io.Writer, c *api.Client, format, target string, selected []string) error {
@@ -190,10 +191,17 @@ func showUpgrades(out io.Writer, format string, report []upgradeRow) error {
 	if len(report) > 0 && report[0].Target != "" {
 		rows[0] = append(rows[0], "TARGET")
 	}
+	showRescue := slices.ContainsFunc(report, func(r upgradeRow) bool { return r.Rescue != "" })
+	if showRescue {
+		rows[0] = append(rows[0], "RESCUE")
+	}
 	for _, r := range report {
 		row := []string{r.Node, r.Control, r.Supervisor, r.Installed, string(r.IdleUpgrade), r.Status}
 		if r.Target != "" {
 			row = append(row, r.Target)
+		}
+		if showRescue {
+			row = append(row, string(r.Rescue))
 		}
 		for i, v := range row {
 			row[i] = dash(cleanLine(v))

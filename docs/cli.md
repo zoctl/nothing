@@ -1052,7 +1052,11 @@ check. With automatic upgrades off it reports `manual`, or `handoff` when
 That doesn't mean the running process qualifies for handoff.
 [One-shot crash recovery](cluster.md#survive-one-supervisor-crash) with
 `nothing agent -part supervisor -rescue SERVICE` reports `manual`, not
-`handoff`. Check the supervisor journal for checkpoints.
+`handoff`. With the cluster token, `RESCUE` appears when any selected
+node reports a checkpoint state (`rescue` in JSON). The upgrade observer
+can't see it. Check the supervisor journal for the PID and any deferral.
+The rescue state doesn't affect the `-target` version check.
+
 Older nodes and standalone agents don't report that field. With
 [supervisor slots](cluster.md#try-a-supervisor-once), `INSTALLED` refers
 to the executing slot, not the launcher or a staged candidate. Check the
@@ -1114,6 +1118,9 @@ the next.
 - `version`: control versions differ across nodes, or a node's control,
   supervisor and installed versions disagree. Missing versions are unknown,
   not mismatches. See `nothing get nodes` for the versions.
+- `rescue`: a [one-shot supervisor](cluster.md#survive-one-supervisor-crash)
+  reports `waiting`, `deferred` or `consumed`. A recent send isn't proof
+  that takeover will work. Older agents don't report rescue state.
 - `unplaced`: the scheduler couldn't place a service copy or job.
 - `rollout`: service status is for another generation or the running,
   updated and ready counts don't all match the target. For `every`, the

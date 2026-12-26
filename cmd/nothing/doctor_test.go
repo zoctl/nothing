@@ -86,6 +86,22 @@ func TestDoctorHealthy(t *testing.T) {
 	}
 }
 
+func TestDoctorRescue(t *testing.T) {
+	for state, want := range map[string]string{"sent": "", "waiting": "first supervisor checkpoint", "deferred": "checkpoint deferred or stale", "consumed": "drain and restart", "private-data": ""} {
+		responses := doctorCluster()
+		const path = "/v1/objects/Node"
+		responses[path] = strings.Replace(responses[path], `"address":"a:1"`, `"address":"a:1","rescue":"`+state+`"`, 1)
+		out, err := runDoctor(t, responses, "-o", "json")
+		var report doctorReport
+		if json.Unmarshal([]byte(out), &report) != nil || (err == nil) != (want == "") || report.OK != (want == "") {
+			t.Fatalf("%s: %v %s", state, err, out)
+		}
+		if want != "" && (len(report.Findings) != 1 || report.Findings[0].Check != "rescue" || report.Findings[0].Object != "Node/a" || !strings.Contains(report.Findings[0].Detail, want)) {
+			t.Fatal(out)
+		}
+	}
+}
+
 func TestDoctorFindings(t *testing.T) {
 	responses := doctorCluster()
 	responses["/v1/status"] = `{"peers":["a:1","b:1","missing:1"],"learners":["c:1"],"leader":""}`

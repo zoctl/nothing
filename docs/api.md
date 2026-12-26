@@ -89,6 +89,11 @@ cancelled, needs a claim or has selected another node, a valid key gets an empty
 and 403 for heartbeat and status. `auth can-i` checks the operation, not
 whether the Run is active.
 
+A [rescue supervisor](cluster.md#survive-one-supervisor-crash) reports
+`status.rescue` as `waiting`, `sent`, `deferred` or `consumed` in heartbeats.
+This optional field is independent of `idleUpgrade` and isn't part of
+an upgrade observer's response.
+
 A supervisor considering an [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
 adds `?idle=1` to its own heartbeat. The leader commits a Raft no-op before
 returning `idle` and the store `index` alongside `ok`. This is a point-in-time

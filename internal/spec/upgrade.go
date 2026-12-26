@@ -1,5 +1,15 @@
 package spec
 
+// RescueStatus is local telemetry, not authority to adopt a workload.
+type RescueStatus string
+
+const (
+	RescueWaiting  RescueStatus = "waiting"
+	RescueDeferred RescueStatus = "deferred"
+	RescueSent     RescueStatus = "sent"
+	RescueConsumed RescueStatus = "consumed"
+)
+
 // IdleUpgrade describes the last local check by a split supervisor. It
 // is telemetry only: an idle report never authorizes a restart.
 type IdleUpgrade string

@@ -127,11 +127,12 @@ type Agent struct {
 	resync  chan struct{} // a runner ended for another to start: sync again without waiting for a change
 	wg      sync.WaitGroup
 
-	seen                 map[seenKey]seenObj // the last watch's nodes and instances, decoded; sync's alone
-	seenSpare            map[seenKey]seenObj // the one before, to fill for the next
-	seenNodes, seenInsts int                 // how many of each the last watch had
-	offlinePlan          []byte              // last durable assignments, watch goroutine only
-	upgradeWait          atomic.Value        // spec.IdleUpgrade; don't block heartbeats on a local check
+	seen                 map[seenKey]seenObj       // the last watch's nodes and instances, decoded; sync's alone
+	seenSpare            map[seenKey]seenObj       // the one before, to fill for the next
+	seenNodes, seenInsts int                       // how many of each the last watch had
+	offlinePlan          []byte                    // last durable assignments, watch goroutine only
+	upgradeWait          atomic.Value              // spec.IdleUpgrade; don't block heartbeats on a local check
+	lastCheckpoint       atomic.Pointer[time.Time] // nil until attempted, zero if deferred
 }
 
 // StatusUpdate is what an agent reports for one instance.
@@ -458,6 +459,7 @@ func (a *Agent) heartbeat() Heartbeat {
 		Version: version, SupervisorVersion: a.cfg.Version, InstalledVersion: installed,
 		Pressure:    readPressure(a.cfg.Pressure, a.cfg.DataDir),
 		IdleUpgrade: a.upgradeState(),
+		Rescue:      a.rescueState(),
 		FleetOnly:   a.cfg.FleetOnly,
 	}}
 }
@@ -732,7 +734,9 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		refresh = a.syncFrom(runs, w.Objects, confirmed)
 		if h != nil && h.BeforeSync != nil && !time.Now().Before(nextCheckpoint) {
 			nextCheckpoint = time.Now().Add(5 * time.Second)
-			if err := a.checkpoint(ctx, &w, floor); err != nil {
+			err := a.checkpoint(ctx, &w, floor)
+			a.recordCheckpoint(err)
+			if err != nil {
 				if err.Error() != checkpointError {
 					checkpointError = err.Error()
 					a.cfg.Logf("rescue: checkpoint deferred: %v", err)

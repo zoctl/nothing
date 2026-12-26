@@ -480,16 +480,17 @@ type NodeStatus struct {
 	Pressure     map[string]string `json:"pressure,omitempty"` // configured conditions only: clear, high or unknown
 	// Limits are what the node holds instances to with cgroups: cpu,
 	// memory, both or neither.
-	Limits            []string    `json:"limits,omitempty"`
-	Version           string      `json:"version,omitempty"` // control, or supervisor-only while control is down
-	SupervisorVersion string      `json:"supervisorVersion,omitempty"`
-	InstalledVersion  string      `json:"installedVersion,omitempty"`
-	IdleUpgrade       IdleUpgrade `json:"idleUpgrade,omitempty"`
-	FleetOnly         bool        `json:"fleetOnly,omitempty"`
-	Enrolled          bool        `json:"enrolled,omitempty"`
-	Ready             bool        `json:"ready"`
-	Since             time.Time   `json:"since,omitzero"` // when Ready last changed
-	Message           string      `json:"message,omitempty"`
+	Limits            []string     `json:"limits,omitempty"`
+	Version           string       `json:"version,omitempty"` // control, or supervisor-only while control is down
+	SupervisorVersion string       `json:"supervisorVersion,omitempty"`
+	InstalledVersion  string       `json:"installedVersion,omitempty"`
+	IdleUpgrade       IdleUpgrade  `json:"idleUpgrade,omitempty"`
+	Rescue            RescueStatus `json:"rescue,omitempty"`
+	FleetOnly         bool         `json:"fleetOnly,omitempty"`
+	Enrolled          bool         `json:"enrolled,omitempty"`
+	Ready             bool         `json:"ready"`
+	Since             time.Time    `json:"since,omitzero"` // when Ready last changed
+	Message           string       `json:"message,omitempty"`
 }
 
 func (s *NodeStatus) Has(runtime string) bool {

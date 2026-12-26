@@ -75,6 +75,13 @@ func TestUpgradeStatus(t *testing.T) {
 	if json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 3 || rows[1].Node != "b" || rows[1].Status != "waiting: status delivery" || rows[1].Supervisor != "v1" || rows[1].IdleUpgrade != "reports" || rows[2].Installed != "" {
 		t.Fatal(out.String())
 	}
+	body = `[{"kind":"Node","name":"a","status":{"ready":true,"version":"v1","supervisorVersion":"v1","installedVersion":"v1","idleUpgrade":"manual","rescue":"consumed"}}]`
+	if err := run("status"); err != nil || !strings.Contains(out.String(), "RESCUE") || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "manual versions match consumed") {
+		t.Fatal(err, out.String())
+	}
+	if err := run("status", "-o", "json"); err != nil || json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].Rescue != "consumed" {
+		t.Fatal(err, out.String())
+	}
 	body = `[{"kind":"Service","name":"wrong"}]`
 	if run("status") == nil || out.Len() != 0 {
 		t.Fatal("invalid response accepted")

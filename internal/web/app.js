@@ -267,6 +267,9 @@ function issue(o) {
   switch (o.kind) {
     case "Node":
       if (!s.ready) return "No heartbeat";
+      if (s.rescue === "consumed") return "Supervisor took over. Drain and restart to rearm rescue.";
+      if (s.rescue === "deferred") return "Rescue checkpoint deferred or stale. Check the supervisor journal.";
+      if (s.rescue === "waiting") return "Waiting for first rescue checkpoint";
       if (p.drain || p.unschedulable) return p.drain ? "Draining" : "Cordoned";
       if (usage.get(o.name)?.error) return usage.get(o.name).error;
       for (const k of ["Disk", "Memory", "CPU"])
@@ -497,6 +500,7 @@ function versionLabels(s) {
     `Supervisor: ${s.supervisorVersion || "unknown"}`,
     `Installed: ${s.installedVersion || "unknown"}`,
     `Idle upgrade: ${s.idleUpgrade || "unknown"}`,
+    ...(s.rescue ? [`Rescue: ${s.rescue}`] : []),
   ];
 }
 function detail(o) {

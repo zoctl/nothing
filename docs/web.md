@@ -53,6 +53,8 @@ membership. Press `/` to search across kinds, owners, labels and status.
   samples in this tab. Missing measurements aren't zero. The Nodes list
   shows [upgrade status](cli.md#upgrade-status). Open a node for the control,
   supervisor and installed versions and the last idle upgrade check.
+  Node details and Maintenance also show the last [rescue report](cluster.md#survive-one-supervisor-crash)
+  when available. After `consumed`, schedule a drained restart to rearm it.
 - A service shows readiness, summed resident memory and CPU (100% per
   core) for running replicas over the last 120 live samples. A second
   sample is needed for CPU counters. A process hidden from the agent

@@ -109,12 +109,12 @@ func TestUpgradeHeartbeat(t *testing.T) {
 func TestUpgradeObserver(t *testing.T) {
 	ss, m := clusterWithScheme(t, 3, "https")
 	s, follower := leader(t, ss)
-	const hb = `{"labels":{"zone":"private-zone"},"status":{"version":"v2","installedVersion":"v2","supervisorVersion":"v1","idleUpgrade":"runners","address":"private-agent","ip":"10.0.0.1","cpu":1000,"volumes":{"data":"private-volume"}}}`
+	const hb = `{"labels":{"zone":"private-zone"},"status":{"version":"v2","installedVersion":"v2","supervisorVersion":"v1","idleUpgrade":"runners","rescue":"consumed","address":"private-agent","ip":"10.0.0.1","cpu":1000,"volumes":{"data":"private-volume"}}}`
 	if rec := call(t, s, "POST", "/v1/nodes/n1/heartbeat", tok, hb); rec.Code != 200 {
 		t.Fatal(rec.Code)
 	}
 	const endpoint = "https://example.com" + upgradePath
-	if rec := call(t, s, "GET", endpoint, tok, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "private-volume") {
+	if rec := call(t, s, "GET", endpoint, tok, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "private-volume") || !strings.Contains(rec.Body.String(), `"rescue":"consumed"`) {
 		t.Fatal("missing administrator Node details")
 	}
 	credential, err := ObserverToken(tok, "ops", time.Minute, "upgrade/status")

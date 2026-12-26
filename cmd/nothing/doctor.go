@@ -258,6 +258,14 @@ func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, l
 				}
 			}
 		}
+		switch s.Rescue {
+		case spec.RescueWaiting:
+			r.add("rescue", n.Ref(), "waiting for first supervisor checkpoint")
+		case spec.RescueDeferred:
+			r.add("rescue", n.Ref(), "supervisor checkpoint deferred or stale; check supervisor journal")
+		case spec.RescueConsumed:
+			r.add("rescue", n.Ref(), "supervisor took over; drain and restart to rearm rescue")
+		}
 		control := s.Version
 		if control == "supervisor-only" {
 			r.add("readiness", n.Ref(), "supervisor running without control")

@@ -308,6 +308,14 @@ on full leader watches. It needs one ready instance, no other live or lost
 assignments, no pending reports and only the task PID in the node's cgroup.
 An offline plan blocks startup. Never set `-rescue-child` yourself.
 
+Check `nothing upgrade status` with the cluster token for the last rescue
+report. `waiting` precedes the first attempt. `sent` means the supervisor
+sent a checkpoint to the socket less than 30 seconds before the heartbeat.
+It isn't an acknowledgement from the parent. A failed attempt or 30 seconds
+without another send changes the report to `deferred`. Check the journal
+for the reason. `consumed` means the parent took over and can't do it again.
+These reports can lag during a partition. They don't authorize a restart.
+
 For containerd the logged PID is the client, not the task. The shim keeps
 parenting the task. Use a native `ctr` binary, not a wrapper. The parent
 compares `/proc/PID/exe` with the configured `ctr` before takeover. It

@@ -131,6 +131,35 @@ func (a *Agent) handoff(ctx context.Context, floor uint64) error {
 	return a.transferChild(ctx, v)
 }
 
+func (a *Agent) recordCheckpoint(err error) {
+	var sent time.Time
+	if err == nil {
+		sent = time.Now()
+	}
+	a.lastCheckpoint.Store(&sent)
+}
+
+func (a *Agent) rescueState() spec.RescueStatus {
+	h := a.cfg.Handoff
+	if h == nil || !h.Rescue {
+		return ""
+	}
+	// The parent doesn't heartbeat until adoption succeeds.
+	if h.Incoming != nil {
+		return spec.RescueConsumed
+	}
+	sent := a.lastCheckpoint.Load()
+	if sent == nil {
+		return spec.RescueWaiting
+	}
+	// A stalled leader watch can outlive several five-second attempts.
+	// Expire locally rather than writing a new timestamp to Raft each time.
+	if sent.IsZero() || time.Since(*sent) >= 30*time.Second {
+		return spec.RescueDeferred
+	}
+	return spec.RescueSent
+}
+
 // The strict supervisor watch is already a full leader read. Don't make
 // a second request or interrupt a long poll to refresh a checkpoint.
 func (a *Agent) checkpoint(ctx context.Context, w *Watch, floor uint64) error {

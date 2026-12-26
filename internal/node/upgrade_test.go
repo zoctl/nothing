@@ -43,6 +43,39 @@ func TestHandoffHeartbeat(t *testing.T) {
 	}
 }
 
+func TestRescueHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := upgradeAgent(t, nil)
+		a.cfg.UpgradeIdle = nil
+		a.cfg.Handoff = &Handoff{Service: "web"}
+		if got := a.heartbeat().Status.Rescue; got != "" {
+			t.Fatal(got)
+		}
+		a.cfg.Handoff.Rescue = true
+		check := func(want spec.RescueStatus) {
+			t.Helper()
+			s := a.heartbeat().Status
+			if s.IdleUpgrade != spec.UpgradeManual || s.FleetOnly || s.Rescue != want {
+				t.Fatalf("want manual rescue %s, got %+v", want, s)
+			}
+		}
+		check(spec.RescueWaiting)
+		a.recordCheckpoint(nil)
+		check(spec.RescueSent)
+		time.Sleep(20 * time.Second)
+		a.recordCheckpoint(nil)
+		time.Sleep(10 * time.Second)
+		check(spec.RescueSent)
+		time.Sleep(20 * time.Second)
+		check(spec.RescueDeferred)
+		a.recordCheckpoint(nil)
+		a.recordCheckpoint(fmt.Errorf("cannot send"))
+		check(spec.RescueDeferred)
+		a.cfg.Handoff.Incoming = &Transfer{}
+		check(spec.RescueConsumed)
+	})
+}
+
 func TestRescueWatchFloor(t *testing.T) {
 	n, _ := handoffAssignment()
 	n.Version = 11
@@ -77,6 +110,9 @@ func TestRescueWatchFloor(t *testing.T) {
 		t.Fatal(got)
 	}
 	a.watch(t.Context(), t.Context())
+	if got := a.heartbeat().Status.Rescue; got != spec.RescueDeferred {
+		t.Fatalf("failed checkpoint: %s", got)
+	}
 	if fmt.Sprint(floors) != "[11 13]" || len(a.seen) != 1 {
 		t.Fatalf("floors %v seen %d", floors, len(a.seen))
 	}
