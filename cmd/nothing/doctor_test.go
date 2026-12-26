@@ -170,6 +170,65 @@ func TestDoctorReadFailure(t *testing.T) {
 	}
 }
 
+func TestDoctorCanaries(t *testing.T) {
+	r := doctorCluster()
+	r["/v1/objects/Service"] = `[
+		{"kind":"Service","name":"web","uid":1,"generation":3,"status":{"generation":3,"replicas":1,"ready":1,"updated":1}},
+		{"kind":"Service","name":"next","uid":2,"generation":1,"status":{"generation":1,"replicas":1,"ready":1,"updated":1}}]`
+	const path = "/v1/objects/Route"
+	const plan = `{"kind":"Route","name":"split","generation":4,
+		"spec":{"service":"web","canaryService":"next",
+			"canarySteps":[{"weight":5,"observe":"1m"},{"weight":100,"manual":true,"observe":"1m"}],
+			"canaryMetrics":{"progressDeadline":"10m"}},
+		"status":{"generation":4,"primary":{"uid":1,"generation":3},"canary":{"uid":2,"generation":1},
+			"reason":"private-data","backends":"private-data",`
+	const fixed = `{"kind":"Route","name":"fixed","spec":{"canaryService":"other","canaryPercent":10}}`
+	const gate = `"phase":"timed","deadline":"2099-01-01T00:00:00Z","weight":5,"awaiting":100}}`
+	const promoted = `"phase":"promoted","deadline":"2001-01-01T00:00:00Z","weight":100}}`
+	r[path] = "[" + fixed + "," + plan + gate + "," + strings.Replace(plan, `"split"`, `"done"`, 1) + promoted + "]"
+	out, err := runDoctor(t, r, "--canaries")
+	if err != nil || !strings.Contains(out, "canaries: 2 staged, 1 promoted, 1 awaiting approval") {
+		t.Fatalf("%s: %v", out, err)
+	}
+	for _, tc := range []struct{ row, want string }{
+		{plan + `"phase":"timed","deadline":"2099-01-01T00:00:00Z","weight":100}}`, ""},
+		{plan + `"phase":"timed","deadline":"2001-01-01T00:00:00Z","weight":100}}`, "progress deadline reached at 100% committed weight"},
+		{plan + `"phase":"timed"}}`, "missing progress deadline"},
+		{plan + `"phase":"rolledBack"}}`, "plan rolled back to 0% committed weight"},
+		{plan + `"phase":"private-data"}}`, "no active status for this plan"},
+		{strings.Replace(plan, `"generation":4`, `"generation":5`, 1) + gate, "no active status for this plan"},
+		{strings.Replace(plan, `"generation":3`, `"generation":2`, 1) + gate, "primary Service missing or revision changed"},
+		{strings.Replace(plan, `"uid":2`, `"uid":9`, 1) + promoted, "canary Service missing or revision changed"},
+		{strings.Replace(plan, `"next"`, `"absent"`, 1) + gate, "canary Service missing or revision changed"},
+	} {
+		r[path] = "[" + tc.row + "]"
+		out, err := runDoctor(t, r, "--canaries", "-o", "json")
+		var report doctorReport
+		var want []doctorFinding
+		if tc.want != "" {
+			want = []doctorFinding{{"canary", "Route/split", tc.want}}
+		}
+		if (err == nil) != (tc.want == "") || json.Unmarshal([]byte(out), &report) != nil || report.Canaries == nil || report.Canaries.Staged != 1 || !slices.Equal(report.Findings, want) {
+			t.Errorf("want %q: %s %v", tc.want, out, err)
+		}
+	}
+	// A changed primary can hold traffic on an expired plan. Report both.
+	r[path] = "[" + strings.Replace(plan, `"generation":3`, `"generation":2`, 1) + strings.Replace(gate, "2099-", "2001-", 1) + "]"
+	out, err = runDoctor(t, r, "--canaries")
+	if err == nil || !strings.Contains(out, "canary Route/split: progress deadline reached at 5%") || !strings.Contains(out, "canary Route/split: primary Service missing") {
+		t.Fatal(out, err)
+	}
+	r[path] = "[]"
+	r["/v1/status"] = `{"peers":["a:1"],"leader":"a:1"}`
+	if out, err := runDoctor(t, r, "--canaries"); err == nil || !strings.Contains(out, "cannot confirm answering server") {
+		t.Fatal(out, err)
+	}
+	r[path] = ""
+	if out, err := runDoctor(t, r, "--canaries"); err == nil || out != "" || !strings.Contains(err.Error(), "routes") {
+		t.Fatal(out, err)
+	}
+}
+
 func TestDoctorDomain(t *testing.T) {
 	r := doctorCluster()
 	r["/v1/status"] = `{"peers":["a:1","b:1","c:1"],"learners":["other:1"],"leader":"a:1","caught_up":true}`

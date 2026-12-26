@@ -435,7 +435,9 @@ invalidates an outstanding offer, not a committed promotion.
   request counts. Inspect `status` for the pins, reason and observation
   start. By default a step can pass without a request. Add `canaryMetrics`
   below to check real HTTP traffic before increasing the weight or after
-  switching to 100%.
+  switching to 100%. Use [`nothing doctor --canaries`](cli.md#doctor) to
+  find inactive plans, rollbacks, changed Service revisions and expired
+  deadlines across Routes.
 - To finish, wait for `promoted` (or use [a pinned CI check](cli.md#check-a-canary)),
   change `service` to `web-next` and remove
   `canaryService`, `canarySteps` and `canaryMetrics`. To abort, remove those

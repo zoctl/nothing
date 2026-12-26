@@ -27,10 +27,17 @@ type doctorReport struct {
 	Quorum      int                     `json:"quorum"`
 	ReadyNodes  int                     `json:"readyNodes"`
 	Nodes       int                     `json:"nodes"`
+	Canaries    *canarySummary          `json:"canaries,omitempty"`
 	DomainCheck *domainCheck            `json:"domainCheck,omitempty"`
 	DNS         *roleReport             `json:"dns,omitempty"`
 	Backup      *diagnostic.BackupPoint `json:"backup,omitempty"`
 	Findings    []doctorFinding         `json:"findings"`
+}
+
+type canarySummary struct {
+	Staged   int `json:"staged"`
+	Promoted int `json:"promoted"`
+	Awaiting int `json:"awaiting"`
 }
 
 type domainCheck struct {
@@ -57,6 +64,7 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 	role := doctorRole{probe: probe}
 	role.flags(fs)
 	format := fs.String("o", "", "output format: json (default: text)")
+	canaries := fs.Bool("canaries", false, "check staged Routes for rollback, inactive plans, changed Service revisions and expired deadlines")
 	var monitor backupMonitor
 	monitor.flags(fs)
 	var domain string
@@ -71,7 +79,7 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 		return err
 	}
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
-		return errors.New("usage: nothing doctor [--failure-domain LABEL] [-o json] [" + roleUsage + "] [" + monitorUsage + "]")
+		return errors.New("usage: nothing doctor [--canaries] [--failure-domain LABEL] [-o json] [" + roleUsage + "] [" + monitorUsage + "]")
 	}
 	if err := role.validate(); err != nil {
 		return err
@@ -82,6 +90,9 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 	}
 
 	r := doctorReport{Findings: []doctorFinding{}}
+	if *canaries {
+		r.Canaries = &canarySummary{}
+	}
 	if err := r.inspect(ctx, c, domain, role); err != nil {
 		return err
 	}
@@ -103,6 +114,9 @@ func doctorWithProbe(ctx context.Context, out io.Writer, c *api.Client, args []s
 	} else {
 		var text strings.Builder
 		fmt.Fprintf(&text, "ready voters %d/%d (quorum %d), ready nodes %d/%d, %d findings\n", r.ReadyVoters, r.Voters, r.Quorum, r.ReadyNodes, r.Nodes, len(r.Findings))
+		if s := r.Canaries; s != nil {
+			fmt.Fprintf(&text, "canaries: %d staged, %d promoted, %d awaiting approval\n", s.Staged, s.Promoted, s.Awaiting)
+		}
 		if d := r.DomainCheck; d != nil {
 			fmt.Fprintf(&text, "single-domain loss: %d domains, Raft and %d services checked\n", d.Domains, d.Services)
 		}
@@ -154,7 +168,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 	voters := r.checkNodes(nodes, st.Peers, st.Leader)
 	if st.CaughtUp != nil && !*st.CaughtUp {
 		r.add("readiness", "Raft", "answering server has not caught up")
-	} else if (domain != "" || role.name != "") && st.CaughtUp == nil {
+	} else if (domain != "" || role.name != "" || r.Canaries != nil) && st.CaughtUp == nil {
 		r.add("readiness", "Raft", "cannot confirm answering server has caught up")
 	}
 
@@ -164,6 +178,14 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 	}
 	for _, s := range services {
 		r.checkService(s, nodes)
+	}
+
+	if r.Canaries != nil {
+		routes, err := diagnostic.List[spec.RouteSpec, spec.RouteStatus](ctx, c, spec.KindRoute)
+		if err != nil {
+			return doctorReadError("routes", err)
+		}
+		r.checkCanaries(routes, services, time.Now())
 	}
 
 	jobs, err := diagnostic.List[spec.JobSpec, spec.JobStatus](ctx, c, spec.KindJob)
@@ -218,6 +240,46 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client, domain string
 		return ctx.Err()
 	}
 	return nil
+}
+
+func (r *doctorReport) checkCanaries(routes map[string]*spec.Route, services map[string]*spec.Service, now time.Time) {
+	matches := func(name string, pin spec.ServiceRevision) bool {
+		svc := services[name]
+		return svc != nil && pin.UID != 0 && pin.Generation != 0 && svc.UID == pin.UID && svc.Generation == pin.Generation
+	}
+	for _, route := range routes {
+		if len(route.Spec.CanarySteps) == 0 {
+			continue
+		}
+		r.Canaries.Staged++
+		ref, st := route.Ref(), route.Status
+		weight, phase := spec.CanaryTraffic(route)
+		switch phase {
+		case "inactive":
+			r.add("canary", ref, "no active status for this plan")
+			continue
+		case "rolledBack":
+			r.add("canary", ref, "plan rolled back to 0% committed weight")
+			continue
+		case "promoted":
+			r.Canaries.Promoted++
+		case "timed":
+			if st.Deadline.IsZero() {
+				r.add("canary", ref, "missing progress deadline")
+			} else if !now.Before(st.Deadline) {
+				r.add("canary", ref, fmt.Sprintf("progress deadline reached at %d%% committed weight", weight))
+			}
+		}
+		if st.Awaiting > 0 {
+			r.Canaries.Awaiting++
+		}
+		if !matches(route.Spec.Service, st.Primary) {
+			r.add("canary", ref, "primary Service missing or revision changed")
+		}
+		if !matches(route.Spec.CanaryService, st.Canary) {
+			r.add("canary", ref, "canary Service missing or revision changed")
+		}
+	}
 }
 
 func (r *doctorReport) checkService(s *spec.Service, nodes map[string]*spec.Node) {

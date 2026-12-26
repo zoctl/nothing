@@ -1208,6 +1208,8 @@ the next.
 - `backup` (opt-in): the [last reported backup drill](#monitor-a-backup-drill)
   is unavailable, invalid, too old or over its time budget. An unreadable
   local report is a finding, not a reason to skip cluster checks.
+- `canary` (opt-in): a staged Route rolled back, has inactive status,
+  lost a pinned Service revision or missed its progress deadline.
 - `dns` (opt-in): a [single-holder role](#check-role-dns) has no clear
   holder, or an answer is missing, ambiguous or different from its node IP.
 
@@ -1218,6 +1220,20 @@ cluster read exits 1 with an error on stderr and no partial report on stdout.
 `findings`. Each finding has `check` (above), `object` (`Kind/name`,
 `Raft` or `cluster`) and `detail`. `findings` is `[]` when healthy.
 Neither format prints specs, status messages or job output.
+
+`nothing doctor --canaries` also reads Routes. It counts Routes with
+`canarySteps`, including rolled-back plans, and shows how many report
+promotion or a pending approval (`canaries.staged`, `promoted` and
+`awaiting` in JSON). Fixed splits don't count. A normal wait for readiness,
+traffic or approval isn't itself a finding. Missing `caught_up` is a
+readiness finding with this option.
+
+For active plans, including promoted ones, `doctor` checks both Service
+UIDs and generations. For unfinished timed plans it flags a missing or
+elapsed deadline using the CLI clock. The weight is the committed target,
+not observed traffic. Reads can span a change and a recorded approval offer
+may have expired. Use [`canary check`](#check-a-canary) to confirm a specific
+promotion with the leader.
 
 `nothing doctor --failure-domain rack` also checks the immediate loss of
 any one rack. Give one node label key, not a value. `name` checks any one

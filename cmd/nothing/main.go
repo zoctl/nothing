@@ -137,7 +137,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          review GitHub branch tips and open a draft pull request
   ` + fleetUsage + `
   nothing upgrade status [-target VERSION [-node NAME ...]] [-o json]   show versions or check a target
-  nothing doctor [--failure-domain LABEL] [-o json]
+  nothing doctor [--canaries] [--failure-domain LABEL] [-o json]
                  [` + roleUsage + `]
                  [` + monitorUsage + `]
                                          check cluster health, exit 1 on findings or read failure
