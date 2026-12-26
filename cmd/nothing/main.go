@@ -107,7 +107,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          but their logs; -older for another age
   nothing events [--since 1h] [--object KIND/NAME] [-o json]  recent changes
   nothing auth can-i ACTION RESOURCE     check bearer permissions over HTTPS without running the operation
-  nothing observer mint [-ttl 15m] NAME  issue a read-only monitoring token
+  nothing observer mint [-ttl 15m] [-allow READ,...] NAME  issue a read-only token for status, metrics, targets or events
   nothing worker credential -dir NEW [-ttl 24h] [-run NAME/UID] NAME  make a worker token and server record offline
   nothing drift -dir DIR -set NAME [-repo PATH] [-approve COMMIT]  check Git state
   nothing sync -dir DIR -set NAME [-repo PATH] (-preview | -approve COMMIT [-resume])
@@ -362,12 +362,17 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		}
 		fmt.Fprintf(out, "Node/%s %s\n", args[1], map[string]string{"drain": "draining", "cordon": "cordoned", "uncordon": "uncordoned"}[args[0]])
 		return nil
-	case "events":
-		return events(ctx, out, cli(), args)
+	case "events", "observer":
+		c, err := bearerClient(cmd)
+		if err != nil {
+			return err
+		}
+		if cmd == "observer" {
+			return observer(ctx, out, c, args)
+		}
+		return events(ctx, out, c, args)
 	case "auth":
 		return authCmd(ctx, out, args)
-	case "observer":
-		return observer(ctx, out, cli(), args)
 	case "worker":
 		return workerCredential(ctx, args)
 	case "drift":

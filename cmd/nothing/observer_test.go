@@ -50,6 +50,38 @@ func TestObserverMint(t *testing.T) {
 	}
 }
 
+func TestObserverAllow(t *testing.T) {
+	t.Setenv("NOTHING_CONFIG", write(t, "local", "token: local-test-key\n"))
+	t.Setenv("NOTHING_CACERT", "")
+	t.Setenv("NOTHING_TOKEN", "")
+	var out bytes.Buffer
+	for _, cmd := range []string{"observer", "events"} {
+		if err := dispatch(t.Context(), &out, cmd, nil); err == nil || !strings.Contains(err.Error(), "empty") || out.Len() != 0 {
+			t.Fatal("expected rejection of empty token override")
+		}
+	}
+	const key = "test-only-key"
+	t.Setenv("NOTHING_TOKEN", key)
+	if err := dispatch(t.Context(), &out, "observer", []string{"mint", "-allow", "events,metrics", "incident"}); err != nil {
+		t.Fatal(err)
+	}
+	h := server.Auth(key, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Nothing-By") != "observer incident" || r.Header.Get("Authorization") != "" {
+			t.Fatal("missing identity or leaked bearer")
+		}
+		w.WriteHeader(204)
+	}))
+	for target, want := range map[string]int{"events?since=5m": 204, "metrics": 204, "status": 401, "targets": 401} {
+		r := httptest.NewRequest("GET", "https://example.com/v1/"+target, nil)
+		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(out.String()))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: got %d, want %d", target, w.Code, want)
+		}
+	}
+}
+
 func TestObserverMintRejects(t *testing.T) {
 	const key = "private-test-key"
 	check := func(token string, args ...string) {
@@ -68,6 +100,10 @@ func TestObserverMintRejects(t *testing.T) {
 	check(key, "mint", "ops", "extra")
 	check(key, "mint", "bad/"+key)
 	check(key, "mint", strings.Repeat("a", 64))
+	check(key, "mint", "-allow", "events", "-allow", "metrics", "ops")
+	for _, value := range []string{"", "*", "events,", "events,events", "objects", "logs", "metrics+events", "status, targets"} {
+		check(key, "mint", "-allow", value, "ops")
+	}
 	for _, ttl := range []string{"0", "-1m", "1.5s", "3601s", key} {
 		check(key, "mint", "-ttl", ttl, "ops")
 	}

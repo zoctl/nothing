@@ -51,6 +51,54 @@ func TestObserverScope(t *testing.T) {
 	check("POST", base+"/v1/apply", 401)
 }
 
+func TestObserverReadList(t *testing.T) {
+	credential, err := ObserverToken(tok, "ops", time.Minute, "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ValidateBackup(credential, "", true) == nil || clusterKey(credential) {
+		t.Fatal("accepted observer as agent key")
+	}
+	const endpoint = "https://example.com/v1/events"
+	check := func(credential, method, target, body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+credential)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+		Auth(tok, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Nothing-By") != "observer ops" {
+				t.Fatal("wrong observer identity")
+			}
+			w.WriteHeader(204)
+		})).ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s %s: got %d, want %d", method, target, w.Code, want)
+		}
+		if strings.Contains(w.Body.String(), credential) {
+			t.Fatal("response contains bearer")
+		}
+	}
+	check(credential, "GET", endpoint+"?since=10&object=Service%2Fweb", "", 204)
+	check(credential, "GET", "http://example.com/v1/events", "", 401)
+	check(credential, "GET", endpoint, "body", 401)
+	check(credential, "POST", endpoint, "", 401)
+	check(credential, "HEAD", endpoint, "", 401)
+	for _, path := range []string{"status", "targets", "metrics", "objects/Secret/db", "events/", "%65vents", "events?", "events?reveal=1", "events?since=1&since=2", "events?since=%xx"} {
+		check(credential, "GET", "https://example.com/v1/"+path, "", 401)
+	}
+	now := time.Now().Unix()
+	base, _, _ := strings.Cut(credential, "~")
+	check(base, "GET", "https://example.com/v1/status", "", 401)
+	for _, bad := range []string{
+		credential + "+metrics", signObserver(tok, "ops", now, now+60) + "~events",
+		signNamed(tok, observerPrefix, "ops", "~events", now-60, now) + "~events",
+		signNamed(tok, observerPrefix, "ops", "~events+logs", now, now+60) + "~events+logs",
+	} {
+		check(bad, "GET", endpoint, "", 401)
+	}
+}
+
 func TestObserverCredential(t *testing.T) {
 	now := time.Now().Unix()
 	worker := workerPrefix + strings.Repeat("a", 64)

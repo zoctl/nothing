@@ -21,9 +21,11 @@ one before anything is made public. Only the latest release is fixed.
   workflow's runs only, with the inputs its caller picks: a workflow
   whose inputs reach a shell trusts whoever holds it that far.
 - A [named observer](docs/api.md#named-observers) can read Raft status,
-  metrics and scrape targets over TLS for up to an hour. Those responses
-  include workload names and network addresses. Anyone with the bearer
-  token can use that name until expiry. There's no per-token revocation.
+  metrics and scrape targets over TLS for up to an hour. `-allow` replaces
+  those defaults and can grant cluster events. These reads can expose
+  workload names and network addresses. Events include object names (even
+  Secrets) and named approvers, not Secret values. Anyone with the token
+  can use that name until expiry. There's no per-token revocation.
 - A [named promoter](docs/cli.md#delegate-one-promotion) can approve one
   exact Route version and weight or [roll back](docs/cli.md#delegate-one-rollback)
   one Service or Route at a specific UID and version to a specific generation.

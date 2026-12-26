@@ -27,6 +27,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/nodes/{name}/gc` (`?dry=1&older=24h`) | the node's gc now, through the server (`/v1/agent/gc`): `{"images":["containerd docker.io/library/nginx:latest"],"instances":[...],"workspaces":[...],"bytes":N,"errors":[...]}` |
 | `GET /v1/top` | each node's CPU, memory, load and per-instance use, asked of every ready agent at once (`/v1/agent/top`); a node that doesn't answer in 3s has `error`. For a managed single run, `cgroupCPU` gives `id`, `time` and `usageUsec`; optional `cgroupMemory` is `memory.current` in bytes, not the process RSS in `memory`. See [sizing](cli.md#size-a-service). |
 | `GET /v1/status` | Raft |
+| `GET /v1/events` | [Recent cluster events](#cluster-events), optionally filtered by `object` and `since` |
 | `GET /v1/metrics` | Prometheus text: `nothing_raft_*` (leader, peers, failure tolerance on the leader), `nothing_node_ready`, `nothing_instances` by owner and phase, `nothing_instance_restarts` per instance, `nothing_service_replicas`, `nothing_unplaced`, `nothing_job_phase` and `nothing_job_finished_timestamp_seconds` (by `name`, `schedule` and `phase`, and `workflow` and `run` for a run's), `nothing_run_phase` and `nothing_run_duration_seconds` (by `workflow`, `run` and `phase`), `nothing_workflow_last_success_timestamp_seconds`, `nothing_schedule_last_run_timestamp_seconds`, `nothing_pool_machines`, `nothing_pool_estimated_hourly_milliusd` and `nothing_pool_budget_hourly_milliusd` for [budgeted Pools](pools.md#growth-limits) by `pool`, and with `tls` `nothing_tls_certificate_not_after_seconds`; scrape with the scrape token (`nothing token -scrape`) as a bearer token |
 | `GET /v1/targets` | Prometheus HTTP service discovery: each server's `/v1/metrics` (job `nothing`, with `__scheme__` `https` when the cluster has `tls`, so the scraper needs the CA), and each ready instance of a service labelled `metrics: PORT` (plus `metricsPath: some/path` when it isn't `/metrics`), with `job` the service, `instance` the node and `role_ROLE` for its roles; `?nodes=PORT` adds every ready node as job `node` at `IP:PORT`, for node_exporter, with its labels as `label_KEY`, only those `nodeSelector=a=b,!c` matches when given |
 | `POST /v1/snapshot` | Leader only, over TLS with the cluster or backup bearer token. No request body. Returns a sensitive Raft checkpoint (see below). |
@@ -128,7 +129,7 @@ The real request still has to pass all checks.
 
 ## Named observers
 
-`nothing observer mint [-ttl 15m] NAME` writes one bearer token to stdout.
+`nothing observer mint [-ttl 15m] [-allow READ,...] NAME` writes one bearer token to stdout.
 Mint it locally with the cluster token from `NOTHING_TOKEN` or a readable
 agent config. No request goes to a server. For example, with the cluster
 CA and only HTTPS server addresses configured:
@@ -146,10 +147,22 @@ expiry against its cluster token and clock. Keep clocks in sync. A worker,
 scrape or run token can't sign a credential the server will accept.
 
 Send the token only in `Authorization: Bearer <token>` over HTTPS. Keep it
-out of logs and URLs. Apart from checking permissions, it allows `GET /v1/status`,
-`GET /v1/metrics` and `GET /v1/targets`, with literal paths and no query
-string. No objects, Secrets, logs, events, watches or writes. The name
-identifies the credential, not the person holding it.
+out of logs and URLs. By default it can
+read `GET /v1/status`, `GET /v1/metrics` and `GET /v1/targets` but not
+cluster events. The name identifies the credential, not the person holding it.
+
+`-allow` replaces the defaults. List one or more of `status`, `metrics`,
+`targets` and `events` once each, separated by commas without spaces.
+The server verifies the exact list as part of the signature. Older
+servers reject tokens with a list. Upgrade all servers before using it.
+
+See [Delegate read access](cli.md#delegate-read-access) for an example.
+
+Apart from checking permissions, each listed read permits `GET /v1/READ`
+with a literal path and no body. Only `events` accepts a query: `since`
+and `object` at most once each. These are filters, not access controls.
+An events observer can see the whole retained history, including Secret
+names and approver names. No objects, Secret values, logs, watches or writes.
 
 ## Named promoters
 
@@ -166,9 +179,9 @@ replay fails. A stale version requires fresh review and a new token.
 
 ## Cluster events
 
-`GET /v1/events` requires the full cluster bearer token, even on a server
-that otherwise allows anonymous reads. It returns a JSON array in apply
-order, oldest first. A record looks like this:
+`GET /v1/events` requires the full cluster token or a [named observer](#named-observers)
+with `events` over HTTPS. Anonymous reads never include events. It returns
+a JSON array in apply order, oldest first. A record looks like this:
 
 ```json
 {"index":42,"time":"2026-03-01T12:00:00Z","object":"Instance/web-1","uid":37,"generation":1,"type":"ready"}

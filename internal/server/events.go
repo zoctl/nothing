@@ -12,13 +12,19 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
+// Only Auth sets this after verifying an observer's events permission.
+// Never trust the caller's X-Nothing-By header for authorization.
+type eventObserverKey struct{}
+
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// Auth also serves clusters configured without an admin credential.
 	token := s.cfg.Token
 	auth := r.Header.Values("Authorization")
-	if token == "" || IsWorkerToken(token) || len(auth) != 1 || subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+token)) != 1 {
-		writeErr(w, http.StatusUnauthorized, errors.New("events require the cluster token"))
+	admin := len(auth) == 1 && subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+token)) == 1
+	observer, _ := r.Context().Value(eventObserverKey{}).(string)
+	if !clusterKey(token) || (!admin && observer == "") {
+		writeErr(w, http.StatusUnauthorized, errors.New("events require the cluster token or an events observer"))
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)

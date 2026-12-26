@@ -196,6 +196,24 @@ operation. It checks permission, not existence, manifest validity, node
 address conflicts or leader readiness. During rotation servers can disagree.
 Set `NOTHING_ADDR` to one trusted server at a time to check each.
 
+## Delegate read access
+
+With the cluster token, issue a [named observer](api.md#named-observers)
+locally. Capture stdout and deliver the token privately. For example, to
+let someone check recent changes but not read metrics or scrape targets:
+
+```sh
+observer=$(nothing observer mint -allow events,status -ttl 10m on-call) &&
+  NOTHING_TOKEN="$observer" nothing auth can-i get events &&
+  NOTHING_TOKEN="$observer" nothing events --object Service/web --since 30m
+unset observer
+```
+
+`-allow` replaces the default `status,metrics,targets`. An `events` grant
+covers the whole cluster, not just the filter in the command. Use HTTPS.
+`observer mint` and `events` reject an empty `NOTHING_TOKEN` override and
+an unreadable or invalid configured CA.
+
 ## Manual preemption
 
 ```sh

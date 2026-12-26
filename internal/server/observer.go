@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +22,8 @@ const (
 )
 
 // ObserverToken signs a short-lived credential locally with the cluster token.
-func ObserverToken(token, name string, ttl time.Duration) (string, error) {
+// Without an explicit list it issues the original monitoring credential.
+func ObserverToken(token, name string, ttl time.Duration, reads ...string) (string, error) {
 	if !clusterKey(token) {
 		return "", errors.New("observer mint requires the cluster token")
 	}
@@ -31,7 +34,30 @@ func ObserverToken(token, name string, ttl time.Duration) (string, error) {
 		return "", errors.New("observer ttl must be whole seconds from 1s to 1h")
 	}
 	now := time.Now()
-	return signObserver(token, name, now.Unix(), now.Add(ttl).Unix()), nil
+	if reads == nil {
+		return signObserver(token, name, now.Unix(), now.Add(ttl).Unix()), nil
+	}
+	if !validObserverReads(reads) {
+		return "", errors.New("allow a nonempty list of status, metrics, targets or events without duplicates")
+	}
+	// Keep the TLS-only prefix. Older servers reject the suffix, and the
+	// signature binds it so stripping it can't grant the default reads.
+	scope := "~" + strings.Join(reads, "+")
+	return signNamed(token, observerPrefix, name, scope, now.Unix(), now.Add(ttl).Unix()) + scope, nil
+}
+
+func validObserverReads(reads []string) bool {
+	for i, read := range reads {
+		switch read {
+		case "status", "metrics", "targets", "events":
+		default:
+			return false
+		}
+		if slices.Contains(reads[:i], read) {
+			return false
+		}
+	}
+	return len(reads) != 0
 }
 
 func clusterKey(token string) bool {
@@ -51,15 +77,41 @@ func signNamed(token, prefix, name, scope string, issued, expires int64) string 
 }
 
 func observerName(r *http.Request, token, credential string, now int64) string {
-	if r.TLS == nil || r.Method != http.MethodGet || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if r.TLS == nil || r.Method != http.MethodGet || r.URL.RawPath != "" || r.URL.ForceQuery || len(credential) > 256 {
 		return ""
 	}
-	switch r.URL.Path {
-	case "/v1/status", "/v1/metrics", "/v1/targets":
-	default:
+	reads := []string{"status", "metrics", "targets"}
+	base, list, scoped := strings.Cut(credential, "~")
+	var scope string
+	if scoped {
+		reads = strings.Split(list, "+")
+		if !validObserverReads(reads) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return ""
+		}
+		scope = "~" + list
+	}
+	read, ok := strings.CutPrefix(r.URL.Path, "/v1/")
+	if !ok || !slices.Contains(reads, read) {
 		return ""
 	}
-	name, _ := verifyNamed(token, credential, observerPrefix, "", now, maxObserverTTL)
+	name, _ := verifyNamed(token, base, observerPrefix, scope, now, maxObserverTTL)
+	if name == "" {
+		return ""
+	}
+	if r.URL.RawQuery != "" {
+		if read != "events" {
+			return ""
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return ""
+		}
+		for key, values := range q {
+			if (key != "since" && key != "object") || len(values) != 1 {
+				return ""
+			}
+		}
+	}
 	return name
 }
 

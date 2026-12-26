@@ -17,6 +17,10 @@ func TestAccessCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	incident, err := ObserverToken(tok, "incident", time.Minute, "events", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
 	promoter, err := PromoterToken(tok, "ci", "web", 41, 25, time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +64,7 @@ func TestAccessCheck(t *testing.T) {
 		check(op, CallbackToken(worker, "alice"), false)
 		check(op, ScrapeToken(tok), op == "get targets" || op == "get metrics")
 		check(op, observer, op == "get status" || op == "get targets" || op == "get metrics")
+		check(op, incident, op == "get events" || op == "get status")
 		check(op, promoter, op == "promote route/web/41/25")
 		check(op, restore, op == "rollback service/web/7/20/3")
 		check(op, RunToken(tok, "build"), op == "run workflow/build")

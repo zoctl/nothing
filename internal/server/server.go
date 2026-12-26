@@ -282,7 +282,7 @@ func apiPolicy(token string) func(*http.Request) (grant, error) {
 }
 
 // Auth accepts the cluster token, a scrape token for metrics and targets,
-// a workflow's run token, a named observer for three TLS reads or a named
+// a workflow's run token, a named observer for selected TLS reads or a named
 // promoter for one TLS write. Workers and backups authenticate separately.
 func Auth(token string, h http.Handler) http.Handler {
 	check := apiPolicy(token)
@@ -293,7 +293,11 @@ func Auth(token string, h http.Handler) http.Handler {
 			return
 		}
 		if g.observer != "" {
-			r = r.Clone(r.Context())
+			ctx := r.Context()
+			if r.URL.Path == "/v1/events" {
+				ctx = context.WithValue(ctx, eventObserverKey{}, g.observer)
+			}
+			r = r.Clone(ctx)
 			r.Header.Del("Authorization")
 			r.Header.Set("X-Nothing-By", "observer "+g.observer)
 			w.Header().Set("Cache-Control", "no-store")

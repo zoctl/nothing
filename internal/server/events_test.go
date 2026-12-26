@@ -24,6 +24,27 @@ func TestEventsAccess(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"object":"Service/s"`) || strings.Contains(rec.Body.String(), "sleep") {
 		t.Fatal("expected sanitized service event", rec.Code)
 	}
+	observer, err := ObserverToken(tok, "on-call", time.Minute, "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://example.com/v1/events"
+	for _, query := range []string{"", "?object=Service%2Fs&since=0"} {
+		rec := call(t, s, "GET", endpoint+query, observer, nil)
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), `"object":"Service/s"`) || strings.Contains(rec.Body.String(), "sleep") {
+			t.Fatal("expected sanitized events for delegated read", rec.Code)
+		}
+	}
+	if rec := call(t, s, "GET", endpoint+"?object=Service%2Fother", observer, nil); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatal("ignored event filter")
+	}
+	forged := httptest.NewRequest("GET", endpoint, nil)
+	forged.Header.Set("X-Nothing-By", "observer on-call")
+	denied := httptest.NewRecorder()
+	s.handleEvents(denied, forged)
+	if denied.Code != 401 {
+		t.Fatal("trusted caller's identity header")
+	}
 	// Auth normally allows all requests when no token is configured.
 	w := httptest.NewRecorder()
 	new(Server).handleEvents(w, httptest.NewRequest("GET", "/v1/events", nil))
