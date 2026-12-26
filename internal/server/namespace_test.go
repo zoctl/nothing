@@ -112,18 +112,7 @@ func reviewedService(t *testing.T, cfg Config) (*Server, *Server, *spec.Object) 
 	ss, _ := testServers(t, 3, "https", cfg)
 	s, follower := leader(t, ss)
 	results(t, call(t, s, "POST", "/v1/apply", tok, "kind: Service\nname: web\nlabels: {team: dev}\nspec: {minAvailable: 1, run: {exec: web}}\n"))
-	// Wait for the first controller status write before pinning a version.
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	o := s.store.Get(spec.KindService, "web")
-	for len(o.Status) == 0 {
-		if ctx.Err() != nil {
-			t.Fatal(ctx.Err())
-		}
-		s.store.Wait(ctx, o.Version, spec.KindService)
-		o = s.store.Get(spec.KindService, "web")
-	}
-	return s, follower, o
+	return s, follower, waitServiceStatus(t, s, "web")
 }
 
 func TestNamespaceScale(t *testing.T) {

@@ -177,6 +177,7 @@ spec:
 	r.Spec.Jobs["migrate"] = spec.WorkflowJob{}
 	r.Status.Jobs["migrate"] = &spec.RunJobStatus{Phase: spec.JobSucceeded}
 	put(r.Object())
+	waitServiceStatus(t, s, "primary")
 	bad := p
 	bad.Signature = "invalid"
 	request(bad, 400)
@@ -326,6 +327,7 @@ spec:
 		p.Approval = request(p, 200).Approval
 		prepared = write(p)
 	}
+	waitServiceStatus(t, s, prepared.Candidate)
 	p.Action, p.Ingress = "attach", []string{"edge"}
 	short := spec.Duration(4 * time.Minute)
 	p.ProgressDeadline = &short

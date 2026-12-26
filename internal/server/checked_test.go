@@ -1,12 +1,10 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
@@ -70,29 +68,6 @@ func TestAutoscaleCanaryExclusion(t *testing.T) {
 	cfg := Config{Namespaces: Namespaces{"blue": {Services: []string{"s", "preview"}, MaxReplicas: 6}}}
 	ss, _ := testServers(t, 1, "https", cfg)
 	s, _ := leader(t, ss)
-	// The namespace quota check pins the entire Service index. Let both
-	// status writes land before testing the more specific scale refusal.
-	waitForStatus := func() {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
-		for _, name := range []string{"s", "preview"} {
-			for {
-				index := s.store.KindIndex(spec.KindService)
-				svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](s.store.Get(spec.KindService, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if svc.Status.Generation == svc.Generation {
-					break
-				}
-				if ctx.Err() != nil {
-					t.Fatalf("waiting for %s status: %v", name, ctx.Err())
-				}
-				s.store.Wait(ctx, index, spec.KindService)
-			}
-		}
-	}
 	blocked := func(name, reason string) {
 		t.Helper()
 		cur := s.store.Get(spec.KindService, name)
@@ -104,13 +79,14 @@ func TestAutoscaleCanaryExclusion(t *testing.T) {
 	const primary = svc + "  ready: {http: /healthz}\n"
 	const scaled = primary + "  autoscale: {min: 1, max: 4, schedules: [{min: 2, cron: '@daily'}]}\n"
 	results(t, call(t, s, "POST", "/v1/apply", tok, scaled+"---\n"+strings.Replace(primary, "name: s", "name: preview", 1)))
-	waitForStatus()
+	waitServiceStatus(t, s, "s")
+	waitServiceStatus(t, s, "preview")
 	blocked("s", "remove autoscale")
 	if r := call(t, s, "POST", "/v1/apply", tok, stagedRoute); r.Code != 400 || !strings.Contains(r.Body.String(), "remove autoscale") {
 		t.Fatalf("armed canary: %d %s", r.Code, r.Body)
 	}
 	results(t, call(t, s, "POST", "/v1/apply", tok, primary))
-	waitForStatus()
+	waitServiceStatus(t, s, "s")
 	results(t, call(t, s, "POST", "/v1/apply", tok, stagedRoute))
 	for _, name := range []string{"s", "preview"} {
 		blocked(name, "cannot scale a canary pair")

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -96,6 +97,31 @@ func leader(t testing.TB, ss map[string]*Server) (*Server, *Server) {
 	return nil, nil
 }
 
+// Wait for the controller's first write for this generation before pinning
+// a Service version or the Service index in an approval.
+func waitServiceStatus(t *testing.T, s *Server, name string) *spec.Object {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for {
+		index := s.store.KindIndex(spec.KindService)
+		o := s.store.Get(spec.KindService, name)
+		if o == nil {
+			t.Fatalf("missing Service/%s", name)
+		}
+		svc, err := spec.Decode[spec.ServiceSpec, spec.ServiceStatus](o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if svc.Status.Generation == svc.Generation {
+			return o
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("waiting for Service/%s status at generation %d: %v", name, svc.Generation, ctx.Err())
+		}
+		s.store.Wait(ctx, index, spec.KindService)
+	}
+}
 func call(t testing.TB, s *Server, method, path, auth string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var b []byte
