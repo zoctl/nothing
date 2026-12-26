@@ -149,8 +149,8 @@ nav a.current {
   color: var(--mint);
   background: #203934;
 }
-nav a:nth-child(4),
-nav a:nth-child(9) {
+nav a:nth-child(5),
+nav a:nth-child(10) {
   margin-top: 18px;
 }
 nav b,
@@ -399,6 +399,53 @@ label {
 }
 #result {
   color: var(--sand);
+}
+.path,
+.assignment {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.path {
+  grid-template-columns: 1fr 1fr 2fr;
+  font: 13px/1.8 var(--mono);
+}
+.path h2 {
+  color: var(--mint);
+  font-size: 16px;
+}
+.path a:hover,
+.path a[aria-current] {
+  color: var(--sand);
+  text-decoration: underline;
+}
+.path > div + div,
+.assignment > div + div {
+  position: relative;
+}
+.path > div + div::before,
+.assignment > div + div::before {
+  content: "→";
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  left: -16px;
+  color: var(--dim);
+}
+.assignment + .assignment {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 1050px) {
+  .path {
+    grid-template-columns: 1fr;
+  }
+  .path > div + div::before {
+    content: "↓";
+    top: -11px;
+    left: 0;
+  }
 }
 @media (max-width: 810px) {
   :root {

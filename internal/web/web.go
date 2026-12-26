@@ -108,6 +108,19 @@ func handler(c *api.Client, origin string, sources Sources) http.Handler {
 				out["upgrades"] = states
 			}
 		}
+		// Derive graph edges from the same revision as the displayed Service.
+		if raw, ok := out[spec.KindService].(json.RawMessage); ok {
+			var services []spec.Service
+			if json.Unmarshal(raw, &services) == nil {
+				inputs := make(map[string][]string, len(services))
+				for i := range services {
+					inputs[services[i].Ref()] = diagnostic.ServiceInputs(&services[i])
+				}
+				out["serviceInputs"] = inputs
+			} else {
+				failures["Topology"] = "Service inputs unavailable"
+			}
+		}
 		out["errors"] = failures
 		out["history"] = sources.Metrics != ""
 		if sources.Git != nil {

@@ -66,6 +66,76 @@ assert.match(overview(), /Isolated drill 0.8s<\/span>/);
 `)
 }
 
+func TestTopologyState(t *testing.T) {
+	services := `[{"kind":"Service","name":"web","spec":{
+		"run":{"args":["${secret.db.private}","${config.mode.private}"]},
+		"env":{"private":"${secret.db.other}"},"volumes":[{"volume":"cache","path":"/private"}]}},
+		{"kind":"Service","name":"idle","spec":{}}]`
+	h := testHandler(func(r *http.Request) *http.Response {
+		if r.Method != "GET" || r.URL.RawQuery != "" || strings.Contains(r.URL.Path, "/Secret/") || strings.Contains(r.URL.Path, "/Config/") {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		if r.URL.Path == "/v1/objects/Service" {
+			return answer(200, services)
+		}
+		return answer(200, `[]`)
+	})
+	w := get(h, "/state")
+	var s struct{ ServiceInputs json.RawMessage }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &s) != nil || string(s.ServiceInputs) != `{"Service/idle":[],"Service/web":["Config/mode","Secret/db","Volume/cache"]}` {
+		t.Fatal("expected deduplicated object names only")
+	}
+	services = `[{"kind":"Service","name":"idle","spec":{"volumes":"private"}}]`
+	w = get(h, "/state")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Topology":"Service inputs unavailable"`) || strings.Contains(w.Body.String(), `"serviceInputs"`) {
+		t.Fatal("expected explicit failure without stale edges")
+	}
+}
+
+func TestTopologyView(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const service = name => ({kind:"Service", name, generation:2, spec:{env:{private:"private"}}});
+const inst = (name, node, phase, desired="run") => ({kind:"Instance", name, owner:"Service/web",
+    spec:{node, desired, generation:1}, status:{phase, ready:true, message:"private"}});
+state = {
+  Service:[service("web"), service("next"), service("idle")],
+  Route:[{kind:"Route", name:"split", spec:{service:"web", canaryService:"next"}}],
+  Instance:[inst("web-1","a","running"), inst("web-2","b","running","stop"),
+    inst("gone","a","lost"), {...inst("build","a","running"),owner:"Job/test"}],
+  Node:[{kind:"Node",name:"a",status:{ready:true}}],
+  Secret:[{kind:"Secret", name:"db",spec:{data:{private:"private"}}}],
+  serviceInputs:{"Service/web":["Config/mode","Secret/db","Volume/<x>"],"Service/next":["Secret/db"],"Service/idle":[]},
+  errors:{Config:"private"}
+};
+objects = new Map(kinds.flatMap(list).map(o => [ref(o), o]));
+const location = {hash:"#Topology/Route/split"};
+const fields = {"#find":{value:""},"#view":{dataset:{}},nav:{},"#errors":{}};
+document.querySelector = s => fields[s];
+document.querySelectorAll = () => [];
+draw();
+const paths = fields["#view"].innerHTML;
+assert.match(fields.nav.innerHTML,/href="#Topology" class="current"/);
+assert.match(paths,/2 service paths.*href="#Route\/split">Open details/);
+assert.match(paths,/href="#Topology\/Route\/split" aria-current="true".*canary.*Service\/next/);
+assert.match(paths,/primary.*Config\/mode.*unavailable.*Volume\/&#60;x&#62;.*Service\/web/);
+assert.match(paths,/href="#Instance\/web-1".*g1 · ready.*Node\/a.*online.*stopping.*Node\/b.*not listed/);
+assert.doesNotMatch(paths,/private|<x>|gone|idle|build|data-action/);
+assert.match(topology("Secret/db"),/2 service paths/);
+assert.match(topology("Node/a"),/1 service path.*Instance\/web-2/);
+assert.match(topology("Config/mode"),/1 service path/);
+assert.match(topology("Service/idle"),/None listed.*No active instances/);
+assert.match(topology("<x>"),/&#60;x&#62;.*No matching/);
+assert.match(detail(state.Service[0]),/href="#Topology\/Service\/web"/);
+state.Instance = [];
+state.errors.Instance = "failed";
+location.hash = "#Topology";
+draw();
+assert.match(fields["#view"].innerHTML,/3 service paths.*Instances unavailable/);
+assert.doesNotMatch(fields["#view"].innerHTML,/web-1|No active instances/);
+`)
+}
+
 func TestUpgradeState(t *testing.T) {
 	h := testHandler(func(r *http.Request) *http.Response {
 		if r.URL.Path == "/v1/objects/Node" {

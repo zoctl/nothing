@@ -38,6 +38,14 @@ nodes, placement and readiness problems, failed jobs and runs, and nodes
 at or above 90% CPU, memory or disk usage. Open Raft for replication and
 membership. Press `/` to search across kinds, owners, labels and status.
 
+- Topology connects primary and canary Routes and template inputs to
+  Services, their nonterminal instances and the nodes running them. Pick
+  a Route, Service, Secret, Config or Node to filter by it. The view keeps
+  all replicas of matching Services so you can see which ones share a node.
+  Select an instance for details or use Open details on the focused object.
+  These are references by name, not measured traffic or proof a backend
+  can serve. Inputs come from the current Service, not older replicas. The
+  lists refresh separately, so a missing object may turn up on the next read.
 - Node cards show live CPU and memory and the fullest monitored filesystem.
   Open a node for each mount, traffic and disk rates, temperature, load,
   uptime, capacity and the instances placed there. History refreshes each

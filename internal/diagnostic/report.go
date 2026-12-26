@@ -302,19 +302,25 @@ type Dependencies struct {
 	Canary  []string `json:"canaryFor"`
 }
 
-// Use the same reference parser as the agent. Never fetch the sources:
+// ServiceInputs uses the agent's reference parser. Never fetch the sources:
 // neither template values nor the keys in the references belong here.
-func dependencies(s *spec.Service, routes map[string]*spec.Route) Dependencies {
-	report := Dependencies{s.Ref(), []string{}, []string{}, []string{}}
+func ServiceInputs(s *spec.Service) []string {
+	inputs := []string{}
 	for _, ref := range s.Spec.Template.Refs() {
 		kind, name, _, ok := spec.SourceOf(ref)
 		if ok && spec.ValidName(name, 63) == nil {
-			report.Inputs = append(report.Inputs, kind+"/"+name)
+			inputs = append(inputs, kind+"/"+name)
 		}
 	}
 	for _, m := range s.Spec.Volumes {
-		report.Inputs = append(report.Inputs, "Volume/"+m.Volume)
+		inputs = append(inputs, "Volume/"+m.Volume)
 	}
+	slices.Sort(inputs)
+	return slices.Compact(inputs)
+}
+
+func dependencies(s *spec.Service, routes map[string]*spec.Route) Dependencies {
+	report := Dependencies{s.Ref(), ServiceInputs(s), []string{}, []string{}}
 	for _, route := range routes {
 		if route.Spec.Service == s.Name {
 			report.Primary = append(report.Primary, route.Ref())
@@ -323,8 +329,6 @@ func dependencies(s *spec.Service, routes map[string]*spec.Route) Dependencies {
 			report.Canary = append(report.Canary, route.Ref())
 		}
 	}
-	slices.Sort(report.Inputs)
-	report.Inputs = slices.Compact(report.Inputs)
 	slices.Sort(report.Primary)
 	slices.Sort(report.Canary)
 	return report

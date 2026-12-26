@@ -496,6 +496,8 @@ function detail(o) {
     actions += btn("logs", "Live logs", "primary") + btn("explain", "Explain placement");
   if (k === "Service") actions += btn("dependencies", "Dependencies");
   if (k === "Secret") actions += btn("rotation", "Check rotation");
+  if (["Node", "Service", "Route", "Secret", "Config"].includes(k))
+    actions += `<a class="pill" href="#Topology/${esc(ref(o))}">Topology</a>`;
   actions += btn("events", "Events");
   if (["Schedule", "Workflow"].includes(k)) actions += btn("start", "Run now");
   if (
@@ -521,6 +523,72 @@ function detail(o) {
   }
   return `<div class="eyebrow"><a href="#${k}">${k}s</a> / g${o.generation || 0}</div><h1>${esc(n)}</h1>${o.owner ? `<a class="pill" href="#${esc(o.owner)}">${esc(o.owner)}</a>` : ""}<section class="row">${actions}</section>${bad ? `<section class="warn">${esc(bad)}</section>` : ""}${extra}${related.length ? `<section><h2>Related · ${related.length}</h2>${rows(related)}</section>` : ""}${fold("Status", s, true)}${fold("Spec", p)}${fold("Metadata", { ...o, spec: undefined, status: undefined })}`;
 }
+function topology(focus = "") {
+  // Group the edges once per draw. Keep dangling references visible
+  // when the separate lists disagree during a rollout or a partial refresh.
+  const groups = new Map();
+  function service(key) {
+    if (!groups.has(key))
+      groups.set(key, { routes: [], inputs: state.serviceInputs?.[key], replicas: [] });
+    return groups.get(key);
+  }
+  for (const s of list("Service")) service(ref(s));
+  for (const r of list("Route")) {
+    const { service: main, canaryService } = r.spec;
+    service("Service/" + main).routes.push([ref(r), "primary"]);
+    if (canaryService)
+      service("Service/" + canaryService).routes.push([ref(r), "canary"]);
+  }
+  for (const i of list("Instance")) {
+    if (!i.owner?.startsWith("Service/")) continue;
+    if (["failed", "stopped", "lost", "succeeded"].includes(i.status?.phase)) continue;
+    service(i.owner).replicas.push(i);
+  }
+  function vertex(key, note = "") {
+    if (key.startsWith("Volume/")) return `<span>${esc(key)}</span>`;
+    const o = objects.get(key);
+    if (!o) {
+      const missing = state.errors?.[key.split("/")[0]] ? "unavailable" : "not listed";
+      note = [note, missing].filter(Boolean).join(" · ");
+    }
+    const current = key === focus ? ' aria-current="true"' : "";
+    return `<a href="#Topology/${esc(key)}"${current}>${esc(key)}</a>` +
+      (note ? ` <small class="${o ? "" : "warn"}">${esc(note)}</small>` : "");
+  }
+  function replica(i) {
+    const p = i.spec, s = i.status || {}, node = p.node && "Node/" + p.node;
+    const target = objects.get(node);
+    const phase = p.desired === "stop" ? "stopping" :
+      s.phase === "running" ? (s.ready ? "ready" : "not ready") : s.phase || "pending";
+    return `<div class="assignment"><div>${reportLink(ref(i))} <small>g${esc(p.generation)} · ${esc(phase)}</small></div>` +
+      `<div>${node ? vertex(node, target?.status?.ready ? "online" : target ? "offline" : "") : "unplaced"}</div></div>`;
+  }
+  const paths = [];
+  for (const key of [...groups.keys()].sort()) {
+    const { routes, inputs, replicas } = groups.get(key);
+    if (
+      focus && focus !== key &&
+      !routes.some(([r]) => r === focus) && !inputs?.includes(focus) &&
+      !replicas.some((i) => i.spec.node && "Node/" + i.spec.node === focus)
+    ) continue;
+    const svc = objects.get(key);
+    const from = routes.map(([r, role]) => vertex(r, role));
+    if (state.errors?.Route) from.push("Routes unavailable");
+    if (inputs) {
+      for (const v of inputs) from.push(vertex(v));
+    } else from.push("Inputs unavailable");
+    paths.push(`<section class="tile path"><div><div class="eyebrow">Routes and inputs</div>` +
+      (from.map((v) => `<div>${v}</div>`).join("") || "None listed") +
+      `</div><div><h2>${vertex(key)}</h2>${svc ? `<small>${esc(describe(svc).join(" · "))}</small>` : ""}</div>` +
+      `<div><div class="eyebrow">Instances and nodes</div>` + (state.errors?.Instance ? "Instances unavailable" :
+        replicas.map(replica).join("") || "No active instances listed") + `</div></section>`);
+  }
+  return `<div class="eyebrow">Inventory / ${paths.length} service path${paths.length === 1 ? "" : "s"}</div><h1>Topology</h1>` +
+    `<p>Select a link to focus on related Services. Instance links open details. Lists refresh separately; these are not live traffic paths.</p>` +
+    (focus ? `<section class="row"><a class="pill" href="#Topology">All paths</a> ${esc(focus)}` +
+      (objects.has(focus) ? `<a class="pill" href="#${esc(focus)}">Open details</a>` : "") + `</section>` : "") +
+    (paths.join("") || "<section>No matching paths in this refresh.</section>");
+}
 function draw() {
   const q = $("#find").value.trim().toLowerCase(),
     r = route(),
@@ -531,11 +599,11 @@ function draw() {
   ]
     .filter(Boolean)
     .join("\n");
-  $("nav").innerHTML = ["", ...kinds]
-    .map(
-      (k) =>
-        `<a href="#${k}" class="${kind === k ? "current" : ""}">${k ? k + "s" : "Overview"} <b>${k ? list(k).length : ""}</b></a>`,
-    )
+  $("nav").innerHTML = ["", "Topology", ...kinds]
+    .map((k) => {
+      const inventory = kinds.includes(k);
+      return `<a href="#${k}" class="${kind === k ? "current" : ""}">${inventory ? k + "s" : k || "Overview"} <b>${inventory ? list(k).length : ""}</b></a>`;
+    })
     .join("");
   const opened = [...document.querySelectorAll("#view details[open]")].map(
       (x) => x.firstChild.textContent,
@@ -554,6 +622,7 @@ function draw() {
         ),
       );
   else if (!r) html = overview();
+  else if (kind === "Topology") html = topology(r.slice("Topology/".length));
   else if (r === "Issues")
     html = "<h1>Investigate</h1>" + rows([...objects.values()].filter(issue));
   else if (obj()) html = detail(obj());
