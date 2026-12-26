@@ -367,7 +367,7 @@ function overview() {
     ready = nodes().filter((n) => n.status?.ready).length,
     svc = list("Service"),
     lead = nodes().find(leader)?.name || raft.leader;
-  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
+  return `<div class="between"><div><div class="eyebrow">Cluster pulse</div><h1>${ready} of ${nodes().length} nodes ready</h1></div>${range()}</div><div class="row"><a class="pill" href="#Service">${svc.filter((o) => !issue(o)).length}/${svc.length} services settled</a><a class="pill" href="#Instance">${list("Instance").filter((o) => o.status?.phase === "running").length} running</a><span class="pill ${!lead || !raft.caught_up ? "bad" : ""}">Raft · ${esc(lead || "No leader")} · ${raft.caught_up ? "caught up" : "check replication"}</span>${btn("events", "Cluster events")}${btn("why-pending", "Pending work")}${btn("capacity", "Capacity")}${nodes().length ? btn("simulate", "Simulate node loss") : ""}</div>
 ${bad.length ? `<section><h2 class="warn">Investigate · ${bad.length}</h2>${rows(bad.slice(0, 6))}${bad.length > 6 ? '<a href="#Issues">See all issues</a>' : ""}</section>` : ""}<div class="grid">${nodes().map(tile).join("")}</div>${fold("Raft · term " + raft.term + " · applied " + raft.applied + " / " + raft.commit, raft)}<section><h2>Recent activity</h2>${rows([...list("Job"), ...list("Run"), ...svc].sort((a, b) => b.version - a.version).slice(0, 8))}</section>`;
 }
 const btn = (action, label, cls = "") =>
@@ -475,7 +475,9 @@ function detail(o) {
   if (k === "Instance")
     extra = `<section><a href="#Node/${esc(p.node)}">Node · ${esc(p.node)}</a></section>`;
   if (["Service", "Job", "Instance"].includes(k))
-    actions += btn("logs", "Live logs", "primary");
+    actions += btn("logs", "Live logs", "primary") + btn("explain", "Explain placement");
+  if (k === "Service") actions += btn("dependencies", "Dependencies");
+  actions += btn("events", "Events");
   if (["Schedule", "Workflow"].includes(k)) actions += btn("start", "Run now");
   if (
     ["Job", "Run"].includes(k) &&
@@ -533,8 +535,8 @@ function draw() {
   else if (kinds.includes(r))
     html =
       `<div class="eyebrow">Inventory / ${list(r).length}</div><h1>${r}s</h1>` +
-      (r === "Node" && nodes().length
-        ? btn("simulate", "Simulate node loss")
+      (r === "Node"
+        ? btn("capacity", "Capacity") + (nodes().length ? btn("simulate", "Simulate node loss") : "")
         : "") +
       rows(
         list(r)
@@ -813,12 +815,107 @@ function simulator() {
     $("#result").textContent = "";
   };
 }
+function reportLink(key) {
+  return objects.has(key) ? `<a href="#${esc(key)}">${esc(key)}</a>` : esc(key);
+}
+function placementView(r) {
+  const note = r.nodes?.length
+    ? "<small>Current claims, not a past decision. Each rejection shows the first blocker.</small>"
+    : "";
+  return (
+    `<p>${esc(r.detail)}</p>` +
+    note +
+    (r.nodes || [])
+      .map((f) => {
+        const fit = f.assigned
+          ? "Already assigned"
+          : f.rank
+            ? `Fits, rank ${f.rank}`
+            : "Fits";
+        return (
+          `<div class="row item"><strong>${reportLink("Node/" + f.node)}</strong>` +
+          `<span class="${f.rejected ? "warn" : "ok"}">${esc(f.rejected || fit)}</span>` +
+          (f.hint ? `<small class="sub">${esc(f.hint)}</small>` : "") +
+          "</div>"
+        );
+      })
+      .join("")
+  );
+}
+function capacityView(rows) {
+  return (
+    `<p>Held / total, not live usage. Unknown totals show as ?. Ports count free dynamic slots.</p>` +
+    (rows
+      .map(
+        (r) =>
+          `<div class="row item"><strong>${reportLink("Node/" + r.node)}</strong>` +
+          `<small>${esc(r.state)}${r.reservedForMaintenance ? " · reserved for maintenance" : ""}</small>` +
+          `<span>${esc(r.reservedCPU)}/${esc(r.cpu || "?")} mCPU</span>` +
+          `<span>${esc(r.reservedMemory)}/${esc(r.memory || "?")} MiB</span>` +
+          `<span>${esc(r.state === "missing" ? "?" : r.freeDynamicPorts)} ports</span></div>`,
+      )
+      .join("") || "No nodes or claims.")
+  );
+}
+function dependenciesView(r) {
+  const group = (label, refs) =>
+    `<section><h3>${label}</h3>${refs.map(reportLink).join(", ") || "None"}</section>`;
+  return (
+    group("Referenced inputs", r.inputs) +
+    group("Primary for", r.primaryFor) +
+    group("Canary for", r.canaryFor)
+  );
+}
+function pendingView(rows) {
+  return (
+    rows
+      .map(
+        (r) =>
+          `<div class="row item"><strong>${reportLink(r.object)}</strong><small>${esc(r.detail)}</small></div>`,
+      )
+      .join("") || "No pending work reported."
+  );
+}
+function eventView(rows) {
+  return (
+    "<p>Newest first, from the last 1024 cluster events. A reused name can have several UIDs. Links open current objects.</p>" +
+    (rows
+      .slice()
+      .reverse()
+      .map(
+        (e) =>
+          `<div class="row item"><strong>${reportLink(e.object)}</strong>` +
+          `<span>${esc(e.type)}</span><small>${esc(date(e.time))}</small>` +
+          `<small class="sub">Index ${esc(e.index)} · UID ${esc(e.uid)} · g${esc(e.generation)}</small></div>`,
+      )
+      .join("") || "No matching events retained.")
+  );
+}
+// Reports have their own reads. Keep them off the six-second refresh path.
+async function showReport(title, path, render) {
+  modal(title, "Loading...");
+  const id = revision;
+  try {
+    const data = await api(path);
+    if (id !== revision) return;
+    $("#fields").innerHTML = render(data);
+  } catch (e) {
+    if (id !== revision) return;
+    $("#fields").textContent = e.message;
+  }
+  button("Refresh", () => showReport(title, path, render));
+}
 async function action(a) {
   if (a === "simulate") return simulator();
+  if (a === "capacity") return showReport("Capacity", "report/capacity", capacityView);
+  if (a === "why-pending") return showReport("Pending work", "report/why-pending", pendingView);
   const o = obj();
+  if (a === "events") return showReport(o ? "Events · " + ref(o) : "Cluster events", o ? "events/" + ref(o) : "events", eventView);
   if (!o) return;
   const target = { kind: o.kind, name: o.name },
     name = ref(o);
+  if (a === "explain") return showReport("Placement · " + name, "report/explain/" + name, placementView);
+  if (a === "dependencies") return showReport("Dependencies · " + name, "report/dependencies/" + name, dependenciesView);
   if (a === "promote") {
     const version = o.version, weight = o.status.awaiting;
     modal(`Promote ${name} at version ${version}?`,

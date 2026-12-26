@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -34,7 +35,7 @@ func upgradeStatus(ctx context.Context, out io.Writer, c *api.Client, args []str
 	if fs.NArg() != 0 || (*format != "" && *format != "json") {
 		return usage
 	}
-	nodes, err := resilienceList[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
+	nodes, err := diagnostic.List[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
 	if err != nil {
 		return err
 	}

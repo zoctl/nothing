@@ -1,0 +1,58 @@
+package web
+
+import (
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/zoctl/nothing/internal/api"
+	"github.com/zoctl/nothing/internal/diagnostic"
+	"github.com/zoctl/nothing/internal/spec"
+	"github.com/zoctl/nothing/internal/store"
+)
+
+func report(c *api.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cmd, kind, name := r.PathValue("cmd"), r.PathValue("kind"), r.PathValue("name")
+		if !diagnostic.Valid(cmd, kind, name) {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := diagnostic.Read(r.Context(), c, cmd, kind, name)
+		respond(w, data, err)
+	}
+}
+
+// Preserve exact Raft indexes and lifetimes even above JS's safe integer range.
+type eventRow struct {
+	Index      uint64    `json:"index,string"`
+	Time       time.Time `json:"time"`
+	Object     string    `json:"object"`
+	UID        uint64    `json:"uid,string"`
+	Generation uint64    `json:"generation,string"`
+	Type       string    `json:"type"`
+}
+
+func events(c *api.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		path := "/v1/events"
+		if k, n := r.PathValue("kind"), r.PathValue("name"); k != "" {
+			if !slices.Contains(spec.Kinds, k) || spec.ValidName(n, 63) != nil {
+				http.NotFound(w, r)
+				return
+			}
+			path += "?object=" + url.QueryEscape(k+"/"+n)
+		}
+		var list []store.ClusterEvent
+		if err := c.DoWithin(r.Context(), 5*time.Second, http.MethodGet, path, nil, &list); err != nil || list == nil {
+			http.Error(w, "Cluster events unavailable. Check server support and the console's cluster credential.", http.StatusBadGateway)
+			return
+		}
+		rows := make([]eventRow, len(list))
+		for i, e := range list {
+			rows[i] = eventRow(e)
+		}
+		respond(w, rows, nil)
+	}
+}

@@ -59,6 +59,29 @@ membership. Press `/` to search across kinds, owners, labels and status.
   the latest 256,000 characters. Close it or navigate away to disconnect.
   Treat logs, configs, workflow inputs and workload specs as private.
 
+## Placement and events
+
+Reports read the cluster when opened. Use Refresh in the dialog for a new
+report. The six-second overview refresh doesn't replace your results. The
+[placement checks](cli.md#placement-and-dependencies) are the CLI's, using
+`nothing web`'s version of the scheduler. The reads can span changes.
+
+- Open Pending work on Overview to find assignments, retries and startup
+  waits. Follow a link to a Service, Job or Instance and choose Explain
+  placement. For a Service or Job, rank 1 is where another copy would fit
+  now. A rejected node shows the first blocker and what to check. An
+  Instance shows its actual assignment, not a new placement.
+- Capacity on Overview or Nodes shows claims against reported totals,
+  free dynamic ports and maintenance reservations. Compare with the live
+  graphs to distinguish reserved from busy.
+- Dependencies on a Service lists referenced inputs and incoming Routes.
+  The report doesn't fetch Secret or Config contents or check for missing keys.
+- Cluster events on Overview shows the last 1024 [events](api.md#cluster-events)
+  across the cluster, newest first. Events on an object filters that window
+  by name and kind, including earlier lifetimes. Compare UIDs: a link opens
+  the current object, not the revision that generated the event. The console
+  needs the cluster token for this read. This isn't an audit log.
+
 ## Simulate node loss
 
 From Overview or Nodes, choose Simulate node loss, check one or more

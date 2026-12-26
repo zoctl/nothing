@@ -1,0 +1,106 @@
+package web
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestReports(t *testing.T) {
+	data := map[string]string{
+		"/v1/status":                      `{"caught_up":true}`,
+		"/v1/objects/Node":                `[{"kind":"Node","name":"a","status":{"ready":true,"runtimes":["exec"],"cpu":1000}}]`,
+		"/v1/objects/Service":             `[{"kind":"Service","name":"web","spec":{"resources":{"cpu":850},"run":{"exec":"private","args":["${secret.cred.private}"]}},"status":{"message":"no node fits: private"}}]`,
+		"/v1/objects/Instance":            `[{"kind":"Instance","name":"web-1","owner":"Service/web","spec":{"node":"a","desired":"run","template":{"resources":{"cpu":400}}}}]`,
+		"/v1/objects/Job":                 `[{"kind":"Job","name":"build","spec":{"run":{"exec":"private"}}}]`,
+		"/v1/objects/Route":               `[{"kind":"Route","name":"plain","spec":{"service":"web"}}]`,
+		"/v1/events":                      `[]`,
+		"/v1/events?object=Service%2Fweb": `[{"index":9007199254740993,"uid":9007199254740991,"generation":2,"object":"Service/web","type":"spec","extra":"private"}]`,
+	}
+	h := testHandler(func(r *http.Request) *http.Response {
+		body, ok := data[r.URL.RequestURI()]
+		if !ok || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer dummy" {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+		}
+		if body == "" {
+			return answer(403, `{"error":"private"}`)
+		}
+		return answer(200, body)
+	})
+	check := func(path string, code int, want ...string) {
+		t.Helper()
+		w := get(h, path)
+		text := w.Body.String()
+		if w.Code != code || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(text, "private") || strings.Contains(text, "dummy") {
+			t.Fatalf("%s: unexpected status %d or unsafe response", path, w.Code)
+		}
+		for _, s := range want {
+			if !strings.Contains(text, s) {
+				t.Errorf("%s: missing %q in %s", path, s, text)
+			}
+		}
+	}
+	check("/report/capacity", 200, `"reservedCPU":400`)
+	check("/report/why-pending", 200, "no node fits; see nothing explain service web")
+	check("/report/explain/Service/web", 200, "short by 250 millicores")
+	check("/report/explain/Job/build", 200, `"rank":1`)
+	check("/report/explain/Instance/web-1", 200, "assigned to a")
+	check("/report/dependencies/Service/web?reveal=1", 200, "Secret/cred", "Route/plain")
+	check("/events?object=Secret/other", 200, "[]")
+	check("/events/Service/web?reveal=1", 200, `"index":"9007199254740993"`, `"uid":"9007199254740991"`, `"generation":"2"`)
+	data["/v1/events"] = ""
+	check("/events", 502, "unavailable")
+	data["/v1/objects/Instance"] = "null"
+	check("/report/capacity", 502, "could not read instances")
+	data["/v1/objects/Instance"] = ""
+	check("/report/why-pending", 403, "could not read instances")
+	data["/v1/status"] = `{"caught_up":false}`
+	check("/report/capacity", 502, "not caught up")
+	clear(data)
+	for _, path := range []string{"/report/explain", "/report/capacity/Service/web", "/report/explain/Secret/data", "/report/dependencies/Job/build", "/report/explain/Service/name%2fextra", "/report/delete/Job/build", "/events/Other/demo", "/events/Service/x%2fy"} {
+		check(path, 404)
+	}
+}
+
+func TestReportViews(t *testing.T) {
+	testViews(t, `
+const assert = require("node:assert/strict");
+const web = {kind:"Service",name:"web",spec:{}}, worker = {kind:"Node",name:"a"};
+objects.set(ref(web),web);
+objects.set(ref(worker),worker);
+assert.match(overview(), /Cluster events.*Pending work.*Capacity/);
+assert.match(detail(web), /Explain placement.*Dependencies.*Events/);
+assert.doesNotMatch(detail(worker), /Explain placement|Dependencies/);
+const fit=placementView({detail:"one additional replica",nodes:[{node:"a",rank:1},{node:"b",rejected:"<reason>",hint:"<hint>"},{node:"c",assigned:true}]});
+assert.match(fit,/href="#Node\/a".*Fits, rank 1.*&#60;reason&#62;.*&#60;hint&#62;.*Already assigned/);
+assert.match(capacityView([{node:"a",reservedCPU:10,cpu:0,reservedMemory:4,memory:512,freeDynamicPorts:0,reservedForMaintenance:true}]),/maintenance.*10\/\? mCPU.*4\/512 MiB.*0 ports/);
+assert.match(pendingView([{object:"Service/web",detail:"<wait>"}]),/href="#Service\/web".*&#60;wait&#62;/);
+assert.match(dependenciesView({inputs:["Volume/<disk>"],primaryFor:[],canaryFor:[]}),/Volume\/&#60;disk&#62;/);
+const historyRows = [{object:"Service/web",type:"deleted",uid:"1"},{object:"Service/web",type:"created",uid:"9007199254740993"}];
+assert.match(eventView(historyRows),/created.*UID 9007199254740993.*deleted.*UID 1/);
+assert.match(eventView([]),/No matching/);
+// A slow answer (or failure) from a closed dialog must not replace another report.
+const fields = {}, buttons = {replaceChildren(){}, append(){}}, title = {}, result = {};
+document.querySelector = (s) => ({"#fields":fields,"#buttons":buttons,"#title":title,"#result":result})[s];
+document.createElement = () => ({});
+dialog.open = true;
+const location = {hash:"#Service/web"};
+(async () => {
+  let finish;
+  api = (path) => {
+    if(path === "report/explain/Service/web") return new Promise((resolve) => finish = resolve);
+    assert.equal(path,"events/Service/web");
+    return historyRows;
+  };
+  const slow = action("explain");
+  await action("events");
+  finish({detail:"stale"});
+  await slow;
+  assert.match(fields.innerHTML,/UID 9007199254740993/);
+  assert.doesNotMatch(fields.innerHTML,/stale/);
+  api = () => {throw Error("<unavailable>")};
+  await action("explain");
+  assert.equal(fields.textContent, "<unavailable>");
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+`)
+}

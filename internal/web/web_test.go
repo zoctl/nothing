@@ -45,7 +45,8 @@ func TestUpgradeState(t *testing.T) {
 	}
 }
 
-func TestCanaryRoute(t *testing.T) {
+func testViews(t *testing.T, checks string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed")
@@ -59,7 +60,15 @@ func TestCanaryRoute(t *testing.T) {
 const document = {querySelector: () => ({}), addEventListener() {}}, window = {};
 const fetch = () => new Promise(() => {}), setInterval = () => {};
 `
-	const checks = `
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(setup + string(app) + checks)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestCanaryRoute(t *testing.T) {
+	testViews(t, `
 const assert = require("node:assert/strict");
 const host = {kind:"Node", name:"node-a", status:{version:"v2", supervisorVersion:"v1", installedVersion:"<v2>", idleUpgrade:"assignments", ready:true}};
 state.upgrades = {"node-a":"waiting: unfinished or lost assignments"};
@@ -103,12 +112,7 @@ objects.delete(ref(canary));
 assert.match(issue(split), /Service not found; Canary Service not found: web-next/);
 state.errors = {Service: "unavailable"};
 assert.doesNotMatch(issue(split), /Canary Service not found/);
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(setup + string(app) + checks)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
+`)
 }
 
 func TestCanaryPromotion(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/ctrl"
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -73,7 +74,7 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 	}
 	var v ctrl.View
 	var err error
-	v.Nodes, err = resilienceList[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
+	v.Nodes, err = diagnostic.List[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
 	if err != nil {
 		return err
 	}
@@ -113,11 +114,11 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 		}
 		scenarios = append(scenarios, lost)
 	}
-	v.Services, err = resilienceList[spec.ServiceSpec, spec.ServiceStatus](ctx, c, spec.KindService)
+	v.Services, err = diagnostic.List[spec.ServiceSpec, spec.ServiceStatus](ctx, c, spec.KindService)
 	if err != nil {
 		return err
 	}
-	v.Instances, err = resilienceList[spec.InstanceSpec, spec.InstanceStatus](ctx, c, spec.KindInstance)
+	v.Instances, err = diagnostic.List[spec.InstanceSpec, spec.InstanceStatus](ctx, c, spec.KindInstance)
 	if err != nil {
 		return err
 	}
@@ -169,21 +170,6 @@ func resilience(ctx context.Context, out io.Writer, c *api.Client, args []string
 		return fmt.Errorf("resilience preflight failed in %d of %d scenarios", unsafe, len(scenarios))
 	}
 	return nil
-}
-
-func resilienceList[S, T any](ctx context.Context, c *api.Client, kind string) (map[string]*spec.Typed[S, T], error) {
-	var list []*spec.Typed[S, T]
-	if _, err := c.Get(ctx, "/v1/objects/"+kind, &list); err != nil {
-		return nil, err
-	}
-	byName := make(map[string]*spec.Typed[S, T], len(list))
-	for _, obj := range list {
-		if obj == nil || obj.Kind != kind || obj.Name == "" || byName[obj.Name] != nil {
-			return nil, fmt.Errorf("invalid %s list", kind)
-		}
-		byName[obj.Name] = obj
-	}
-	return byName, nil
 }
 
 // reportLoss returns whether this scenario should fail preflight.

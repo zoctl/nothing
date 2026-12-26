@@ -64,6 +64,7 @@ gh attestation verify "$file" --hostname github.com --repo zoctl/nothing \
 | --- | --- |
 | `cmd/nothing` | the CLI and `nothing agent` |
 | `internal/web` | operator UI, embedded assets and fixed metrics queries |
+| `internal/diagnostic` | CLI and operator UI reports for pending work, placement, capacity and dependencies |
 | `internal/spec` | the kinds, YAML parsing, validation, `${...}` |
 | `internal/store` | the objects as Raft's state machine: versions, generations, history, watches |
 | `internal/raft` | Raft: elections, replication, snapshots, the HTTP transport |

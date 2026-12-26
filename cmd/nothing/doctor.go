@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/zoctl/nothing/internal/api"
-	"github.com/zoctl/nothing/internal/ctrl"
+	"github.com/zoctl/nothing/internal/diagnostic"
 	"github.com/zoctl/nothing/internal/spec"
 )
 
@@ -75,19 +75,8 @@ func doctor(ctx context.Context, out io.Writer, c *api.Client, args []string) er
 	return nil
 }
 
-// Keep the HTTP status (including main's 401 hint), not the response
-// body or a transport error containing a URL.
 func doctorReadError(what string, err error) error {
-	return diagnosticReadError("doctor", what, err)
-}
-
-func diagnosticReadError(cmd, what string, err error) error {
-	msg := cmd + ": could not read " + what
-	var ae *api.Error
-	if errors.As(err, &ae) {
-		return &api.Error{Status: ae.Status, Message: msg}
-	}
-	return errors.New(msg)
+	return diagnostic.ReadError("doctor", what, err)
 }
 
 func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
@@ -99,7 +88,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 	if _, err := c.Get(ctx, "/v1/status", &st); err != nil {
 		return doctorReadError("Raft status", err)
 	}
-	nodes, err := resilienceList[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
+	nodes, err := diagnostic.List[spec.NodeSpec, spec.NodeStatus](ctx, c, spec.KindNode)
 	if err != nil {
 		return doctorReadError("nodes", err)
 	}
@@ -108,7 +97,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 		r.add("readiness", "Raft", "answering server has not caught up")
 	}
 
-	services, err := resilienceList[spec.ServiceSpec, spec.ServiceStatus](ctx, c, spec.KindService)
+	services, err := diagnostic.List[spec.ServiceSpec, spec.ServiceStatus](ctx, c, spec.KindService)
 	if err != nil {
 		return doctorReadError("services", err)
 	}
@@ -116,7 +105,7 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 		r.checkService(s, nodes)
 	}
 
-	jobs, err := resilienceList[struct{}, spec.JobStatus](ctx, c, spec.KindJob)
+	jobs, err := diagnostic.List[struct{}, spec.JobStatus](ctx, c, spec.KindJob)
 	if err != nil {
 		return doctorReadError("jobs", err)
 	}
@@ -126,13 +115,13 @@ func (r *doctorReport) inspect(ctx context.Context, c *api.Client) error {
 		}
 		if j.Status.Phase == spec.JobFailed {
 			r.add("workload", j.Ref(), "failed")
-		} else if !j.Status.Done() && doctorUnplaced(j.Status.Message) {
+		} else if !j.Status.Done() && diagnostic.Unplaced(j.Status.Message) {
 			r.add("unplaced", j.Ref(), "no node fits")
 		}
 	}
 
 	type instanceSpec struct{ Desired string }
-	instances, err := resilienceList[instanceSpec, spec.InstanceStatus](ctx, c, spec.KindInstance)
+	instances, err := diagnostic.List[instanceSpec, spec.InstanceStatus](ctx, c, spec.KindInstance)
 	if err != nil {
 		return doctorReadError("instances", err)
 	}
@@ -166,29 +155,14 @@ func (r *doctorReport) checkService(s *spec.Service, nodes map[string]*spec.Node
 	if s.Spec.Every {
 		// As in maintenanceHealth, count eligible nodes before checking
 		// resources: a node without room is a missing copy.
-		want = eligibleNodes(s, nodes)
+		want = diagnostic.EligibleNodes(s, nodes)
 	}
-	if doctorUnplaced(status.Message) || (s.Spec.Every && status.Replicas < want && status.Message != "") {
+	if diagnostic.Unplaced(status.Message) || (s.Spec.Every && status.Replicas < want && status.Message != "") {
 		r.add("unplaced", s.Ref(), "unable to place a copy")
 	}
 	if status.Replicas != want || status.Updated != want || status.Ready != want {
 		r.add("rollout", s.Ref(), fmt.Sprintf("want %d, running %d, updated %d, ready %d", want, status.Replicas, status.Updated, status.Ready))
 	}
-}
-
-func eligibleNodes(s *spec.Service, nodes map[string]*spec.Node) int {
-	count := 0
-	for _, n := range nodes {
-		if n.Status.Ready && !n.Spec.Drain && !n.Spec.Unschedulable && s.Spec.Placement.Nodes.Matches(ctrl.NodeLabels(n)) {
-			count++
-		}
-	}
-	return count
-}
-
-// Match the scheduler messages counted by nothing_unplaced.
-func doctorUnplaced(msg string) bool {
-	return strings.HasPrefix(msg, "no node fits") || strings.HasPrefix(msg, "no nodes")
 }
 
 func (r *doctorReport) checkNodes(nodes map[string]*spec.Node, peers []string, leader string) {

@@ -104,6 +104,10 @@ func handler(c *api.Client, origin, metrics string) http.Handler {
 		out["history"] = metrics != ""
 		respond(w, out, nil)
 	})
+	m.HandleFunc("GET /report/{cmd}", report(c))
+	m.HandleFunc("GET /report/{cmd}/{kind}/{name}", report(c))
+	m.HandleFunc("GET /events", events(c))
+	m.HandleFunc("GET /events/{kind}/{name}", events(c))
 	m.HandleFunc("GET /history", history(metrics))
 	m.HandleFunc("POST /simulate", simulate(c))
 	m.HandleFunc("GET /detail/{kind}/{name}", func(w http.ResponseWriter, r *http.Request) {
