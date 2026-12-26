@@ -54,7 +54,10 @@ checks the [supervisor handoff](cluster.md#hand-off-one-running-service).
 The node test signals the supervisor helper during a watch, replaces the
 helper with exec and checks the same child's logs, exit, restart and stop.
 It uses an in-memory leader and tests the agent's descriptor protocol
-separately. `TestContainerdHandoff` uses a fake attached `ctr`, simulated
+separately. `TestSocketHandoffExec` checks descriptor inheritance through
+exec and cleanup on failure with files in place of systemd listeners. The
+socket tests use fake listeners, not a live systemd unit.
+`TestContainerdHandoff` uses a fake attached `ctr`, simulated
 process records and cgroups. It checks refusal on identity changes,
 resumed signals, cleanup and the image GC hold. It doesn't exercise a
 real daemon or shim. Test those separately on a disposable Linux node

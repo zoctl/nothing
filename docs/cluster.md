@@ -178,10 +178,12 @@ node first.
 
 Set up the node **before** placing the Service. Use a root supervisor,
 cluster TLS without `plain` and the full node credential. Set
-`requireEmptyCgroup: true`, `runtimes: [exec]` and `dns: {listen: "off"}`.
-Omit `ingress` and `tcpRoutes`. Don't enable idle upgrades, slots or
-socket activation. The package defaults don't qualify. Use a
-`nothing-supervisor.service` drop-in:
+`requireEmptyCgroup: true` and `runtimes: [exec]`. Omit `tcpRoutes`.
+Don't enable idle upgrades or slots. The package defaults don't qualify.
+Set `dns: {listen: "off"}` and omit `ingress`, or use
+[systemd socket activation](#keep-dns-and-ingress-sockets-open) for all
+configured DNS and ingress listeners. Use a `nothing-supervisor.service`
+drop-in:
 
 ```ini
 [Service]
@@ -231,7 +233,8 @@ scheduling.
    repeat it during startup. Never supply `-inherit` yourself.
 4. Check `journalctl -u nothing-supervisor` for `supervisor handoff: resumed`,
    the supervisor version, child PID, logs, readiness and restart count.
-   Only then run `nothing node uncordon NODE`.
+   Check DNS and a real Route if configured. Only then run
+   `nothing node uncordon NODE`.
 
 Both images ask the leader for a full view and check the cordon, node
 identity, assignment, task, log directory and single PID in the node's
@@ -239,6 +242,13 @@ cgroup tree. Each check has a five-second context. These checks don't lock
 the cluster. Keep other changes off the node. Callbacks, probes and log
 copying pause during exec; a full pipe can block the child. Probe counters,
 grace periods and restart backoff start over.
+
+With socket activation both builds must support handing off listeners.
+The old supervisor checks the new control's capability before exec. The
+replacement checks the inherited sockets against the config again. It
+starts serving after adopting the child and getting a fresh routing watch.
+The ports stay bound, but accepted connections close, in-flight requests
+can be lost and the new ingress starts with fresh counters and health checks.
 
 A refusal before exec leaves the old supervisor in charge. After exec
 there's no automatic rollback. A changed assignment, child exit or lost
@@ -370,7 +380,8 @@ systemctl start nothing-supervisor.service
 systemctl status nothing-supervisor.socket nothing-supervisor.service
 ```
 
-Check DNS and a real Route. For later upgrades restart only the service.
+Check DNS and a real Route. For later upgrades restart only the service,
+or use the signal above for a [planned handoff](#hand-off-one-running-service).
 Stopping just the service leaves traffic able to start it again. For
 maintenance, stop both with `systemctl stop nothing-supervisor.socket
 nothing-supervisor.service`. Do that before changing ports or reverting

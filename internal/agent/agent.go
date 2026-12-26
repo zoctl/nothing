@@ -539,21 +539,25 @@ func Run(ctx context.Context, c *Config, version string) error {
 // RunPart lets systemd keep the workload supervisor running across changes
 // to the API, Raft and controllers. Standalone agents still run both.
 func RunPart(ctx context.Context, c *Config, version, part string) error {
-	return runPart(ctx, c, version, part, nil, nil)
+	return runPart(ctx, c, version, part, nil)
 }
 
-func runPart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff) error {
+func runPart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error) error {
 	if part != "" && part != "control" && part != "supervisor" {
 		return fmt.Errorf("unknown agent part %q", part)
 	}
-	control, supervise := part != "supervisor", part != "control"
-	activated, err := supervisorSockets(c, part)
+	activated, err := supervisorSockets(c, part, false)
 	if err != nil {
 		return err
 	}
 	if activated != nil {
 		defer activated.close()
 	}
+	return servePart(ctx, c, version, part, acceptTrial, nil, activated)
+}
+
+func servePart(ctx context.Context, c *Config, version, part string, acceptTrial func(context.Context) error, handoff *node.Handoff, activated *sockets) error {
+	control, supervise := part != "supervisor", part != "control"
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	logf := logger.Printf
 	if err := os.MkdirAll(c.DataDir, 0o711); err != nil {
@@ -799,10 +803,9 @@ func runPart(ctx context.Context, c *Config, version, part string, acceptTrial f
 			if err := os.WriteFile(controlVersion+".pid", []byte(fmt.Sprint(os.Getpid())), 0600); err == nil {
 				defer os.Remove(controlVersion + ".pid")
 				// An older control can report a version but not accept the handoff flags.
-				if err := os.WriteFile(controlVersion+".handoff", []byte(handoffStamp(fi, version)), 0600); err == nil {
-					defer os.Remove(controlVersion + ".handoff")
-					if err := os.WriteFile(controlVersion+".handoff-ctr", []byte(handoffStamp(fi, version)), 0600); err == nil {
-						defer os.Remove(controlVersion + ".handoff-ctr")
+				for _, capability := range []string{".handoff", ".handoff-ctr", ".handoff-sockets"} {
+					if err := os.WriteFile(controlVersion+capability, []byte(handoffStamp(fi, version)), 0600); err == nil {
+						defer os.Remove(controlVersion + capability)
 					}
 				}
 			}

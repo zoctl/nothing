@@ -29,11 +29,15 @@ func afterFirstWatch(update func([]*spec.Object), start func()) func([]*spec.Obj
 }
 
 type sockets struct {
+	originals    []*os.File // systemd descriptors 3..N, retained only for a planned exec
 	udp          net.PacketConn
 	tcp, ingress net.Listener
 }
 
 func (s *sockets) close() {
+	for _, f := range s.originals {
+		f.Close()
+	}
 	if s.udp != nil {
 		s.udp.Close()
 	}
@@ -45,7 +49,7 @@ func (s *sockets) close() {
 	}
 }
 
-func supervisorSockets(c *Config, part string) (*sockets, error) {
+func supervisorSockets(c *Config, part string, handoff bool) (*sockets, error) {
 	requested := os.Getenv("NOTHING_SUPERVISOR_SOCKETS")
 	pid, count := os.Getenv("LISTEN_PID"), os.Getenv("LISTEN_FDS")
 	if requested == "" && pid == "" && count == "" {
@@ -58,22 +62,57 @@ func supervisorSockets(c *Config, part string) (*sockets, error) {
 	if err != nil || n < 1 || n > 3 {
 		return nil, errors.New("expected 1 to 3 systemd sockets")
 	}
-	// Consume the originals before runtime probes or any other child starts.
-	// net.FileListener and net.FilePacketConn return private, close-on-exec copies.
+	// Keep all listeners private before runtime probes or any other child starts.
+	// net.FileListener and net.FilePacketConn serve from close-on-exec copies.
 	// Check the full range before duplicating anything. A missing descriptor
 	// must not be filled by a new copy of an earlier socket.
 	if err := checkSocketRange(n); err != nil {
 		return nil, err
 	}
-	files := make([]*os.File, n)
-	for i := range files {
-		files[i] = os.NewFile(uintptr(3+i), "systemd")
-		defer files[i].Close()
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	for i := range n {
+		files = append(files, os.NewFile(uintptr(3+i), "systemd"))
+		if err := socketFlags(3+i, syscall.FD_CLOEXEC); err != nil {
+			return nil, err
+		}
 	}
 	for _, key := range []string{"LISTEN_PID", "LISTEN_PIDFDID", "LISTEN_FDS", "LISTEN_FDNAMES", "NOTHING_SUPERVISOR_SOCKETS"} {
 		os.Unsetenv(key)
 	}
-	return takeSockets(c, files)
+	s, err := takeSockets(c, files)
+	if err == nil && handoff {
+		s.originals, files = files, nil
+	}
+	return s, err
+}
+
+func socketFlags(fd, flags int) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, uintptr(flags))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// PassOutput holds ForkLock until exec or failure. Recreate systemd's
+// environment only for the replacement, never for a workload. Keep the
+// original descriptor numbers so startup runs the same socket checks.
+func (s *sockets) pass(env []string, exec func([]string) error) error {
+	if s == nil {
+		return exec(env)
+	}
+	for i := range s.originals {
+		if err := socketFlags(3+i, 0); err != nil {
+			return err
+		}
+		defer syscall.CloseOnExec(3 + i)
+	}
+	return exec(append(env, "NOTHING_SUPERVISOR_SOCKETS=1", "LISTEN_PID="+strconv.Itoa(os.Getpid()), "LISTEN_FDS="+strconv.Itoa(len(s.originals))))
 }
 
 // Match the protocol and bound address rather than trusting descriptor order.

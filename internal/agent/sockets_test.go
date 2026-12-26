@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strconv"
 	"syscall"
 	"testing"
@@ -17,7 +18,7 @@ func TestSocketActivation(t *testing.T) {
 	t.Setenv("NOTHING_SUPERVISOR_SOCKETS", "")
 	t.Setenv("LISTEN_PID", "")
 	t.Setenv("LISTEN_FDS", "")
-	if s, err := supervisorSockets(c, "supervisor"); s != nil || err != nil {
+	if s, err := supervisorSockets(c, "supervisor", false); s != nil || err != nil {
 		t.Fatal(s, err)
 	}
 	pid := strconv.Itoa(os.Getpid())
@@ -35,7 +36,7 @@ func TestSocketActivation(t *testing.T) {
 		t.Setenv("NOTHING_SUPERVISOR_SOCKETS", tc.opt)
 		t.Setenv("LISTEN_PID", tc.pid)
 		t.Setenv("LISTEN_FDS", tc.n)
-		if _, err := supervisorSockets(c, tc.part); err == nil {
+		if _, err := supervisorSockets(c, tc.part, true); err == nil {
 			t.Fatal("accepted", tc)
 		}
 	}
@@ -148,6 +149,82 @@ func TestSocketWildcardDNS(t *testing.T) {
 	tcp.addr.IP = net.IPv4zero
 	if !s.complete(c) {
 		t.Fatal("matching DNS sockets rejected")
+	}
+}
+
+func TestSocketHandoffConfig(t *testing.T) {
+	c := &Config{TLS: &TLS{CA: write(t, "ca", "test")}, Token: "fixture", RequireEmptyCgroup: true, Runtimes: []string{"exec"}, DNS: &Listen{Listen: "127.0.0.1:5354"}, Ingress: &Listen{}}
+	var s sockets
+	defer s.close()
+	for _, conn := range []io.Closer{
+		&socketListener{newPipes(), &net.TCPAddr{IP: net.IPv4zero, Port: 8080}},
+		&socketListener{newPipes(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5354}},
+		&socketPacket{addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5354}},
+	} {
+		if _, err := handoffConfig(c, &s); err == nil {
+			t.Fatal("accepted incomplete set")
+		}
+		if err := s.register(c, conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := handoffConfig(c, &s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Ingress.Listen = ":9090"
+	if changed, err := handoffConfig(c, &s); err == nil && id == changed {
+		t.Fatal("missed ingress change")
+	}
+}
+
+// Use stand-ins at systemd's descriptor numbers in a disposable process.
+// Verify a failed exec restores privacy, then exec for real on the same set.
+func TestSocketHandoffExec(t *testing.T) {
+	if os.Getenv("NOTHING_TEST_SOCKET_EXEC") == "1" {
+		var s sockets
+		defer s.close()
+		for fd := 3; fd <= 5; fd++ {
+			s.originals = append(s.originals, os.NewFile(uintptr(fd), "fixture"))
+			if err := socketFlags(fd, syscall.FD_CLOEXEC); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.pass(nil, func(env []string) error { return syscall.Exec("/nonexistent/nothing", []string{"nothing"}, env) }); err != syscall.ENOENT {
+			t.Fatal(err)
+		}
+		for fd := 3; fd <= 5; fd++ {
+			flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+			if errno != 0 || flags&syscall.FD_CLOEXEC == 0 {
+				t.Fatalf("fd %d not private after failure", fd)
+			}
+		}
+		t.Fatal(s.pass(nil, func(env []string) error {
+			return syscall.Exec("/bin/sh", []string{"sh", "-ec", `[ "$LISTEN_PID" = "$$" ]
+[ "$LISTEN_FDS" = 3 ]
+[ "$NOTHING_SUPERVISOR_SOCKETS" = 1 ]
+printf a >&3
+printf b >&4
+printf c >&5`}, env)
+		}))
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSocketHandoffExec$")
+	cmd.Env = append(os.Environ(), "NOTHING_TEST_SOCKET_EXEC=1")
+	for range 3 {
+		f, err := os.CreateTemp(t.TempDir(), "descriptor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, f)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for i, f := range cmd.ExtraFiles {
+		if b, err := os.ReadFile(f.Name()); err != nil || string(b) != "abc"[i:i+1] {
+			t.Fatal("lost or swapped descriptor", i+3, err)
+		}
 	}
 }
 

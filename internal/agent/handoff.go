@@ -33,11 +33,14 @@ type handoffState struct {
 
 // Compare the effective supervisor config, including the resolved token and
 // cluster trust roots. Only a private pipe carries the digest across exec.
-func handoffConfig(c *Config) ([32]byte, error) {
+func handoffConfig(c *Config, activated *sockets) ([32]byte, error) {
 	ctr := c.Containerd
 	attached := slices.Equal(c.Runtimes, []string{spec.RuntimeContainerd}) && ctr != nil && filepath.IsAbs(ctr.Ctr) && spec.ValidName(ctr.Namespace, 63) == nil && ctr.Namespace != "default" && ctr.Namespace != "k8s.io"
-	if c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || !c.RequireEmptyCgroup || !(slices.Equal(c.Runtimes, []string{spec.RuntimeExec}) || attached) || c.DNS == nil || c.DNS.Listen != "off" || c.Ingress != nil || len(c.TCPRoutes) != 0 {
-		return [32]byte{}, errors.New("handoff needs full node TLS without plain, requireEmptyCgroup, only exec or only containerd with absolute ctr and private namespace, dns.listen: off and no ingress or TCP routes")
+	if c.TLS == nil || c.TLS.Plain || server.IsWorkerToken(c.Token) || !c.RequireEmptyCgroup || !(slices.Equal(c.Runtimes, []string{spec.RuntimeExec}) || attached) || c.DNS == nil || len(c.TCPRoutes) != 0 {
+		return [32]byte{}, errors.New("handoff needs full node TLS without plain, requireEmptyCgroup, only exec or only containerd with absolute ctr and private namespace, and no TCP routes")
+	}
+	if activated == nil && (c.DNS.Listen != "off" || c.Ingress != nil) || activated != nil && !activated.complete(c) {
+		return [32]byte{}, errors.New("handoff needs systemd socket activation for DNS or ingress")
 	}
 	ca, err := os.ReadFile(c.TLS.CA)
 	if err != nil {
@@ -54,8 +57,8 @@ func handoffConfig(c *Config) ([32]byte, error) {
 // this flag in argv across exec: an incompatible CLI must not cold-start
 // and sweep the child while trying to adopt it.
 func RunHandoff(ctx context.Context, config, version, service, inherit string) error {
-	if runtime.GOOS != "linux" || os.Geteuid() != 0 || version == "" || !filepath.IsAbs(config) || os.Getenv("NOTHING_UPGRADE_IDLE") != "" || os.Getenv("NOTHING_SUPERVISOR_SOCKETS") != "" || os.Getenv("LISTEN_FDS") != "" {
-		return errors.New("handoff requires a Linux root supervisor, absolute config path, no idle upgrades or socket activation")
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 || version == "" || !filepath.IsAbs(config) || os.Getenv("NOTHING_UPGRADE_IDLE") != "" {
+		return errors.New("handoff requires a Linux root supervisor, absolute config path and no idle upgrades")
 	}
 	var incoming *handoffState
 	if inherit != "" {
@@ -78,7 +81,14 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 	if err != nil {
 		return errors.New("cannot load supervisor config")
 	}
-	id, err := handoffConfig(c)
+	activated, err := supervisorSockets(c, "supervisor", true)
+	if err != nil {
+		return err
+	}
+	if activated != nil {
+		defer activated.close()
+	}
+	id, err := handoffConfig(c, activated)
 	if err != nil {
 		return err
 	}
@@ -97,7 +107,7 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 		if err != nil {
 			return errors.New("cannot reload supervisor config")
 		}
-		now, err := handoffConfig(fresh)
+		now, err := handoffConfig(fresh, activated)
 		if err != nil || now != id {
 			return errors.New("supervisor config changed")
 		}
@@ -108,7 +118,7 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 		defer image.Close()
 		// Pin the open executable, not the path a later install could replace.
 		path := fmt.Sprintf("/proc/self/fd/%d", image.Fd())
-		target, err := handoffTarget(image, self, version, controlVersion, child.Container.ID != "")
+		target, err := handoffTarget(image, self, version, controlVersion, child.Container.ID != "", activated != nil)
 		if err != nil {
 			return err
 		}
@@ -122,13 +132,15 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return syscall.Exec(path, append(args, fds), env)
+			return activated.pass(env, func(env []string) error {
+				return syscall.Exec(path, append(args, fds), env)
+			})
 		})
 	}
-	return runPart(ctx, c, version, "supervisor", nil, h)
+	return servePart(ctx, c, version, "supervisor", nil, h, activated)
 }
 
-func handoffTarget(image *os.File, self os.FileInfo, version, control string, attached bool) (string, error) {
+func handoffTarget(image *os.File, self os.FileInfo, version, control string, attached, sockets bool) (string, error) {
 	fi, err := image.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0111 == 0 || os.SameFile(self, fi) {
 		return "", errors.New("expected a different installed executable")
@@ -139,7 +151,9 @@ func handoffTarget(image *os.File, self os.FileInfo, version, control string, at
 	}
 	want := handoffStamp(fi, string(b))
 	capability := ".handoff"
-	if attached {
+	if sockets {
+		capability = ".handoff-sockets" // supports both exec and attached ctr
+	} else if attached {
 		capability = ".handoff-ctr"
 	}
 	stamp, err := os.ReadFile(control + capability)

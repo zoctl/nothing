@@ -15,7 +15,7 @@ import (
 func TestHandoffConfig(t *testing.T) {
 	ca := write(t, "ca", "first")
 	c := Config{TLS: &TLS{CA: ca}, Token: "fixture", RequireEmptyCgroup: true, Runtimes: []string{"exec"}, DNS: &Listen{Listen: "off"}}
-	id, err := handoffConfig(&c)
+	id, err := handoffConfig(&c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestHandoffConfig(t *testing.T) {
 	} {
 		bad := c
 		change(&bad)
-		if _, err := handoffConfig(&bad); err == nil {
+		if _, err := handoffConfig(&bad, nil); err == nil {
 			t.Fatal("accepted incompatible configuration")
 		}
 	}
@@ -42,14 +42,14 @@ func TestHandoffConfig(t *testing.T) {
 	} {
 		changed := c
 		change(&changed)
-		if got, err := handoffConfig(&changed); err != nil || got == id {
+		if got, err := handoffConfig(&changed, nil); err != nil || got == id {
 			t.Fatal("config change missed")
 		}
 	}
 	if err := os.WriteFile(ca, []byte("second"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := handoffConfig(&c); err != nil || got == id {
+	if got, err := handoffConfig(&c, nil); err != nil || got == id {
 		t.Fatal("CA replacement missed")
 	}
 }
@@ -59,7 +59,7 @@ func TestHandoffContainerdConfig(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"containerd":{"ctr":"/usr/bin/ctr","namespace":"isolated"}}`), &c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handoffConfig(&c); err != nil {
+	if _, err := handoffConfig(&c, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, ns := range []string{"", "k8s.io", "default", "../bad", "isolated"} {
@@ -67,7 +67,7 @@ func TestHandoffContainerdConfig(t *testing.T) {
 		if ns == "isolated" {
 			c.Containerd.Ctr = "ctr"
 		}
-		if _, err := handoffConfig(&c); err == nil {
+		if _, err := handoffConfig(&c, nil); err == nil {
 			t.Fatal("allowed shared namespace or unpinned ctr")
 		}
 	}
@@ -96,7 +96,7 @@ func TestHandoffTarget(t *testing.T) {
 		if err := os.WriteFile(control+".handoff", []byte(stamp), 0600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := handoffTarget(image, old, "v1", control, false)
+		got, err := handoffTarget(image, old, "v1", control, false, false)
 		if stamp == handoffStamp(fi, "v2") {
 			if err != nil || got != stamp {
 				t.Fatal("target refused", err)
@@ -105,19 +105,32 @@ func TestHandoffTarget(t *testing.T) {
 			t.Fatal("wrong image accepted")
 		}
 	}
-	if _, err := handoffTarget(image, old, "v1", control, true); err == nil {
+	if _, err := handoffTarget(image, old, "v1", control, true, false); err == nil {
 		t.Fatal("accepted exec-only target for containerd")
 	}
 	if err := os.WriteFile(control+".handoff-ctr", []byte(handoffStamp(fi, "v2")), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handoffTarget(image, old, "v1", control, true); err != nil {
+	if _, err := handoffTarget(image, old, "v1", control, true, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handoffTarget(image, fi, "v1", control, false); err == nil {
+	for _, attached := range []bool{false, true} {
+		if _, err := handoffTarget(image, old, "v1", control, attached, true); err == nil {
+			t.Fatal("accepted target without socket handoff support")
+		}
+	}
+	if err := os.WriteFile(control+".handoff-sockets", []byte(handoffStamp(fi, "v2")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, attached := range []bool{false, true} {
+		if _, err := handoffTarget(image, old, "v1", control, attached, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := handoffTarget(image, fi, "v1", control, false, false); err == nil {
 		t.Fatal("same image")
 	}
-	if _, err := handoffTarget(image, old, "v2", control, false); err == nil {
+	if _, err := handoffTarget(image, old, "v2", control, false, false); err == nil {
 		t.Fatal("same version")
 	}
 }
