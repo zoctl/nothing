@@ -32,6 +32,7 @@ func TestSnapshotDrill(t *testing.T) {
 	args = append(args, "-isolated")
 	runSnapshot(t, false, append(args, "-replacement")...)
 	runSnapshot(t, false, append(args, "-omit-pools")...)
+	runSnapshot(t, false, append(args, "-omit-cluster-ca")...)
 	runSnapshot(t, false, append(args, "-dir", scratch)...)
 	runSnapshot(t, false, append(args, "-online")...)
 	runSnapshot(t, false, append(args, "-o", "xml")...)
@@ -82,7 +83,7 @@ func TestSnapshotDrill(t *testing.T) {
 
 // Take an actual checkpoint with a sealed Secret, then shut down the only
 // source voter. No server or agent participates in the recovery.
-func sealedCheckpoint(t *testing.T, token string) []byte {
+func sealedCheckpoint(t *testing.T, token, name string) []byte {
 	t.Helper()
 	s, err := server.New(server.Config{ID: "original", Peers: []string{"original"}, Token: token, Dir: t.TempDir(), RaftHeartbeat: 15 * time.Millisecond, RaftElection: 100 * time.Millisecond})
 	if err != nil {
@@ -94,10 +95,10 @@ func sealedCheckpoint(t *testing.T, token string) []byte {
 	if _, err := recoveryLeader(ctx, []*raft.Node{s.Raft()}); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequestWithContext(ctx, "POST", "/v1/apply", strings.NewReader("kind: Secret\nname: app\nspec:\n  data: {item: private-value}\n"))
+	req := httptest.NewRequestWithContext(ctx, "POST", "/v1/apply", strings.NewReader("kind: Secret\nname: "+name+"\nspec:\n  data: {item: private-value}\n"))
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, req)
-	if w.Code != 200 || s.Store().Get(spec.KindSecret, "app") == nil {
+	if w.Code != 200 || s.Store().Get(spec.KindSecret, name) == nil {
 		t.Fatal("could not create sealed fixture")
 	}
 	raw, err := s.Raft().OnlineCheckpoint(ctx)
@@ -110,7 +111,7 @@ func sealedCheckpoint(t *testing.T, token string) []byte {
 func TestSnapshotReplacementDrill(t *testing.T) {
 	key, src, archive, _ := snapshotFixture(t)
 	old, next := "private-original-token", strings.Repeat("ad", 32)
-	snapshotWrite(t, src, sealedCheckpoint(t, old))
+	snapshotWrite(t, src, sealedCheckpoint(t, old, "app"))
 	if err := snapshotCmd(t.Context(), io.Discard, []string{"save", "-in", src, "-out", archive, "-key-file", key}); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +180,41 @@ func TestSnapshotReplacementDrill(t *testing.T) {
 	}
 }
 
+func TestSnapshotReplacementSigner(t *testing.T) {
+	key, _, archive, _ := snapshotFixture(t)
+	cipher, err := snapshotCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const old = "private-original-token"
+	original := sealArchive(cipher, sealedCheckpoint(t, old, server.CASecret), "20260912T101112Z")
+	snapshotWrite(t, archive, original)
+	oldFile, newFile := filepath.Join(t.TempDir(), "old"), filepath.Join(t.TempDir(), "new")
+	snapshotWrite(t, oldFile, []byte("private-wrong-token"))
+	snapshotWrite(t, newFile, []byte(strings.Repeat("ad", 32)))
+	args := []string{"drill", "-isolated", "-replacement", "-in", archive, "-key-file", key, "-old-token-file", oldFile, "-new-token-file", newFile,
+		"-peer", "10.1.0.1:4650", "-peer", "10.1.0.2:4650", "-peer", "10.1.0.3:4650", "-o", "json"}
+	var out bytes.Buffer
+	if err := snapshotCmd(t.Context(), &out, append(args, "-omit-cluster-ca")); err == nil || out.Len() != 0 {
+		t.Fatal("omission bypassed authentication of the only Secret")
+	}
+	snapshotWrite(t, oldFile, []byte(old))
+	for _, omit := range []bool{false, true} {
+		out.Reset()
+		if omit {
+			args = append(args, "-omit-cluster-ca")
+		}
+		if err := snapshotCmd(t.Context(), &out, args); err != nil {
+			t.Fatal(err)
+		}
+		r := drillReport(out.Bytes())
+		if r == nil || !validReplacement(r) || r.Actions.ClusterCAOmitted != omit || r.SecretsTested == omit || r.Objects != r.Actions.SecretsResealed || r.Objects > 1 ||
+			strings.Contains(out.String(), "private-") || !bytes.Equal(original, snapshotRead(t, archive)) {
+			t.Fatalf("invalid signer report or changed archive, omit=%t", omit)
+		}
+	}
+}
+
 func TestSnapshotReplacementPools(t *testing.T) {
 	key, src, archive, _ := snapshotFixture(t)
 	st := store.New()
@@ -216,7 +252,7 @@ func TestSnapshotReplacementPools(t *testing.T) {
 func TestSnapshotRecover(t *testing.T) {
 	key, src, archive, _ := snapshotFixture(t)
 	old, next := "private-original-token", strings.Repeat("ad", 32)
-	snapshotWrite(t, src, sealedCheckpoint(t, old))
+	snapshotWrite(t, src, sealedCheckpoint(t, old, "app"))
 	if err := snapshotCmd(t.Context(), io.Discard, []string{"save", "-in", src, "-out", archive, "-key-file", key}); err != nil {
 		t.Fatal(err)
 	}
@@ -292,10 +328,10 @@ func TestSnapshotRecover(t *testing.T) {
 	if err != nil || st.Restore(data) != nil || idx != st.Index() || bytes.Contains(raw, []byte("original")) || bytes.Contains(data, []byte("private-")) || bytes.Contains(data, []byte(next)) {
 		t.Fatal("invalid seed or exposed plaintext")
 	}
-	if _, err := server.RecoveryBatch(st, old, next, false); err == nil {
+	if _, err := server.RecoveryBatch(st, old, next, server.RecoveryOmissions{}); err == nil {
 		t.Fatal("old token still opens the Secret")
 	}
-	if b, err := server.RecoveryBatch(st, next, strings.Repeat("ab", 32), false); err != nil || len(b.Ops) != 1 {
+	if b, err := server.RecoveryBatch(st, next, strings.Repeat("ab", 32), server.RecoveryOmissions{}); err != nil || len(b.Ops) != 1 {
 		t.Fatal("new token cannot open the Secret")
 	}
 	exerciseSeed(t, dest, peers, idx)

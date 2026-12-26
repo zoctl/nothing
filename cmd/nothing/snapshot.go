@@ -30,9 +30,9 @@ const snapshotUsage = `usage:
   nothing snapshot verify -key-file KEY -in FILE
   nothing snapshot restore -key-file KEY -in FILE -isolated -dir NEW_DIR
   nothing snapshot drill -key-file KEY -in FILE -isolated [-max-duration DURATION] [-o json]
-      [-replacement -old-token-file OLD -new-token-file NEW -peer IP:PORT (repeat for 3 or 5 voters) [-omit-pools]]
+      [-replacement -old-token-file OLD -new-token-file NEW -peer IP:PORT (repeat for 3 or 5 voters) [-omit-pools] [-omit-cluster-ca]]
   nothing snapshot recover -key-file KEY -in FILE -isolated -dir NEW_DIR
-      -old-token-file OLD -new-token-file NEW [-omit-pools]
+      -old-token-file OLD -new-token-file NEW [-omit-pools] [-omit-cluster-ca]
       -peer IP:PORT (repeat for 3 or 5 voters) [-o json]
 KEY is a private file of 32 random bytes, not the cluster token.
 Offline save reads only the compacted checkpoint. Online save needs HTTPS and a cluster or backup token.
@@ -77,7 +77,8 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		fs.BoolVar(&isolated, "isolated", false, "")
 		fs.StringVar(&recovery.oldFile, "old-token-file", "", "")
 		fs.StringVar(&recovery.newFile, "new-token-file", "", "")
-		fs.BoolVar(&recovery.omitPools, "omit-pools", false, "")
+		fs.BoolVar(&recovery.omit.Pools, "omit-pools", false, "")
+		fs.BoolVar(&recovery.omit.ClusterCA, "omit-cluster-ca", false, "")
 		fs.Var(&recovery.peers, "peer", "")
 	}
 	switch op {
@@ -102,7 +103,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		return errors.New(snapshotUsage)
 	}
 	if op == "drill" && !recovery.replacementDrill &&
-		(recovery.oldFile != "" || recovery.newFile != "" || recovery.omitPools || len(recovery.peers) != 0) {
+		(recovery.oldFile != "" || recovery.newFile != "" || recovery.omit.Pools || recovery.omit.ClusterCA || len(recovery.peers) != 0) {
 		return errors.New("replacement options need drill -replacement")
 	}
 

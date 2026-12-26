@@ -219,8 +219,9 @@ Add `-replacement-report /srv/monitor/last-replacement.json` and
 `-replacement-max-age 48h` together to monitor a separate offline
 [replacement drill](cli.md#monitor-a-backup-drill). Overview shows its
 source index, archive age, duration, voter count and number of Secrets
-resealed. A drill without Secrets can't verify the original token and
-shows a warning. Keep the token files off the console host.
+resealed. A drill that resealed no Secrets shows a warning, including
+when the omitted cluster signer was the only Secret. Keep the token files
+off the console host.
 
 ## Check Secret rotation
 

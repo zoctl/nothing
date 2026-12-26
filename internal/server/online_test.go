@@ -72,7 +72,7 @@ func TestBackupScope(t *testing.T) {
 	if _, err := ObserverToken(credential, "backup", time.Minute); err == nil {
 		t.Fatal("backup token accepted as signing key")
 	}
-	if _, err := RecoveryBatch(store.New(), credential, strings.Repeat("ab", 32), false); err == nil {
+	if _, err := RecoveryBatch(store.New(), credential, strings.Repeat("ab", 32), RecoveryOmissions{}); err == nil {
 		t.Fatal("backup token accepted as recovery key")
 	}
 	check := func(method, url, hash string, tokens ...string) {

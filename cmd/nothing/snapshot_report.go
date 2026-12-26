@@ -41,12 +41,13 @@ type recoveryReport struct {
 }
 
 type recoveryActions struct {
-	SecretsResealed      int `json:"secretsResealed"`
-	PoolsOmitted         int `json:"poolsOmitted"`
-	NodesReset           int `json:"nodesReset"`
-	InstancesStopped     int `json:"instancesStopped"`
-	MaintenanceCancelled int `json:"maintenanceJobsCancelled"`
-	RoutesReset          int `json:"routesReset"`
+	SecretsResealed      int  `json:"secretsResealed"`
+	ClusterCAOmitted     bool `json:"clusterCAOmitted,omitempty"`
+	PoolsOmitted         int  `json:"poolsOmitted"`
+	NodesReset           int  `json:"nodesReset"`
+	InstancesStopped     int  `json:"instancesStopped"`
+	MaintenanceCancelled int  `json:"maintenanceJobsCancelled"`
+	RoutesReset          int  `json:"routesReset"`
 }
 
 type backupReport struct {
@@ -66,7 +67,11 @@ func (r *recoveryReport) recordActions(batch *store.Batch) {
 		}
 		switch kind {
 		case spec.KindSecret:
-			r.Actions.SecretsResealed++
+			if op.Type == store.OpDelete {
+				r.Actions.ClusterCAOmitted = true
+			} else {
+				r.Actions.SecretsResealed++
+			}
 		case spec.KindNode:
 			r.Actions.NodesReset++
 		case spec.KindInstance:
@@ -127,7 +132,12 @@ func (r *recoveryReport) text(out io.Writer) error {
 		result += fmt.Sprintf("; Secrets resealed: %d; Pools omitted: %d; Nodes reset: %d; "+
 			"Instances stopped in copy: %d; maintenance Jobs cancelled: %d; Routes reset: %d",
 			a.SecretsResealed, a.PoolsOmitted, a.NodesReset, a.InstancesStopped, a.MaintenanceCancelled, a.RoutesReset)
-		if !r.SecretsTested {
+		if a.ClusterCAOmitted {
+			result += "; cluster CA omitted"
+			if !r.SecretsTested {
+				result += "; no remaining Secrets to test resealing"
+			}
+		} else if !r.SecretsTested {
 			result += "; no Secrets to verify the original token"
 		}
 		if r.SeedWritten {

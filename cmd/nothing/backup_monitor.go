@@ -140,7 +140,9 @@ func (m backupMonitor) checkReplacement(s *diagnostic.BackupStatus, data []byte,
 		Index: r.SourceIndex, Started: started, AgeSeconds: age.Seconds(), MaxAgeSeconds: m.replacementAge.Seconds(),
 		DrillSeconds: r.IsolatedSeconds, Voters: r.Voters, SecretsResealed: r.Actions.SecretsResealed,
 	}
-	if !r.SecretsTested {
+	if !r.SecretsTested && r.Actions.ClusterCAOmitted {
+		s.Findings = append(s.Findings, "replacement drill omitted the cluster CA and had no other Secrets to reseal")
+	} else if !r.SecretsTested {
 		s.Findings = append(s.Findings, "replacement drill did not test Secret decryption")
 	}
 	if age > m.replacementAge {
@@ -158,7 +160,7 @@ func validReplacement(r *recoveryReport) bool {
 		return false
 	}
 	a := r.Actions
-	// Omitted Pools don't appear in the count of recovered objects.
+	// Omitted Pools and the omitted signer don't appear in the count of recovered objects.
 	left := r.Objects
 	for _, n := range []int{a.SecretsResealed, a.NodesReset, a.InstancesStopped, a.MaintenanceCancelled, a.RoutesReset} {
 		if n < 0 || n > left {

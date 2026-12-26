@@ -132,6 +132,15 @@ func TestReplacementMonitor(t *testing.T) {
 	if s := m.read(); s.Point.Replacement == nil || len(s.Findings) != 1 || !strings.Contains(s.Findings[0], "Secret decryption") {
 		t.Fatal(s)
 	}
+	r.Actions.ClusterCAOmitted = true
+	line.Reset()
+	if err := r.write(&line, "json", 0); err != nil {
+		t.Fatal(err)
+	}
+	snapshotWrite(t, other, line.Bytes())
+	if s := m.read(); s.Point.Replacement == nil || len(s.Findings) != 1 || !strings.Contains(s.Findings[0], "no other Secrets to reseal") {
+		t.Fatal(s)
+	}
 	if err := os.Chmod(other, 0644); err != nil {
 		t.Fatal(err)
 	}

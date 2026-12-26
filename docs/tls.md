@@ -52,6 +52,9 @@ NOTHING_CONFIG=/etc/nothing/agent.yaml nothing cert issue \
 
 Any server signs, for 825 days at most. Whoever has the cluster token can
 also read every Secret. Without `cluster-ca` the cluster signs nothing.
+Changing the token or installing new TLS files doesn't replace that Secret.
+Use `-omit-cluster-ca` in `snapshot drill -replacement` and `snapshot recover`
+to [leave the old signer behind](cli.md#isolated-recovery).
 
 ## Scheduled renewal
 

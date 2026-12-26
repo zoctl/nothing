@@ -94,7 +94,8 @@ one before anything is made public. Only the latest release is fixed.
   token in every request ([TLS](docs/tls.md)).
 - [Automatic renewal](docs/tls.md#scheduled-renewal) needs the CA key in
   `cluster-ca`. Anyone with the cluster token can sign for any name. Keep
-  the CA offline if you can't grant that trust.
+  the CA offline if you can't grant that trust. A replacement cluster
+  inherits this signer unless you [omit it during recovery](docs/cli.md#isolated-recovery).
 - The ingress uses HTTP unless you set [ingress.tls](docs/network.md#https-ingress).
   Give it a separate key. TLS authenticates the server, not clients.
   Keep the listener private or put an authenticating proxy in front where needed.

@@ -22,7 +22,7 @@ import (
 type recoveryOptions struct {
 	oldFile, newFile string
 	peers            files
-	omitPools        bool
+	omit             server.RecoveryOmissions
 	replacementDrill bool
 }
 
@@ -51,7 +51,7 @@ func (r recoveryOptions) prepare(data []byte) (*store.Batch, error) {
 	if err := st.Restore(data); err != nil {
 		return nil, errors.New("invalid recovery store")
 	}
-	return server.RecoveryBatch(st, strings.TrimSpace(string(old)), strings.TrimSpace(string(next)), r.omitPools)
+	return server.RecoveryBatch(st, strings.TrimSpace(string(old)), strings.TrimSpace(string(next)), r.omit)
 }
 
 func (r recoveryOptions) run(ctx context.Context, dest string, index uint64, data []byte) (*recoveryReport, error) {

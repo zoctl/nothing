@@ -21,10 +21,10 @@ func TestRecoveryReset(t *testing.T) {
 	}
 	st.Apply(1, store.Encode(&store.Batch{Ops: ops, Audit: "controller"}))
 	next := strings.Repeat("cd", 32)
-	if _, err := RecoveryBatch(st, "old", next, false); err == nil || !strings.Contains(err.Error(), "-omit-pools") {
+	if _, err := RecoveryBatch(st, "old", next, RecoveryOmissions{}); err == nil || !strings.Contains(err.Error(), "-omit-pools") {
 		t.Fatal("silently recovered or removed a Pool")
 	}
-	b, err := RecoveryBatch(st, "old", next, true)
+	b, err := RecoveryBatch(st, "old", next, RecoveryOmissions{Pools: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,13 +76,13 @@ func TestRecoveryCredentials(t *testing.T) {
 	st := store.New()
 	next := strings.Repeat("cd", 32)
 	for _, pair := range [][2]string{{"", next}, {next, next}, {"old", ""}, {"old", strings.Repeat("0", 64)}, {"old", "not-a-token"}, {"worker-v1." + next, next}} {
-		if _, err := RecoveryBatch(st, pair[0], pair[1], false); err == nil {
+		if _, err := RecoveryBatch(st, pair[0], pair[1], RecoveryOmissions{}); err == nil {
 			t.Fatal("accepted invalid recovery tokens")
 		}
 	}
 	secret := &spec.Object{Meta: spec.Meta{Kind: spec.KindSecret, Name: "app"}, Spec: []byte(`{"data":{"key":"value"}}`)}
 	st.Apply(1, store.Encode(&store.Batch{Ops: []store.Op{store.Put(secret)}}))
-	if _, err := RecoveryBatch(st, "old", next, false); err == nil {
+	if _, err := RecoveryBatch(st, "old", next, RecoveryOmissions{}); err == nil {
 		t.Fatal("accepted unsealed Secret")
 	}
 }

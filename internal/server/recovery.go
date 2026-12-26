@@ -11,9 +11,14 @@ import (
 	"github.com/zoctl/nothing/internal/store"
 )
 
+// RecoveryOmissions apply only to the replacement copy.
+type RecoveryOmissions struct {
+	Pools, ClusterCA bool
+}
+
 // RecoveryBatch is only for an isolated copy. Authenticate every Secret
 // before proposing any changes. Neither plaintext nor tokens enter Raft.
-func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (*store.Batch, error) {
+func RecoveryBatch(st *store.Store, oldToken, newToken string, omit RecoveryOmissions) (*store.Batch, error) {
 	if !clusterKey(oldToken) || !hex256(newToken) || oldToken == newToken || strings.Trim(newToken, newToken[:1]) == "" {
 		return nil, errors.New("recovery requires distinct cluster tokens")
 	}
@@ -26,7 +31,7 @@ func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (
 	// A newly elected leader could act on a pending machine removal
 	// before any agent checks in. Never replay cloud requests.
 	pools, _ := st.List(spec.KindPool, nil)
-	if len(pools) != 0 && !omitPools {
+	if len(pools) != 0 && !omit.Pools {
 		return nil, errors.New("snapshot contains Pools: use -omit-pools and reapply reviewed Pools separately")
 	}
 	for _, o := range pools {
@@ -40,6 +45,12 @@ func RecoveryBatch(st *store.Store, oldToken, newToken string, omitPools bool) (
 		clear, err := old.openSecret(o, true)
 		if err != nil || len(o.History) != 0 {
 			return nil, errors.New("cannot open all Secrets with the original token")
+		}
+		// Authenticate even the signer we drop: it may be the only Secret
+		// that can tell us whether the original token is correct.
+		if omit.ClusterCA && o.Name == CASecret {
+			b.Ops = append(b.Ops, store.Delete(o.Kind, o.Name).IfVersion(o.Version))
+			continue
 		}
 		want := clear.Spec
 		if err := next.sealSecret(clear); err != nil {

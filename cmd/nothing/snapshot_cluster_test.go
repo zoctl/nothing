@@ -39,6 +39,10 @@ func TestSnapshotMachineLoss(t *testing.T) {
 		c.apply("kind: Config\nname: before\nspec: {data: {check: sample}}\n")
 		c.lose(c.leader().Raft().Leader())
 		c.apply(`kind: Secret
+name: cluster-ca
+spec: {data: {cert: sample, key: sample}}
+---
+kind: Secret
 name: app
 spec: {data: {input: sample}}
 ---
@@ -85,7 +89,7 @@ spec:
 	snapshotWrite(t, newFile, []byte(next))
 	seed := filepath.Join(dir, "seed")
 	peers := []string{"10.1.0.1:4650", "10.1.0.2:4650", "10.1.0.3:4650"}
-	args := []string{"recover", "-isolated", "-in", archive, "-key-file", key, "-dir", seed, "-old-token-file", oldFile, "-new-token-file", newFile}
+	args := []string{"recover", "-isolated", "-omit-cluster-ca", "-in", archive, "-key-file", key, "-dir", seed, "-old-token-file", oldFile, "-new-token-file", newFile}
 	for _, p := range peers {
 		args = append(args, "-peer", p)
 	}
@@ -99,6 +103,9 @@ spec:
 	}
 	if c.request(s, "GET", "/v1/status", old, "") != http.StatusUnauthorized {
 		t.Fatal("old credential accepted")
+	}
+	if s.Store().Get(spec.KindSecret, server.CASecret) != nil || c.request(s, "POST", "/v1/certificates", next, `{"request":"sample"}`) != http.StatusNotFound {
+		t.Fatal("replacement inherited the original signer")
 	}
 	originalNode := s.Store().Get(spec.KindNode, "original")
 	if originalNode == nil {

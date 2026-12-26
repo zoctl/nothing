@@ -86,7 +86,7 @@ other way.
 | Doc | What's in it |
 | --- | --- |
 | [docs/cluster.md](docs/cluster.md) | the agent's config, operator roles and revocation, Service namespaces, administrators and quotas, recovery nodes, a node by zgap, expiring worker credentials and one-run workers, fleet upgrades, supervisor handoff, crash recovery and timed fallback, GC of old images and files, adding and removing servers |
-| [docs/tls.md](docs/tls.md) | the cluster CA, automatic node and private ingress certificate renewal, switching a running cluster |
+| [docs/tls.md](docs/tls.md) | the cluster CA, signer recovery, automatic node and private ingress certificate renewal, switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, priority classes, manual preemption, placement, topology spread, rebalancing by reservation and pressure, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, one-start grants, disposable builders, build artifacts, signed package publication and staging, push hooks and revocable grants, GitHub commit status and PR previews |
 | [docs/web.md](docs/web.md) | private operator UI, topology, maintenance, upgrades and supervisor rescue status, deployment and incident timelines with audit identities, placement, worst-case domain loss and recovery estimates, Git policy diffs and PR links, backup and replacement drills, Secret rotation checks, audit, events, logs and graphs of health and resource pressure |

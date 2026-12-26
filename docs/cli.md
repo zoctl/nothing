@@ -1565,6 +1565,7 @@ nothing doctor -backup-report /srv/monitor/last-backup.json -backup-max-age 90m 
 ```
 
 The replacement check requires at least one Secret to have been resealed.
+Authenticating a signer and then omitting it doesn't test the new token.
 It measures age from the tested archive's authenticated request time, not
 when the drill ran. The drill can test an older point, but neither its index
 nor its timestamp may exceed the reported backup's. Equal indexes require
@@ -1616,7 +1617,8 @@ nothing snapshot drill -replacement -isolated -in backup.enc -key-file recovery.
 `-replacement` checks the token files and three or five voter addresses
 as `recover` does. It commits the recovery changes on the temporary voters,
 including Secret resealing and status resets. If the archive contains Pools,
-add `-omit-pools` to remove them from the copy. The drill checks the final
+add `-omit-pools` to remove them from the copy. Use `-omit-cluster-ca` to
+rehearse leaving the old signer out too. The drill checks the final
 checkpoint's encoding and size in memory. It doesn't accept `-dir`, publish
 a seed, contact the addresses or change the archive. A pass without Secrets
 can't confirm the original token. The ordinary scheduled drill is unchanged.
@@ -1630,7 +1632,9 @@ can't confirm the original token. The ordinary scheduled drill is unchanged.
   `replacementDrill: true` and, for a v2 archive, `archiveStarted` from
   the authenticated header. `secretsTested` is true only if at least one
   Secret was resealed and checked. `actions` counts the changes to the
-  copy, including Route resets. `excluded` lists what the drill doesn't cover.
+  copy, including Route resets. `actions.clusterCAOmitted` is present and
+  true only if the signer was removed. `excluded` lists what the drill
+  doesn't cover.
 - `isolatedSeconds` starts after archive reading, authentication and initial
   validation. `phaseSeconds` breaks out preparation, voter restore,
   election, replication and comparison, final verification and seed writing.
@@ -1655,10 +1659,17 @@ nothing snapshot recover -isolated -in backup.enc -key-file recovery.key \
   original voters, votes, term and log tail are not imported. The CLI
   can't check that these addresses are unused. Use a new, clean path for
   `-dir`, without `.` or `..` components. Discard partial output on error.
-- The temporary voters commit one recovery batch. It reseals every Secret
-  under the fresh token, advancing its generation. Without Secrets there's
+- The temporary voters commit one recovery batch. It reseals each retained
+  Secret under the fresh token, advancing its generation. Without Secrets there's
   no way to authenticate the old token. This doesn't rotate credentials
   inside Secrets, Configs, KV data or workload specs.
+- By default the original [certificate signer](tls.md) is resealed too.
+  When changing CAs, use `-omit-cluster-ca` to authenticate but leave out
+  the entire `Secret/cluster-ca`. This only affects the copy. It doesn't
+  revoke certificates, change trust roots or find keys stored elsewhere.
+  Review workloads that reference that Secret. Provision fresh TLS files
+  separately and leave automatic renewal off until the new signer is in
+  place. Without a signer the replacement can't issue certificates.
 - Recovery clears Node statuses and pending Service replacement counts,
   disables [staged canaries](network.md#stage-a-canary),
   marks unfinished and lost Instances stopped in the copy, and cancels
