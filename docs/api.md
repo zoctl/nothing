@@ -7,6 +7,7 @@ the answer's `X-Nothing-Index` is the next N.
 
 | Endpoint | |
 | --- | --- |
+| `GET /v1/auth/can-i` | [Check permissions](#check-permissions) for the supplied bearer over TLS |
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `GET /v1/objects/{kind}` (`?selector=a=b`) | |
@@ -15,7 +16,7 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/objects/Service/{name}/rollback/{uid}/{generation}` | `nothing guard`: restore the previous spec only for this UID and generation of a failing fixed-size rollout. A changed identity, generation, recovery or inconclusive health check returns 409. |
 | `POST /v1/routes/{name}/promote/{version}/{weight}` | No body. Approve a [manual step](network.md#stage-a-canary) using the Route's `version` and `status.awaiting`. Returns the new `weight`, or 409 for a stale or unready step. |
 | `POST /v1/schedules/{name}/run` | |
-| `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; the run token (`nothing token -run NAME`) may call this and nothing else |
+| `POST /v1/workflows/{name}/run` | `{"inputs":{...},"key":"K","priority":N}` or `?input.NAME=V&key=K&priority=N`: `{"run":"NAME","existing":true,"cancelled":[...]}`, `existing` when the key came to a run going, 409 when `concurrency: forbid` holds; accepts the workflow's run token (`nothing token -run NAME`) |
 | `POST /v1/runs/{name}/cancel`, `/approve?job=JOB`, `/rerun` (`?failed=1`) | |
 | `POST /v1/jobs/{name}/cancel` | stops a Job's tries and keeps it |
 | `GET /v1/instances/{name}/logs` (`?run=&tail=BYTES&lines=N&follow=1`) | from the node, through the server |
@@ -31,9 +32,10 @@ the answer's `X-Nothing-Index` is the next N.
 | `POST /v1/kv`, `/v1/kv/keepalive` | the etcd gateway's writes, on the leader |
 | `/v1/nodes/{name}/heartbeat`, `/status`, `/v1/watch` | the agents' side |
 
-[Scoped workers](cluster.md#scoped-workers) can only POST their own
-heartbeat and status and GET their assignment watch over TLS. A follower
-forwards the original credential for the leader to check. With
+[Scoped workers](cluster.md#scoped-workers) can check their permissions,
+POST their own heartbeat and status and GET their assignment watch over TLS.
+For heartbeats, reports and watches, a follower forwards the original
+credential for the leader to check. With
 [expiring credentials](cluster.md#expiring-worker-credentials), the leader
 checks again after reading the body or waiting for a watch. A revoked or
 expired key returns 401, including for an unchanged watch.
@@ -65,6 +67,22 @@ or falling back to `/v1/apply` on older servers.
 - `members` is for scaling one Service. It maps sampled Instance names to
   the same `uid` and `version` pairs. A change to the sampled replicas or
   a rollout that is no longer ready blocks the write.
+
+## Check permissions
+
+`GET /v1/auth/can-i?action=run&resource=workflow%2Frelease` takes a single
+`Authorization: Bearer <token>` header, exactly one `action` and `resource`
+([supported pairs](cli.md#check-permissions)) and no body. Requires TLS
+and a configured cluster token. The answer is `{"allowed":true}` or
+`{"allowed":false}` with `Cache-Control: no-store`. Invalid and expired
+tokens get the same `false` as an out-of-scope operation. Malformed
+requests and unsupported checks get an HTTP error instead.
+
+Every credential can check its own scope, including those otherwise
+limited to one endpoint. This checks only the answering server's current
+policy. It never forwards the request, reads the object or grants access.
+The real request still has to pass all checks.
+
 ## Named observers
 
 `nothing observer mint [-ttl 15m] NAME` writes one bearer token to stdout.
@@ -85,7 +103,7 @@ expiry against its cluster token and clock. Keep clocks in sync. A worker,
 scrape or run token can't sign a credential the server will accept.
 
 Send the token only in `Authorization: Bearer <token>` over HTTPS. Keep it
-out of logs and URLs. The server accepts only `GET /v1/status`,
+out of logs and URLs. Apart from checking permissions, it allows `GET /v1/status`,
 `GET /v1/metrics` and `GET /v1/targets`, with literal paths and no query
 string. No objects, Secrets, logs, events, watches or writes. The name
 identifies the credential, not the person holding it.
@@ -128,10 +146,11 @@ labels, Secret values, outputs or status messages.
 
 `POST /v1/snapshot` requires a TLS cluster, a TLS connection and one
 `Authorization: Bearer <token>` header. Use the cluster token or a
-[backup credential](cli.md#scheduled-backups). The latter works only on
-this literal path without a query, on a TLS-only server configured with
-its SHA-256 digest. The server hashes the whole token including its
-`backup-v1.` prefix, not the `Bearer ` or a trailing newline. It never
+[backup credential](cli.md#scheduled-backups). Apart from checking
+permissions, the latter works only on this literal path without a query,
+on a TLS-only server configured with its SHA-256 digest. The server hashes
+the whole token including its `backup-v1.` prefix, not the `Bearer ` or a
+trailing newline. It never
 forwards this credential. Followers return 503 rather than proxying or
 redirecting. Try another configured HTTPS server, never a redirect target.
 

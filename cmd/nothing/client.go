@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -59,6 +61,28 @@ func (f found) client(pool *x509.CertPool) *api.Client {
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	return &api.Client{Addrs: f.addrs, HTTP: &http.Client{Transport: tr}, Token: f.token}
+}
+
+// Validate all origins before sending any credentials, even on failover.
+func httpsRequests(ctx context.Context, c *api.Client, method, path string) ([]*http.Request, error) {
+	if tr, ok := c.HTTP.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify {
+		return nil, errors.New("requires TLS verification")
+	}
+	var requests []*http.Request
+	for _, base := range c.Addrs {
+		req, err := http.NewRequestWithContext(ctx, method, base, nil)
+		if err != nil {
+			return nil, errors.New("invalid server address")
+		}
+		u := req.URL
+		if u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return nil, errors.New("requires HTTPS server addresses")
+		}
+		u.Path, u.RawQuery, _ = strings.Cut(path, "?")
+		requests = append(requests, req)
+	}
+	return requests, nil
 }
 
 // caPool is the CA certificates in the file at path.

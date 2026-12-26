@@ -1,0 +1,99 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAccessCheck(t *testing.T) {
+	worker := workerPrefix + strings.Repeat("a", 64)
+	backup := BackupPrefix + strings.Repeat("b", 64)
+	observer, err := ObserverToken(tok, "on-call", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := filepath.Join(t.TempDir(), "keys")
+	replaceWorkerKeys(t, keys, workerLines(worker, "other"))
+	// No store, agent or Raft node: all the answers must come from policy alone.
+	s := &Server{cfg: Config{Token: tok, Scheme: "https", Workers: Workers{"alice": {}, "bob": {}}, WorkerKeysFile: keys, BackupTokenSHA256: tokenHash(backup)}}
+	h := s.Authenticated(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("dispatched the operation") }))
+	check := func(operation, token string, want bool) {
+		t.Helper()
+		verb, target, _ := strings.Cut(operation, " ")
+		path, err := AccessPath(verb, target)
+		if err != nil {
+			t.Fatal(operation, err)
+		}
+		r := httptest.NewRequest("GET", "https://example.com"+path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("X-Nothing-By", "administrator")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != fmt.Sprintf("{\"allowed\":%t}\n", want) {
+			t.Fatalf("%s: got HTTP %d, expected allowed=%t only", operation, w.Code, want)
+		}
+	}
+	for _, op := range []string{
+		"get status", "get targets", "get metrics", "get events", "get svc/web",
+		"get Secret/db", "reveal secret/db", "deploy service/web", "apply jobs/first",
+		"run workflow/build", "run workflow/other", "heartbeat node/alice", "heartbeat node/bob",
+		"report node/alice", "report node/bob", "watch assignments", "export snapshot",
+	} {
+		check(op, tok, true)
+		check(op, "bad", false)
+		check(op, CallbackToken(worker, "alice"), false)
+		check(op, ScrapeToken(tok), op == "get targets" || op == "get metrics")
+		check(op, observer, op == "get status" || op == "get targets" || op == "get metrics")
+		check(op, RunToken(tok, "build"), op == "run workflow/build")
+		check(op, backup, op == "export snapshot")
+		check(op, worker, op == "heartbeat node/alice" || op == "report node/alice" || op == "watch assignments")
+	}
+	now := time.Now().Unix()
+	check("get metrics", signObserver(tok, "ops", now-60, now), false)
+	replaceWorkerKeys(t, keys, "")
+	check("watch assignments", worker, false)
+	check("report node/alice", worker, false)
+	s.cfg.BackupTokenSHA256 = ""
+	check("export snapshot", backup, false)
+}
+
+func TestAccessCheckRefusals(t *testing.T) {
+	const base = "https://example.com" + accessPath
+	const query = "?action=deploy&resource=service/web"
+	s := &Server{cfg: Config{Token: tok, Scheme: "https"}}
+	h := s.Authenticated(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("reached API") }))
+	check := func(method, target, body string, want int, tokens ...string) {
+		t.Helper()
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		for _, v := range tokens {
+			r.Header.Add("Authorization", "Bearer "+v)
+		}
+		r.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || strings.Contains(w.Body.String(), "private-") || strings.Contains(w.Body.String(), "allowed") {
+			t.Fatalf("expected clean HTTP %d, got %d", want, w.Code)
+		}
+	}
+	check("GET", "http://example.com"+accessPath+query, "", 403, tok)
+	check("GET", base+query, "", 401)
+	check("GET", base+query, "", 401, tok, tok)
+	check("GET", base+query, "private-body", 400, tok)
+	check("POST", base+query, "", 400, tok)
+	check("GET", strings.Replace(base, "auth", "%61uth", 1)+query, "", 400, tok)
+	for _, q := range []string{
+		"", query + "&action=get", query + "&resource=service/db", query + "&as=admin",
+		query + "%2F..", query + "%FF", "?action=run&resource=service/web",
+		"?action=apply&resource=node/web", "?action=get&resource=secret/private-foo%3Freveal=1",
+		"?action=private-verb&resource=status",
+	} {
+		check("GET", base+q, "", 400, tok)
+	}
+	s.cfg.Token = ""
+	check("GET", base+query, "", 403, tok)
+}

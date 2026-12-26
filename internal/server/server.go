@@ -236,52 +236,64 @@ func ScrapeToken(token string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// Auth accepts the cluster token, a scrape token for metrics and targets,
-// a workflow's run token to start its runs, or a named observer for three
-// TLS reads. WithWorkers and WithBackup handle their own credentials first.
-func Auth(token string, h http.Handler) http.Handler {
+type grant struct {
+	observer string
+	runToken bool
+}
+
+// Keep the decision independent of dispatch. A scope check never needs to
+// invoke a handler, even for an operation such as a workflow run.
+func apiPolicy(token string) func(*http.Request) (grant, error) {
 	want := []byte("Bearer " + token)
 	scrape := []byte("Bearer " + ScrapeToken(token))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return func(r *http.Request) (grant, error) {
 		auth := r.Header.Get("Authorization")
 		if len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(auth, "Bearer "+workerPrefix) || strings.HasPrefix(auth, "Bearer "+BackupPrefix) {
-			writeErr(w, http.StatusUnauthorized, errors.New("invalid credentials"))
-			return
+			return grant{}, errors.New("invalid credentials")
 		}
 		if strings.HasPrefix(auth, "Bearer "+observerPrefix) {
 			name := observerName(r, token, strings.TrimPrefix(auth, "Bearer "), time.Now().Unix())
 			if name == "" {
-				writeErr(w, http.StatusUnauthorized, errors.New("invalid observer request"))
-				return
+				return grant{}, errors.New("invalid observer request")
 			}
-			r = r.Clone(r.Context())
-			r.Header.Del("Authorization")
-			r.Header.Set("X-Nothing-By", "observer "+name)
-			w.Header().Set("Cache-Control", "no-store")
-			h.ServeHTTP(w, r)
-			return
-		}
-		if token == "" {
-			h.ServeHTTP(w, r)
-			return
+			return grant{observer: name}, nil
 		}
 		got := []byte(auth)
+		if token == "" || subtle.ConstantTimeCompare(got, want) == 1 {
+			return grant{}, nil
+		}
 		if r.Method == http.MethodGet && (r.URL.Path == "/v1/metrics" || r.URL.Path == "/v1/targets") &&
 			subtle.ConstantTimeCompare(got, scrape) == 1 {
-			h.ServeHTTP(w, r)
-			return
-		}
-		if subtle.ConstantTimeCompare(got, want) == 1 {
-			h.ServeHTTP(w, r)
-			return
+			return grant{}, nil
 		}
 		if wf, ok := runTokenPath(r); ok && subtle.ConstantTimeCompare(got, []byte("Bearer "+RunToken(token, wf))) == 1 {
-			r = r.Clone(r.Context())
-			r.Header.Set("X-Nothing-By", "run token")
-			h.ServeHTTP(w, r)
+			return grant{runToken: true}, nil
+		}
+		return grant{}, errors.New("needs the cluster token")
+	}
+}
+
+// Auth accepts the cluster token, a scrape token for metrics and targets,
+// a workflow's run token to start its runs, or a named observer for three
+// TLS reads. WithWorkers and WithBackup handle their own credentials first.
+func Auth(token string, h http.Handler) http.Handler {
+	check := apiPolicy(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g, err := check(r)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}
-		writeErr(w, http.StatusUnauthorized, errors.New("needs the cluster token"))
+		if g.observer != "" {
+			r = r.Clone(r.Context())
+			r.Header.Del("Authorization")
+			r.Header.Set("X-Nothing-By", "observer "+g.observer)
+			w.Header().Set("Cache-Control", "no-store")
+		} else if g.runToken {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Nothing-By", "run token")
+		}
+		h.ServeHTTP(w, r)
 	})
 }
 

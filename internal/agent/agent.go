@@ -404,9 +404,11 @@ func (c *Config) handler(srv *server.Server, local, api http.Handler) http.Handl
 	top := http.NewServeMux()
 	top.Handle("/v1/agent/", local)
 	top.Handle("/", api)
-	h := server.Auth(c.Token, top)
+	var h http.Handler
 	if srv != nil {
-		h = srv.WithBackup(srv.WithWorkers(h))
+		h = srv.Authenticated(top)
+	} else {
+		h = server.Auth(c.Token, top)
 	}
 	if c.TLS == nil {
 		return h

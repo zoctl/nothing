@@ -148,8 +148,9 @@ A Schedule with `workflow:` and `inputs:` in place of `job:` starts a run
 on its cron; the workflow's `concurrency` and `keep` hold, not the
 schedule's.
 
-`nothing token -run release` prints a token that starts runs of `release`
-and does nothing else, for a git hook or another system to hold:
+`nothing token -run release` prints a token for a git hook or another
+system. It can start runs of `release` and check its own permissions with
+[`nothing auth can-i run workflow/release`](cli.md#check-permissions):
 
 ```sh
 curl -fsS -X POST -H "Authorization: Bearer $RUN_TOKEN" \

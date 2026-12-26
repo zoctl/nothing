@@ -96,6 +96,37 @@ Instances and nodes have CPU and memory columns from `/v1/top`;
 It needs no module past the standard library: the terminal is set raw
 and drawn with escape codes.
 
+## Check permissions
+
+```sh
+nothing auth can-i deploy service/web
+nothing auth can-i run workflow/release
+nothing auth can-i reveal secret/db
+```
+
+Checks the current bearer token on one server over HTTPS. It prints `yes`
+and exits 0 for permission, `no` and exits 1 for denial (including an
+expired, revoked or unknown token). A failed check exits 1 without a
+decision on stdout. Unset `NOTHING_TOKEN` to use the agent credential.
+Setting it to an empty string is an error. Every configured server must
+use HTTPS. The command won't follow redirects or ignore a bad CA file.
+
+| Action | Resource |
+| --- | --- |
+| `get` | `status`, `metrics`, `targets`, `events` or `KIND/NAME` |
+| `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
+| `deploy` | `service/NAME` (same permission as apply) |
+| `run` | `workflow/NAME` |
+| `reveal` | `secret/NAME` |
+| `heartbeat`, `report` | `node/NAME` (heartbeat or instance status) |
+| `watch` | `assignments` (a scoped worker sees only its own) |
+| `export` | `snapshot` |
+
+The [check](api.md#check-permissions) doesn't read the object or run the
+operation. It checks permission, not existence, manifest validity, node
+address conflicts or leader readiness. During rotation servers can disagree.
+Set `NOTHING_ADDR` to one trusted server at a time to check each.
+
 ## Worker credentials
 
 ```sh

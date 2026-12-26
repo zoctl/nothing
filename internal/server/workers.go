@@ -103,6 +103,35 @@ func tokenHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (s *Server) workerName(r *http.Request, token string) string {
+	if r.TLS == nil || !ValidWorkerToken(token) || len(r.Header.Values("Authorization")) != 1 {
+		return ""
+	}
+	name := ""
+	hash := tokenHash(token)
+	active := s.activeWorkers()
+	now := time.Now()
+	for n, worker := range active {
+		if subtle.ConstantTimeCompare([]byte(hash), []byte(worker.TokenSHA256)) == 1 && worker.validAt(now) {
+			name = n
+		}
+	}
+	return name
+}
+
+func (s *Server) workerOperation(r *http.Request, name string) http.HandlerFunc {
+	path := r.URL.EscapedPath()
+	switch {
+	case r.Method == "POST" && path == "/v1/nodes/"+name+"/heartbeat":
+		return s.handleHeartbeat
+	case r.Method == "POST" && path == "/v1/nodes/"+name+"/status":
+		return s.handleStatus
+	case r.Method == "GET" && path == "/v1/watch":
+		return s.workerWatch
+	}
+	return nil
+}
+
 // WithWorkers routes authenticated worker requests directly to three
 // handlers. Never promote a worker to the general API, even on a follower:
 // the leader authenticates the original bearer again.
@@ -116,31 +145,13 @@ func (s *Server) WithWorkers(other http.Handler) http.Handler {
 			other.ServeHTTP(w, r)
 			return
 		}
-		name := ""
-		if r.TLS != nil && ValidWorkerToken(token) && len(r.Header.Values("Authorization")) == 1 {
-			hash := tokenHash(token)
-			active := s.activeWorkers()
-			now := time.Now()
-			for n, worker := range active {
-				if subtle.ConstantTimeCompare([]byte(hash), []byte(worker.TokenSHA256)) == 1 && worker.validAt(now) {
-					name = n
-				}
-			}
-		}
+		name := s.workerName(r, token)
 		if name == "" {
 			writeErr(w, http.StatusUnauthorized, errors.New("invalid worker credential"))
 			return
 		}
-		path := r.URL.EscapedPath()
-		var serve http.HandlerFunc
-		switch {
-		case r.Method == "POST" && path == "/v1/nodes/"+name+"/heartbeat":
-			serve = s.handleHeartbeat
-		case r.Method == "POST" && path == "/v1/nodes/"+name+"/status":
-			serve = s.handleStatus
-		case r.Method == "GET" && path == "/v1/watch":
-			serve = s.workerWatch
-		default:
+		serve := s.workerOperation(r, name)
+		if serve == nil {
 			writeErr(w, http.StatusForbidden, errors.New("not a worker operation"))
 			return
 		}

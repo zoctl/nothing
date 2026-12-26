@@ -31,22 +31,9 @@ func onlineSnapshot(ctx context.Context, c *api.Client) ([]byte, error) {
 	if strings.TrimSpace(c.Token) == "" || server.IsWorkerToken(c.Token) {
 		return nil, errors.New("online snapshot requires a cluster or backup token")
 	}
-	if tr, ok := c.HTTP.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify {
-		return nil, errors.New("online snapshot requires TLS verification")
-	}
-	var requests []*http.Request
-	for _, base := range c.Addrs {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base, nil)
-		if err != nil {
-			return nil, errors.New("invalid snapshot server address")
-		}
-		u := req.URL
-		if u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-			(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return nil, errors.New("online snapshot requires HTTPS server addresses")
-		}
-		u.Path = "/v1/snapshot"
-		requests = append(requests, req)
+	requests, err := httpsRequests(ctx, c, http.MethodPost, "/v1/snapshot")
+	if err != nil {
+		return nil, fmt.Errorf("online snapshot: %w", err)
 	}
 	hc := &http.Client{
 		Transport:     c.HTTP.Transport,
