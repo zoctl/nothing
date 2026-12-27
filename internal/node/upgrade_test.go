@@ -76,6 +76,39 @@ func TestRescueHeartbeat(t *testing.T) {
 	})
 }
 
+func TestFallbackWatch(t *testing.T) {
+	n, _ := handoffAssignment()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	watches := 0
+	a := upgradeAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		watches++
+		if r.URL.Query().Get("bootstrap") != "1" || watches > 3 {
+			t.Fatal("expected full leader checks around long poll")
+		}
+		n.Spec.Unschedulable = watches == 1
+		json.NewEncoder(w).Encode(Watch{Index: uint64(10 + watches), Objects: []*spec.Object{n.Object()}})
+	}))
+	a.cfg.Address = n.Status.Address
+	a.cfg.UpgradeIdle = nil
+	var sent []uint64
+	a.cfg.Handoff = &Handoff{
+		Service: "app", Incoming: &Transfer{NodeUID: n.UID, Index: 10},
+		BeforeSync: func(i uint64) error { sent = append(sent, i); return nil },
+		Disarm: func() error {
+			if watches != 3 {
+				t.Fatal("discarded a cordoned view")
+			}
+			cancel()
+			return nil
+		},
+	}
+	a.watch(ctx, ctx)
+	if a.cfg.Handoff.BeforeSync != nil || a.cfg.Handoff.Disarm != nil || fmt.Sprint(sent) != "[11 12 13]" || a.upgradeState() != spec.UpgradeManual {
+		t.Fatalf("fallback still available or wrong floors %v", sent)
+	}
+}
+
 func TestRescueWatchFloor(t *testing.T) {
 	n, _ := handoffAssignment()
 	n.Version = 11

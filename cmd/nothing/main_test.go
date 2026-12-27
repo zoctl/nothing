@@ -28,6 +28,8 @@ func TestSupervisorHandoffFlags(t *testing.T) {
 		{"-handoff", "web"}, {"-part", "control", "-handoff", "web"},
 		{"-part", "supervisor", "-handoff="}, {"-part", "supervisor", "-handoff", "a/b"},
 		{"-part", "supervisor", "-handoff", "web,web"}, {"-part", "supervisor", "-handoff", "web,"},
+		{"-part", "supervisor", "-fallback"}, {"-part", "supervisor", "-handoff", "web", "-fallback-child"},
+		{"-part", "supervisor", "-handoff", "web", "-fallback", "-inherit", "3:4"},
 		{"-part", "supervisor", "-inherit", "3:4"}, {"-part", "supervisor", "-handoff", "web", "-inherit="},
 		{"-part", "supervisor", "-handoff", "web", "-slots", "dir"}, {"-part", "supervisor", "-handoff", "web", "-trial", "dir"},
 	} {

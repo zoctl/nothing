@@ -253,7 +253,7 @@ func (a *Agent) upgradeState() spec.IdleUpgrade {
 		return ""
 	}
 	if a.cfg.Handoff != nil {
-		if a.cfg.Handoff.Rescue {
+		if h := a.cfg.Handoff; h.Rescue || h.Incoming != nil && h.Request == nil {
 			return spec.UpgradeManual
 		}
 		return spec.UpgradeHandoff

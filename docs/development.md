@@ -115,8 +115,12 @@ runs the launcher again. It doesn't exercise the service manager's timer.
 checks the bootstrap watch, quorum loss, a changed Node or assignment,
 server failover and rejection of an older first watch after acceptance.
 
-On Linux, `go test ./internal/agent ./internal/node -run Rescue` checks
-[one-shot rescue](cluster.md#survive-one-supervisor-crash). `TestRescueGuard`
+On Linux, `go test ./internal/agent ./internal/node -run 'Rescue|Fallback'`
+checks [one-shot rescue](cluster.md#survive-one-supervisor-crash) and
+[guarded handoff](cluster.md#keep-the-previous-supervisor-through-handoff).
+`TestFallbackSet` transfers two pipes and rejects a missing reader, duplicate
+PID or exited peer. `TestFallbackWatch` checks disarm on uncordon.
+`TestRescueGuard` exercises a fatal signal and a nonzero exit. It
 checks forwarding `SIGTERM`, then kills a subprocess supervisor and checks
 the reparented child, pidfd, log reader and latest watch floor. `TestRescueHandoff`
 uses a simulated cgroup and leader with a real shell. It checks refusal

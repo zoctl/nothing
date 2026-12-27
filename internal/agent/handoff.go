@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -54,10 +55,26 @@ func handoffConfig(c *Config, activated *sockets) ([32]byte, error) {
 	return sha256.Sum256(append(b, ca...)), nil
 }
 
+const fallbackCapability = ".handoff-fallback"
+
+// A guard holds the listener across exec and keeps its own copies of the
+// output readers. Arm it only while the child waiters are frozen.
+type handoffGuard struct {
+	config   *Config
+	listener net.Listener
+	arm      func(*handoffState, []int) error
+	floor    func(uint64) error
+	discard  func() error
+}
+
 // RunHandoff is an explicit alternative to slots and idle upgrades. Keep
 // this flag in argv across exec: an incompatible CLI must not cold-start
 // and sweep the child while trying to adopt it.
 func RunHandoff(ctx context.Context, config, version, service, inherit string) error {
+	return runHandoff(ctx, config, version, service, inherit, nil)
+}
+
+func runHandoff(ctx context.Context, config, version, service, inherit string, guard *handoffGuard) error {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 || version == "" || !filepath.IsAbs(config) || os.Getenv("NOTHING_UPGRADE_IDLE") != "" {
 		return errors.New("handoff requires a Linux root supervisor, absolute config path and no idle upgrades")
 	}
@@ -78,9 +95,14 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 	if err != nil || self == nil || !os.SameFile(self, fi) {
 		return errors.New("supervisor executable changed")
 	}
-	c, err := Load(config)
-	if err != nil {
-		return errors.New("cannot load supervisor config")
+	var c *Config
+	if guard != nil {
+		c = guard.config
+	} else {
+		c, err = Load(config)
+		if err != nil {
+			return errors.New("cannot load supervisor config")
+		}
 	}
 	activated, err := supervisorSockets(c, "supervisor", true)
 	if err != nil {
@@ -97,6 +119,14 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 	signal.Notify(requests, syscall.SIGUSR2)
 	defer signal.Stop(requests)
 	h := &node.Handoff{Service: service, Request: requests}
+	var listener net.Listener
+	if guard != nil {
+		listener = guard.listener
+		if incoming != nil {
+			h.Request = nil // one protected exec per cold start
+			h.BeforeSync, h.Disarm = guard.floor, guard.discard
+		}
+	}
 	if incoming != nil {
 		if incoming.Parent != os.Getpid() || incoming.Service != service || incoming.Config != id || incoming.Stamp != handoffStamp(self, version) || !liveControl(exe, controlVersion) {
 			return errors.New("handoff target, control or config changed")
@@ -120,7 +150,11 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 		// Pin the open executable, not the path a later install could replace.
 		path := fmt.Sprintf("/proc/self/fd/%d", image.Fd())
 		multi := len(child.Peers) > 0 || strings.Contains(service, ",") || len(c.Runtimes) > 1
-		target, err := handoffTarget(image, self, version, controlVersion, handoffCapability(child.Container.ID != "", activated != nil, multi))
+		capability := handoffCapability(child.Container.ID != "", activated != nil, multi)
+		if guard != nil {
+			capability = fallbackCapability
+		}
+		target, err := handoffTarget(image, self, version, controlVersion, capability)
 		if err != nil {
 			return err
 		}
@@ -128,9 +162,13 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 			return errors.New("control is not running the target executable")
 		}
 		x := handoffState{Parent: os.Getpid(), Service: service, Config: id, Stamp: target, Child: child}
-		args := []string{exe, "agent", "-part", "supervisor", "-config", config, "-handoff", service, "-inherit"}
+		args := []string{exe, "agent", "-part", "supervisor", "-config", config, "-handoff", service}
+		if guard != nil {
+			args = append(args, "-fallback", "-fallback-child")
+		}
+		args = append(args, "-inherit")
 		env := os.Environ()
-		return x.pass(func(fds string) error {
+		return x.passGuarded(guard, func(fds string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -139,7 +177,7 @@ func RunHandoff(ctx context.Context, config, version, service, inherit string) e
 			})
 		})
 	}
-	return servePart(ctx, c, version, "supervisor", nil, h, activated, nil)
+	return servePart(ctx, c, version, "supervisor", nil, h, activated, listener)
 }
 
 func handoffCapability(attached, sockets, multi bool) string {
@@ -177,6 +215,10 @@ func handoffTarget(image *os.File, self os.FileInfo, version, control, capabilit
 const handoffLimit = 4096
 
 func (x *handoffState) pass(exec func(string) error) error {
+	return x.passGuarded(nil, exec)
+}
+
+func (x *handoffState) passGuarded(guard *handoffGuard, exec func(string) error) error {
 	// Use a separate bounded record per child. Keep the original pair
 	// format for older supervisors that only understand one assignment.
 	children := append([]node.Transfer{x.Child}, x.Child.Peers...)
@@ -220,7 +262,21 @@ func (x *handoffState) pass(exec func(string) error) error {
 			}
 			pairs = append(pairs, strconv.Itoa(fd)+":"+strconv.Itoa(outputs[i]))
 		}
-		return exec(strings.Join(pairs, ","))
+		if guard == nil {
+			return exec(strings.Join(pairs, ","))
+		}
+		for fd := 3; fd <= 5; fd++ {
+			if err := socketFlags(fd, 0); err != nil {
+				return err
+			}
+			defer syscall.CloseOnExec(fd)
+		}
+		if err := guard.arm(x, outputs); err != nil {
+			return err
+		}
+		// Only a failed exec returns. The old supervisor stays in charge.
+		err := exec(strings.Join(pairs, ","))
+		return errors.Join(err, guard.discard())
 	})
 }
 

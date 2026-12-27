@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/zoctl/nothing/internal/node"
 )
 
 func rescuePair() (parent, child *os.File, err error) {
@@ -50,12 +52,29 @@ func sendRescue(sock *os.File, x *handoffState) error {
 		return errors.New("invalid rescue record")
 	}
 	return x.Child.PassOutput(func(output int) error {
-		// Only here is reaping excluded. Pin the PID before it can be reused.
-		if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" && runtime.GOARCH != "arm" {
-			return errors.New("rescue unsupported on this architecture")
-		}
+		return sendCheckpoint(sock, b, []node.Transfer{x.Child}, []int{output})
+	})
+}
+
+func sendFallback(sock *os.File, x *handoffState, outputs []int) error {
+	children := append([]node.Transfer{x.Child}, x.Child.Peers...)
+	b, err := json.Marshal(x)
+	if err != nil || len(children) > node.MaxHandoff || len(outputs) != len(children) || len(b) > handoffLimit*len(children) {
+		return errors.New("invalid fallback record")
+	}
+	return sendCheckpoint(sock, b, children, outputs)
+}
+
+// Waiters are frozen. Pin all PIDs and pass every handle in one ordered
+// packet: a short send must never arm a partial set.
+func sendCheckpoint(sock *os.File, b []byte, children []node.Transfer, outputs []int) error {
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" && runtime.GOARCH != "arm" {
+		return errors.New("rescue unsupported on this architecture")
+	}
+	var handles []int
+	for i, x := range children {
 		const pidfdOpen = 434 // Linux amd64, arm64 and arm
-		fd, _, errno := syscall.Syscall(pidfdOpen, uintptr(x.Child.PID), 0, 0)
+		fd, _, errno := syscall.Syscall(pidfdOpen, uintptr(x.PID), 0, 0)
 		if errno != 0 {
 			return os.NewSyscallError("pidfd_open", errno)
 		}
@@ -63,15 +82,16 @@ func sendRescue(sock *os.File, x *handoffState) error {
 		if err := liveRescueChild(int(fd)); err != nil {
 			return err
 		}
-		rights := syscall.UnixRights(output, int(fd))
-		return rescueFD(sock, func(s int) error {
-			return syscall.Sendmsg(s, b, rights, nil, syscall.MSG_DONTWAIT|syscall.MSG_NOSIGNAL)
-		})
+		handles = append(handles, outputs[i], int(fd))
+	}
+	rights := syscall.UnixRights(handles...)
+	return rescueFD(sock, func(s int) error {
+		return syscall.Sendmsg(s, b, rights, nil, syscall.MSG_DONTWAIT|syscall.MSG_NOSIGNAL)
 	})
 }
 
-// Send the high-water mark independently even if the assignment isn't
-// ready for another checkpoint. Ordered packets survive the sender's exit.
+// Send the high-water mark even without a new checkpoint. Zero explicitly
+// retires a fallback record. Ordered packets survive the sender's exit.
 func sendFloor(sock *os.File, floor uint64) error {
 	var b [9]byte
 	binary.BigEndian.PutUint64(b[1:], floor)
@@ -81,9 +101,10 @@ func sendFloor(sock *os.File, floor uint64) error {
 }
 
 type rescueRecord struct {
-	floor uint64
-	state handoffState
-	fds   []int // output reader, then pidfd
+	discard bool
+	floor   uint64
+	state   handoffState
+	fds     []int // pairs of output reader and pidfd
 }
 
 func (r *rescueRecord) close() {
@@ -96,9 +117,13 @@ func (r *rescueRecord) close() {
 	r.fds = nil
 }
 
-func receiveRescue(sock *os.File) (*rescueRecord, error) {
-	var b [handoffLimit]byte
-	oob := make([]byte, syscall.CmsgSpace(2*4))
+func receiveCheckpoint(sock *os.File, fallback bool) (*rescueRecord, error) {
+	limit := 1
+	if fallback {
+		limit = node.MaxHandoff
+	}
+	b := make([]byte, limit*handoffLimit)
+	oob := make([]byte, syscall.CmsgSpace(limit*2*4))
 	var n, oobn, flags int
 	if err := rescueFD(sock, func(s int) error {
 		var err error
@@ -131,49 +156,73 @@ func receiveRescue(sock *os.File) (*rescueRecord, error) {
 		if r.floor = binary.BigEndian.Uint64(b[1:9]); r.floor != 0 {
 			return &r, nil
 		}
+		if fallback {
+			return &rescueRecord{discard: true}, nil
+		}
 	}
-	if len(msgs) != 1 || len(r.fds) != 2 || r.fds[0] < 3 || r.fds[1] < 3 ||
-		json.Unmarshal(b[:n], &r.state) != nil || r.state.Child.PID <= 1 {
+	if len(msgs) != 1 || json.Unmarshal(b[:n], &r.state) != nil || len(r.fds) != 2*(1+len(r.state.Child.Peers)) || len(r.state.Child.Peers) >= limit {
 		r.close()
 		return nil, errors.New("invalid rescue packet")
 	}
-	var st syscall.Stat_t
-	mode, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(r.fds[0]), syscall.F_GETFL, 0)
-	if errno != 0 || mode&syscall.O_ACCMODE != syscall.O_RDONLY ||
-		syscall.Fstat(r.fds[0], &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
-		r.close()
-		return nil, errors.New("expected rescue pipe reader")
+	seen := map[int]bool{}
+	for i, x := range append([]node.Transfer{r.state.Child}, r.state.Child.Peers...) {
+		fd := r.fds[2*i]
+		var st syscall.Stat_t
+		mode, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
+		if x.PID <= 1 || seen[x.PID] || i > 0 && (len(x.Peers) != 0 || x.Index != r.state.Child.Index || x.NodeUID != r.state.Child.NodeUID) {
+			r.close()
+			return nil, errors.New("inconsistent checkpoint set")
+		}
+		if fd < 3 || r.fds[2*i+1] < 3 || errno != 0 || mode&syscall.O_ACCMODE != syscall.O_RDONLY ||
+			syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+			r.close()
+			return nil, errors.New("expected rescue pipe reader")
+		}
+		seen[x.PID] = true
 	}
 	return &r, nil
 }
 
 // take runs after reparenting, before any competing waiter for this child.
 func (r *rescueRecord) take() (*handoffState, error) {
-	if r == nil || len(r.fds) != 2 {
+	if r == nil || len(r.fds) != 2*(1+len(r.state.Child.Peers)) {
 		return nil, errors.New("rescue record already consumed")
 	}
 	defer r.close()
-	pidfd := r.fds[1]
+	// Keep ownership of every pipe until the last pidfd passes.
+	for i := 0; i < len(r.fds); i += 2 {
+		x := &r.state.Child
+		if i > 0 {
+			x = &x.Peers[i/2-1]
+		}
+		if err := verifyPID(r.fds[i+1], x.PID); err != nil {
+			return nil, err
+		}
+		x.FD = r.fds[i]
+	}
+	for i := 1; i < len(r.fds); i += 2 {
+		syscall.Close(r.fds[i])
+	}
+	r.fds = nil
+	return &r.state, nil
+}
+
+func verifyPID(pidfd, pid int) error {
 	info, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(pidfd))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for line := range strings.SplitSeq(string(info), "\n") {
-		pid, ok := strings.CutPrefix(line, "Pid:")
+		value, ok := strings.CutPrefix(line, "Pid:")
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(pid) != strconv.Itoa(r.state.Child.PID) {
+		if strings.TrimSpace(value) != strconv.Itoa(pid) {
 			break
 		}
-		if err := liveRescueChild(pidfd); err != nil {
-			return nil, err
-		}
-		r.state.Child.FD = r.fds[0]
-		r.fds = r.fds[1:]
-		return &r.state, nil
+		return liveRescueChild(pidfd)
 	}
-	return nil, errors.New("rescue pidfd does not match child")
+	return errors.New("rescue pidfd does not match child")
 }
 
 func liveRescueChild(pidfd int) error {

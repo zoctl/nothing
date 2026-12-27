@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 
@@ -22,18 +23,28 @@ import (
 // RunRescue keeps the main process alive as the nearest subreaper. The
 // supervisor can die once; neither a disk record nor a PID authorizes rescue.
 func RunRescue(ctx context.Context, config, version, service string, child bool) error {
+	return runGuard(ctx, config, version, service, "", child, false)
+}
+
+// RunFallback keeps the previous image alive across one planned exec. The
+// parent never reloads code from the replaced path to perform a takeover.
+func RunFallback(ctx context.Context, config, version, service, inherit string, child bool) error {
+	return runGuard(ctx, config, version, service, inherit, child, true)
+}
+
+func runGuard(ctx context.Context, config, version, service, inherit string, child, fallback bool) error {
 	if child {
 		for fd := 3; fd <= 5; fd++ {
 			syscall.CloseOnExec(fd)
 		}
 	}
 	if os.Geteuid() != 0 || version == "" || !filepath.IsAbs(config) || os.Getenv("NOTHING_UPGRADE_IDLE") != "" || os.Getenv("NOTHING_SUPERVISOR_SOCKETS") != "" || os.Getenv("LISTEN_PID") != "" || os.Getenv("LISTEN_FDS") != "" {
-		return errors.New("rescue requires root, absolute config path, no idle upgrades or socket activation")
+		return errors.New("guarded supervisor requires root, absolute config path, no idle upgrades or socket activation")
 	}
 	load := func() (*Config, [32]byte, error) {
 		c, err := Load(config)
-		if err != nil || len(c.Runtimes) != 1 {
-			return nil, [32]byte{}, errors.New("rescue requires a valid single-runtime agent config")
+		if err != nil || !fallback && len(c.Runtimes) != 1 {
+			return nil, [32]byte{}, errors.New("invalid guarded supervisor config or runtime count")
 		}
 		id, err := handoffConfig(c, nil)
 		return c, id, err
@@ -43,18 +54,18 @@ func RunRescue(ctx context.Context, config, version, service string, child bool)
 		return err
 	}
 	self := runningBinary()
+	exe, err := os.Executable()
+	if err != nil || self == nil {
+		return errors.New("cannot identify supervisor executable")
+	}
 	current := func() bool {
-		path, err := os.Executable()
-		if err != nil || self == nil {
-			return false
-		}
-		fi, err := os.Stat(path)
-		return err == nil && os.SameFile(fi, self) && liveControl(path, controlVersion)
+		fi, err := os.Stat(exe)
+		return err == nil && os.SameFile(fi, self) && liveControl(exe, controlVersion)
 	}
 	if !current() {
-		return errors.New("rescue needs control running the installed supervisor binary")
+		return errors.New("guard needs control running the installed supervisor binary")
 	}
-	h := &node.Handoff{Service: service, Rescue: true}
+	h := &node.Handoff{Service: service, Rescue: !fallback}
 	stamp := handoffStamp(self, version)
 	if child {
 		cred, err := syscall.GetsockoptUcred(3, syscall.SOL_SOCKET, syscall.SO_PEERCRED)
@@ -72,9 +83,17 @@ func RunRescue(ctx context.Context, config, version, service string, child bool)
 			return err
 		}
 		defer ln.Close()
-		var expected [33]byte
-		if n, err := sock.Read(expected[:]); err != nil || n != len(id) || [32]byte(expected[:32]) != id || ln.Addr().Network() != "unix" || ln.Addr().String() != supervisorSocket {
-			return errors.New("rescue configuration or listener changed")
+		if ln.Addr().Network() != "unix" || ln.Addr().String() != supervisorSocket {
+			return errors.New("guard listener changed")
+		}
+		if inherit == "" {
+			var expected [33]byte
+			if n, err := sock.Read(expected[:]); err != nil || n != len(id) || [32]byte(expected[:32]) != id {
+				return errors.New("guard configuration changed")
+			}
+		}
+		if fallback {
+			return guardedHandoff(ctx, config, version, service, inherit, c, sock, ln)
 		}
 		h.BeforeSync = func(index uint64) error { return sendFloor(sock, index) }
 		h.Replace = func(_ context.Context, x node.Transfer) error {
@@ -107,29 +126,62 @@ func RunRescue(ctx context.Context, config, version, service string, child bool)
 		return err
 	}
 	cmd := exec.Command("/proc/self/exe", "agent", "-part", "supervisor", "-config", config, "-rescue", service, "-rescue-child")
+	if fallback {
+		cmd = exec.Command("/proc/self/exe", "agent", "-part", "supervisor", "-config", config, "-handoff", service, "-fallback", "-fallback-child")
+	}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{peer, file, lock}
-	record, err := guardSupervisor(ctx, cmd, parent)
+	record, err := guardSupervisor(ctx, cmd, parent, fallback)
 	if err != nil || record == nil {
 		return err
 	}
 	defer record.close()
 	fresh, now, err := load()
 	x := &record.state
-	if err != nil || !current() || now != id || x.Config != id || x.Parent != cmd.Process.Pid || x.Stamp != stamp || x.Service != service || ctx.Err() != nil {
-		return errors.New("rescue refused: supervisor, control or config changed")
+	if err != nil || now != id || x.Config != id || x.Parent != cmd.Process.Pid || x.Service != service || ctx.Err() != nil {
+		return errors.New("takeover refused: supervisor or config changed")
 	}
-	// The config binds the path, not the executable. Compare it with the
-	// still-attached native client before running even a version probe.
-	if fresh.Runtimes[0] == spec.RuntimeContainerd && !sameRescueClient(fresh.Containerd.Ctr, x.Child.PID) {
-		return errors.New("rescue refused: attached ctr executable changed")
+	if fallback {
+		image, err := os.Open(exe)
+		if err != nil {
+			return err
+		}
+		defer image.Close()
+		target, err := handoffTarget(image, self, version, controlVersion, fallbackCapability)
+		if err != nil || target != x.Stamp || !liveControl(fmt.Sprintf("/proc/self/fd/%d", image.Fd()), controlVersion) {
+			return errors.New("fallback refused: control or target changed")
+		}
+	} else if !current() || x.Stamp != stamp {
+		return errors.New("rescue refused: control changed")
+	}
+	// Check each attached client before running even a version probe.
+	for _, task := range append([]node.Transfer{x.Child}, x.Child.Peers...) {
+		if task.Container.ID != "" && (fresh.Containerd == nil || !sameRescueClient(fresh.Containerd.Ctr, task.PID)) {
+			return errors.New("takeover refused: attached ctr executable changed")
+		}
+	}
+	if !fallback && fresh.Runtimes[0] == spec.RuntimeContainerd && x.Child.Container.ID == "" {
+		return errors.New("rescue refused: missing attached client")
 	}
 	if _, err := record.take(); err != nil {
 		return fmt.Errorf("rescue refused: %w", err)
 	}
 	h.Incoming = &x.Child
-	log.Printf("rescue: checking %s pid %d with leader; no further takeover", service, x.Child.PID)
+	log.Printf("supervisor takeover: checking %s (%d instances) with leader using %s; no further takeover", service, 1+len(x.Child.Peers), version)
+	if fallback {
+		h.InstalledPath = exe
+	}
 	return servePart(ctx, fresh, version, "supervisor", nil, h, nil, ln)
+}
+
+func guardedHandoff(ctx context.Context, config, version, service, inherit string, c *Config, sock *os.File, ln net.Listener) error {
+	return runHandoff(ctx, config, version, service, inherit, &handoffGuard{
+		config:   c,
+		listener: ln,
+		arm:      func(x *handoffState, outputs []int) error { return sendFallback(sock, x, outputs) },
+		floor:    func(index uint64) error { return sendFloor(sock, index) },
+		discard:  func() error { return sendFloor(sock, 0) },
+	})
 }
 
 func sameRescueClient(path string, pid int) bool {
@@ -151,7 +203,7 @@ func subreaper(enabled uintptr) error {
 
 // While guarding we have exactly one exec.Cmd. Never wait(-1): that could
 // steal its status. After takeover normal Go waiters own every fresh launch.
-func reapOrphans(except int, final bool) error {
+func reapOrphans(final bool, except ...int) error {
 	// Some kernels omit /proc/self/task/*/children. Only the kernel's
 	// wait result establishes parenthood, not a PID or PPid from procfs.
 	entries, err := os.ReadDir("/proc")
@@ -160,7 +212,7 @@ func reapOrphans(except int, final bool) error {
 	}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 1 || pid == except {
+		if err != nil || pid <= 1 || slices.Contains(except, pid) {
 			continue
 		}
 		for {
@@ -183,12 +235,12 @@ func reapOrphans(except int, final bool) error {
 	return nil
 }
 
-func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescueRecord, error) {
+func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File, fallback bool) (*rescueRecord, error) {
 	if err := subreaper(1); err != nil {
 		return nil, err
 	}
 	defer subreaper(0)
-	if err := reapOrphans(0, true); err != nil {
+	if err := reapOrphans(true); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -197,6 +249,12 @@ func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescue
 	events := make(chan os.Signal, 1)
 	signal.Notify(events, syscall.SIGCHLD)
 	defer signal.Stop(events)
+	var requests chan os.Signal
+	if fallback {
+		requests = make(chan os.Signal, 1)
+		signal.Notify(requests, syscall.SIGUSR2)
+		defer signal.Stop(requests)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -211,8 +269,12 @@ func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescue
 			case <-cancel:
 				cmd.Process.Signal(syscall.SIGTERM)
 				cancel = nil
+			case <-requests:
+				if ctx.Err() == nil {
+					cmd.Process.Signal(syscall.SIGUSR2)
+				}
 			case <-events:
-				if err := reapOrphans(cmd.Process.Pid, false); err != nil {
+				if err := reapOrphans(false, cmd.Process.Pid); err != nil {
 					log.Printf("rescue: reap: %v", err)
 				}
 			case <-stopped:
@@ -224,7 +286,7 @@ func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescue
 	var floor uint64
 	var readErr error
 	for {
-		r, err := receiveRescue(sock)
+		r, err := receiveCheckpoint(sock, fallback)
 		if err == io.EOF {
 			break
 		}
@@ -233,11 +295,18 @@ func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescue
 			cmd.Process.Signal(syscall.SIGTERM)
 			break
 		}
+		if r.discard {
+			last.close()
+			last = nil
+			continue
+		}
 		if r.floor != 0 {
 			floor = max(floor, r.floor)
 			continue
 		}
-		if last == nil || last.state.Child.PID != r.state.Child.PID {
+		if fallback {
+			log.Printf("supervisor fallback: armed for %s (%d instances)", r.state.Service, 1+len(r.state.Child.Peers))
+		} else if last == nil || last.state.Child.PID != r.state.Child.PID {
 			log.Printf("rescue: checkpoint for %s pid %d", r.state.Service, r.state.Child.PID)
 		}
 		floor = max(floor, r.state.Child.Index)
@@ -253,7 +322,9 @@ func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescue
 		last.close()
 		return nil, readErr
 	}
-	if ctx.Err() != nil || err == nil || cmd.ProcessState == nil || !cmd.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
+	// Rescue requires a fatal signal. Guarded exec can also fail with a
+	// startup error, but never recover after a clean exit or a unit stop.
+	if ctx.Err() != nil || err == nil || cmd.ProcessState == nil || (!fallback && !cmd.ProcessState.Sys().(syscall.WaitStatus).Signaled()) {
 		last.close()
 		return nil, err
 	}
@@ -265,10 +336,17 @@ func guardSupervisor(ctx context.Context, cmd *exec.Cmd, sock *os.File) (*rescue
 		last.close()
 		return nil, err
 	}
-	if err := reapOrphans(last.state.Child.PID, true); err != nil {
+	pids := []int{last.state.Child.PID}
+	for _, peer := range last.state.Child.Peers {
+		pids = append(pids, peer.PID)
+	}
+	if err := reapOrphans(true, pids...); err != nil {
 		last.close()
 		return nil, err
 	}
 	last.state.Child.Index = floor
+	for i := range last.state.Child.Peers {
+		last.state.Child.Peers[i].Index = floor
+	}
 	return last, nil
 }

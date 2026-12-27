@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/zoctl/nothing/internal/node"
 )
 
 func rescueTestPair(t *testing.T) (*os.File, *os.File) {
@@ -57,12 +59,12 @@ func rescueTestChild(t *testing.T) (*rescueRecord, *exec.Cmd, io.WriteCloser) {
 		t.Fatal(err)
 	}
 	child.Close()
-	r, err := receiveRescue(parent)
+	r, err := receiveCheckpoint(parent, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.close)
-	if _, err := receiveRescue(parent); err != io.EOF {
+	if _, err := receiveCheckpoint(parent, false); err != io.EOF {
 		t.Fatalf("after sender close: got %v, want EOF", err)
 	}
 	for _, fd := range r.fds {
@@ -72,6 +74,71 @@ func rescueTestChild(t *testing.T) (*rescueRecord, *exec.Cmd, io.WriteCloser) {
 		}
 	}
 	return r, cmd, in
+}
+
+func TestFallbackSet(t *testing.T) {
+	for _, mode := range []string{"live", "exited peer", "missing pipe", "duplicate"} {
+		t.Run(mode, func(t *testing.T) {
+			parent, sock := rescueTestPair(t)
+			a, _, first := rescueTestChild(t)
+			b, peer, second := rescueTestChild(t)
+			x := a.state
+			x.Child.Peers = []node.Transfer{b.state.Child}
+			outputs := []int{a.fds[0], b.fds[0]}
+			if mode == "missing pipe" {
+				if sendFallback(sock, &x, outputs[:1]) == nil {
+					t.Fatal("accepted incomplete set")
+				}
+				return
+			}
+			if mode == "duplicate" {
+				x.Child.Peers[0].PID = x.Child.PID
+			}
+			if err := sendFallback(sock, &x, outputs); err != nil {
+				t.Fatal(err)
+			}
+			r, err := receiveCheckpoint(parent, true)
+			if mode == "duplicate" {
+				if err == nil {
+					r.close()
+					t.Fatal("accepted duplicate PID")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.close()
+			if mode == "exited peer" {
+				second.Close()
+				if err := peer.Wait(); err != nil {
+					t.Fatal(err)
+				}
+				if y, err := r.take(); err == nil || y != nil || len(r.fds) != 0 {
+					t.Fatal("took a partial set")
+				}
+				return
+			}
+			y, err := r.take()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, in := range []io.WriteCloser{first, second} {
+				fd := []int{y.Child.FD, y.Child.Peers[0].FD}[i]
+				out := os.NewFile(uintptr(fd), "taken")
+				defer out.Close()
+				want := byte('a' + i)
+				if _, err := in.Write([]byte{want}); err != nil {
+					t.Fatal(err)
+				}
+				in.Close()
+				buf, err := io.ReadAll(out)
+				if err != nil || len(buf) != 1 || buf[0] != want {
+					t.Fatalf("wrong output %v: %v", buf, err)
+				}
+			}
+		})
+	}
 }
 
 func TestRescueTake(t *testing.T) {
@@ -182,7 +249,7 @@ func TestRescueMalformed(t *testing.T) {
 				t.Fatal(err)
 			}
 			child.Close()
-			if r, err := receiveRescue(parent); err == nil || err == io.EOF {
+			if r, err := receiveCheckpoint(parent, false); err == nil || err == io.EOF {
 				r.close()
 				t.Fatalf("expected malformed packet, got %v", err)
 			}

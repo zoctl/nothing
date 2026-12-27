@@ -29,9 +29,11 @@ type Handoff struct {
 	Rescue   bool
 	// BeforeSync raises the subreaper's minimum leader index before
 	// reconciling a newer view. Nil after the one takeover.
-	BeforeSync func(uint64) error
-	owned      sync.Map // attached container IDs from launch through cleanup
-	proc       string   // tests supply a private proc tree
+	BeforeSync    func(uint64) error
+	Disarm        func() error // retire the fallback before leaving the cordoned view
+	InstalledPath string       // the old executable may have been unlinked after a fallback
+	owned         sync.Map     // attached container IDs from launch through cleanup
+	proc          string       // tests supply a private proc tree
 }
 
 // Transfer crosses a private pipe or socket. The new image gets the
@@ -325,6 +327,11 @@ func (a *Agent) adopt(ctx, runs context.Context, x *Transfer) error {
 	v, err := a.handoffView(ctx, x.Index)
 	if err != nil {
 		return err
+	}
+	if h := a.cfg.Handoff; h.Disarm != nil {
+		if err := h.BeforeSync(v.floor); err != nil {
+			return err
+		}
 	}
 	children := append([]Transfer{*x}, x.Peers...)
 	if len(children) != len(v.live) {

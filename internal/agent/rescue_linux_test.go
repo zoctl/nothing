@@ -14,10 +14,18 @@ import (
 // The guard changes process-wide orphan handling, so run it outside the
 // test runner. The outer pipe keeps cat alive until ownership is verified.
 func TestRescueGuard(t *testing.T) {
+	if os.Getenv("NOTHING_TEST_RESCUE_MODE") == "" {
+		t.Run("fallback", func(t *testing.T) { t.Setenv("NOTHING_TEST_GUARDED_EXEC", "1"); testGuard(t) })
+	}
+	testGuard(t)
+}
+
+func testGuard(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestRescueGuard$")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	fallback := os.Getenv("NOTHING_TEST_GUARDED_EXEC") == "1"
 	switch os.Getenv("NOTHING_TEST_RESCUE_MODE") {
 	case "":
 		cmd.Env = append(os.Environ(), "NOTHING_TEST_RESCUE_MODE=parent")
@@ -51,7 +59,7 @@ func TestRescueGuard(t *testing.T) {
 		cmd.Stdin = os.Stdin
 		cmd.ExtraFiles = []*os.File{peer}
 		cmd.Env = append(os.Environ(), "NOTHING_TEST_RESCUE_MODE=supervisor")
-		r, err := guardSupervisor(ctx, cmd, parent)
+		r, err := guardSupervisor(ctx, cmd, parent, fallback)
 		if err != nil || r == nil {
 			t.Fatalf("guard: %v", err)
 		}
@@ -101,6 +109,9 @@ func TestRescueGuard(t *testing.T) {
 		if err := sendFloor(sock, 42); err != nil {
 			t.Fatal(err)
 		}
+		if fallback {
+			os.Exit(2) // failed candidate startup
+		}
 		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +142,7 @@ func checkRescueShutdown(t *testing.T, ctx context.Context) {
 	cmd.ExtraFiles = []*os.File{peer}
 	ready := make(chan error, 1)
 	go func() { _, err := io.ReadFull(r, make([]byte, 1)); ready <- err; cancel() }()
-	if record, err := guardSupervisor(ctx, cmd, parent); err != nil || record != nil {
+	if record, err := guardSupervisor(ctx, cmd, parent, os.Getenv("NOTHING_TEST_GUARDED_EXEC") == "1"); err != nil || record != nil {
 		t.Fatalf("shutdown: %v %v", record, err)
 	}
 	w.Close()

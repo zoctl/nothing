@@ -134,6 +134,15 @@ func TestHandoffTarget(t *testing.T) {
 	if _, err := handoffTarget(image, old, "v1", control, handoffCapability(true, true, true)); err == nil {
 		t.Fatal("accepted single-child target")
 	}
+	if _, err := handoffTarget(image, old, "v1", control, fallbackCapability); err == nil {
+		t.Fatal("accepted unguarded target")
+	}
+	if err := os.WriteFile(control+fallbackCapability, []byte(handoffStamp(fi, "v2")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handoffTarget(image, old, "v1", control, fallbackCapability); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := handoffTarget(image, fi, "v1", control, ".handoff"); err == nil {
 		t.Fatal("same image")
 	}

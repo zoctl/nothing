@@ -834,6 +834,9 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 			ncfg.GCFiles, _ = gcAge(g.Files)
 		}
 		exe, _ := os.Executable()
+		if handoff != nil && handoff.InstalledPath != "" {
+			exe = handoff.InstalledPath
+		}
 		var traffic *upgradeTraffic
 		if mode := os.Getenv("NOTHING_UPGRADE_IDLE"); part == "supervisor" && (mode == "1" || mode == "fleet") {
 			ncfg.FleetOnly = mode == "fleet"
@@ -970,7 +973,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 			if err := os.WriteFile(controlVersion+".pid", []byte(fmt.Sprint(os.Getpid())), 0600); err == nil {
 				defer os.Remove(controlVersion + ".pid")
 				// An older control can report a version but not accept the handoff flags.
-				for _, capability := range []string{".handoff", ".handoff-ctr", ".handoff-sockets", ".handoff-set"} {
+				for _, capability := range []string{".handoff", ".handoff-ctr", ".handoff-sockets", ".handoff-set", fallbackCapability} {
 					if err := os.WriteFile(controlVersion+capability, []byte(handoffStamp(fi, version)), 0600); err == nil {
 						defer os.Remove(controlVersion + capability)
 					}

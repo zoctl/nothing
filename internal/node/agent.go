@@ -735,8 +735,20 @@ func (a *Agent) watch(ctx, runs context.Context) {
 		if !forward(floor) || h != nil && h.BeforeSync != nil && confirmed.IsZero() {
 			return
 		}
+		if h != nil && h.Disarm != nil {
+			// Never keep an old checkpoint into a later maintenance window.
+			var view supervisorView
+			if a.supervisorObjects(ctx, &w, &view) != nil || view.node.UID != h.Incoming.NodeUID || view.node.Spec.Drain {
+				if err := h.Disarm(); err != nil {
+					a.cfg.Logf("supervisor fallback: cannot disarm: %v", err)
+					return
+				}
+				h.BeforeSync, h.Disarm = nil, nil
+				a.cfg.Logf("supervisor fallback: disarmed")
+			}
+		}
 		refresh = a.syncFrom(runs, w.Objects, confirmed)
-		if h != nil && h.BeforeSync != nil && !time.Now().Before(nextCheckpoint) {
+		if h != nil && h.Rescue && h.BeforeSync != nil && !time.Now().Before(nextCheckpoint) {
 			nextCheckpoint = time.Now().Add(5 * time.Second)
 			err := a.checkpoint(ctx, &w, floor)
 			a.recordCheckpoint(err)

@@ -187,8 +187,9 @@ List up to 32 distinct Service names, separated by commas without spaces.
 `-handoff web` also covers multiple replicas. The node must have 1 to 32
 live instances, all eligible. The supervisor stays the parent of each
 foreground process or attached `ctr` client, with the same PID and log pipe.
-This is a planned upgrade, not crash recovery. Try it on a disposable
-node first.
+For one automatic takeover during the upgrade, start with
+[`-fallback`](#keep-the-previous-supervisor-through-handoff). Try it on a
+disposable node first.
 
 Set up the node **before** placing the Services. Use a root supervisor,
 cluster TLS without `plain` and the full node credential. Set
@@ -267,10 +268,11 @@ starts serving after adopting the children and getting a fresh routing watch.
 The ports stay bound, but accepted connections close, in-flight requests
 can be lost and the new ingress starts with fresh counters and health checks.
 
-A refusal before exec leaves the old supervisor in charge. After exec
-there's no automatic rollback. A changed assignment, child exit or lost
-leader can make the new supervisor exit before it reports or sweeps. The
-child may survive outside the systemd unit or lose its output reader.
+A refusal before exec leaves the old supervisor in charge. Without
+`-fallback` there's no automatic rollback after exec. A changed assignment,
+child exit or lost leader can make the new supervisor exit before it
+reports or sweeps. The child may survive outside the systemd unit or
+lose its output reader.
 `Restart=always` then starts a cold supervisor. With `-handoff` it won't
 kill or adopt surviving processes. It checks for `populated 0` in the
 node's `cgroup.events` before and after removing empty cgroup directories.
@@ -292,6 +294,39 @@ adopts or signals an unknown task by name.
 Keep the node cordoned on failure. Check the journal,
 `ctr -n web-only tasks ls`, containers and cgroup before intervening.
 Don't start a second copy or assume the old process is fenced.
+
+## Keep the previous supervisor through handoff
+
+Add `-fallback` to the `-handoff web,api` drop-in **before** starting
+on an empty node. Both builds must support it. Keep `KillMode=mixed`,
+start control first from the same binary and use a Linux kernel with
+procfs, `pidfd_open` and `waitid(P_PIDFD)`. Disable DNS, ingress and
+socket activation. For containerd use a native `ctr`, not a wrapper.
+Don't combine this with `-rescue` or supply `-fallback-child` yourself.
+
+Follow the same cordon, install and `SIGUSR2` steps. The systemd main
+process stays on the previous binary. It forwards the signal to the inner
+supervisor and keeps the callback listener, lock, log readers and kernel
+handles for the entire set. Check for `supervisor fallback: armed` and a
+`supervisor handoff: resumed` line per instance. Leave the node cordoned
+while checking the new supervisor. Uncordon to accept it. Wait for
+`supervisor fallback: disarmed` before another maintenance window.
+
+If the inner supervisor dies by signal or exits nonzero during handoff or
+after resuming, the previous binary attempts one takeover. It requires
+unchanged config, installed candidate and live control, the same surviving
+children and a fresh leader watch at least as new as the candidate's last
+reconciled view. The node must still be ready and cordoned, not draining.
+Every assignment must pass the handoff checks again. A changed or missing
+child, an extra survivor or lost quorum can prevent fallback. A clean stop,
+a hang, loss of the main process or a reboot isn't covered.
+
+After `supervisor takeover: checking`, verify every resumed PID, readiness,
+logs and restart count. `nothing upgrade status` should show the previous
+supervisor and the new control and installed versions. Fallback doesn't
+rewrite the installation or roll back control. Keep the node cordoned
+until you've resolved the failure. After either outcome, drain and restart
+on an empty node to arm another handoff.
 
 ## Survive one supervisor crash
 

@@ -1261,7 +1261,10 @@ labels on one ready node, not checksums, cluster health or a desired tag.
 `IDLE UPGRADE` is the split supervisor's last [idle upgrade](cluster.md#upgrade-an-idle-supervisor)
 check. With automatic upgrades off it reports `manual`, or `handoff` when
 [manual handoff](cluster.md#hand-off-running-services) is configured.
-That doesn't mean the running process qualifies for handoff.
+That doesn't mean the running process qualifies for handoff. With
+[`-fallback`](cluster.md#keep-the-previous-supervisor-through-handoff),
+the replacement or the previous supervisor after takeover reports `manual`:
+there's no second handoff until a drained restart.
 [One-shot crash recovery](cluster.md#survive-one-supervisor-crash) with
 `nothing agent -part supervisor -rescue SERVICE` reports `manual`, not
 `handoff`. With the cluster token, `RESCUE` appears when any selected
