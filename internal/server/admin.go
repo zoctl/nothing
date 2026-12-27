@@ -53,12 +53,11 @@ func (s *Server) namespaceAdminPolicy(r *http.Request, credential string) (grant
 			return grant{}, invalid
 		}
 	case http.MethodGet:
-		const list = "objects/Service"
-		if op != list {
-			id, named := strings.CutPrefix(op, list+"/")
-			if !named || !slices.Contains(members.Services, id) {
-				return grant{}, invalid
-			}
+		path, found := strings.CutPrefix(op, "objects/")
+		kind, id, named := strings.Cut(path, "/")
+		allowed := members.members(kind)
+		if !found || len(allowed) == 0 || named && !slices.Contains(allowed, id) {
+			return grant{}, invalid
 		}
 		// Don't admit a blocking watch that can outlast the grant.
 		q, err := url.ParseQuery(r.URL.RawQuery)

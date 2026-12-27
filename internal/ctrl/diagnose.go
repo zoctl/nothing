@@ -193,6 +193,8 @@ func (v *View) ExplainPlacement(owner string, t *spec.Template, every bool) []No
 	for _, name := range sorted(v.Nodes) {
 		f := NodeFit{Node: name, Assigned: assigned[name]}
 		switch {
+		case v.TenantWorkers[name] != v.TenantOwners[owner]:
+			f = rejection(v.Nodes[name], t, usage[name], "outside tenant placement")
 		case f.Assigned:
 		case reserved[name]:
 			f = rejection(v.Nodes[name], t, usage[name], "reserved for maintenance")

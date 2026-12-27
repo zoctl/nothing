@@ -351,6 +351,9 @@ func (v *View) maintenanceHealth(j *spec.Job) (primary, why string) {
 	}
 	for _, name := range m.Nodes {
 		n := v.Nodes[name]
+		if v.TenantWorkers[name] != "" {
+			return "", "reserved tenant worker " + name
+		}
 		if n == nil {
 			return "", "missing node " + name
 		}
@@ -367,7 +370,7 @@ func (v *View) maintenanceHealth(j *spec.Job) (primary, why string) {
 		if svc.Spec.Every {
 			want = 0
 			for _, n := range v.Nodes {
-				if schedulable(n) && svc.Spec.Placement.Nodes.Matches(NodeLabels(n)) {
+				if v.TenantWorkers[n.Name] == v.TenantOwners[svc.Ref()] && schedulable(n) && svc.Spec.Placement.Nodes.Matches(NodeLabels(n)) {
 					want++
 				}
 			}

@@ -49,6 +49,9 @@ type View struct {
 	ExpiredNodes        []string // recheck late heartbeats before committing a recovery
 	incomplete          bool
 
+	// Tenant membership is server policy, independent of advertised labels.
+	TenantOwners, TenantWorkers map[string]string
+
 	Services  map[string]*spec.Service
 	Routes    map[string]*spec.Route
 	Jobs      map[string]*spec.Job
@@ -450,6 +453,7 @@ func (v *View) newInstance(ownerKind, ownerName string, gen uint64, ownerLabels 
 		Spec:   spec.InstanceSpec{Node: node, Generation: gen, Template: *t, Ports: ports, Restart: spec.RestartAlways, Desired: spec.DesiredRun},
 		Status: spec.InstanceStatus{Phase: spec.PhasePending},
 	}
+	in.Spec.Tenant = v.TenantOwners[in.Owner]
 	if ownerKind == spec.KindService {
 		if svc := v.Services[ownerName]; svc != nil && !svc.PreviewUntil.IsZero() {
 			// Don't append a stale placement after the preview was closed.

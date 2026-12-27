@@ -441,6 +441,10 @@ func (v *View) rankPlacement(owner string, t *spec.Template, reserved map[string
 			return h
 		})
 		switch {
+		case v.TenantWorkers[name] != v.TenantOwners[owner]:
+			r = "outside tenant placement"
+		case v.TenantWorkers[name] != "" && (!slices.Contains(n.Status.Limits, "cpu") || !slices.Contains(n.Status.Limits, "memory")):
+			r = "tenant requires CPU and memory cgroups"
 		case r != "":
 		case reserved[name]:
 			r = "reserved for maintenance"

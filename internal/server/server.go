@@ -75,6 +75,7 @@ type Config struct {
 
 type Server struct {
 	cfg         Config
+	tenants     tenantPolicy
 	raft        *raft.Node
 	store       *store.Store
 	seal        *sealer
@@ -147,6 +148,11 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logf = func(string, ...any) {}
 	}
 	s := &Server{cfg: cfg, store: store.New(), seal: newSealer(cfg.Token), beats: map[string]time.Time{}, leases: map[int64]time.Time{}, gone: map[string]time.Time{}, stop: make(chan struct{})}
+	policy, err := cfg.tenantPolicy()
+	if err != nil {
+		return nil, err
+	}
+	s.tenants = policy
 	s.workerKeys.network = cfg.WorkerNetwork
 	rand.Read(s.approvalKey[:])
 	rc := raft.Config{

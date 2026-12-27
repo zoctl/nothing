@@ -85,7 +85,7 @@ func (v *View) poolSupply(p *spec.Pool) poolSupply {
 	var ready []*spec.Node
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
-		if n.Status.WorkspaceRun != "" || !sel.Matches(NodeLabels(n)) || !n.Status.Ready {
+		if v.TenantWorkers[name] != "" || n.Status.WorkspaceRun != "" || !sel.Matches(NodeLabels(n)) || !n.Status.Ready {
 			continue
 		}
 		if _, ok := st.Removing[name]; ok {
@@ -239,7 +239,7 @@ func (v *View) waiting(p *spec.Pool, claimed map[string]poolClaims, capacity int
 	var owners []string
 	var empty *spec.Node
 	add := func(owner string, t *spec.Template, missing int) {
-		if missing <= 0 {
+		if missing <= 0 || v.TenantOwners[owner] != "" {
 			return
 		}
 		if empty == nil {

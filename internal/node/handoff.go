@@ -66,7 +66,7 @@ func ValidHandoffServices(names string) bool {
 
 func (h *Handoff) accepts(in *spec.Instance) bool {
 	name, ok := strings.CutPrefix(in.Owner, spec.KindService+"/")
-	if h == nil || !ok || !slices.Contains(strings.Split(h.Service, ","), name) {
+	if h == nil || in.Spec.Tenant != "" || !ok || !slices.Contains(strings.Split(h.Service, ","), name) {
 		return false
 	}
 	s := &in.Spec

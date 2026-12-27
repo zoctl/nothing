@@ -352,8 +352,8 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := map[string]bool{}
 	for _, o := range objs {
-		if ns := r.PathValue("namespace"); ns != "" && (o.Kind != spec.KindService || !slices.Contains(s.cfg.Namespaces[ns].Services, o.Name)) {
-			writeErr(w, 400, fmt.Errorf("%s is not a Service in namespace %s", o.Ref(), ns))
+		if ns := r.PathValue("namespace"); ns != "" && !slices.Contains(s.cfg.Namespaces[ns].members(o.Kind), o.Name) {
+			writeErr(w, 400, fmt.Errorf("%s is not in namespace %s", o.Ref(), ns))
 			return
 		}
 		if seen[o.Ref()] {
@@ -425,8 +425,8 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		for _, o := range objs {
 			res := ApplyResult{Ref: o.Ref(), Action: "created"}
 			cur := s.store.Get(o.Kind, o.Name)
-			if _, named := r.Context().Value(namespaceAdminKey{}).(namespaceAdmin); named && (!stageTarget(o) || cur != nil && !stageTarget(cur)) {
-				return nil, fmt.Errorf("%w: namespace administrators cannot apply managed Service %s", store.ErrConflict, o.Ref())
+			if _, named := r.Context().Value(namespaceAdminKey{}).(namespaceAdmin); named && (!stageTarget(o) || cur != nil && (!stageTarget(cur) || !s.visibleMember(r, cur))) {
+				return nil, fmt.Errorf("%w: namespace administrators cannot apply managed or incompatible workload %s", store.ErrConflict, o.Ref())
 			}
 			if cur != nil && !cur.PreviewUntil.IsZero() {
 				return nil, fmt.Errorf("%w: %s is a temporary preview", store.ErrConflict, o.Ref())
@@ -631,6 +631,10 @@ func (s *Server) wait(r *http.Request, kinds ...string) {
 	s.store.Wait(ctx, index, kinds...)
 }
 
+func (s *Server) visibleMember(r *http.Request, o *spec.Object) bool {
+	return s.cfg.Namespaces[r.PathValue("namespace")].Isolation == nil || s.tenants.workload(o)
+}
+
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	kind, ok := kindOf(w, r)
 	if !ok {
@@ -645,8 +649,8 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	var members map[string]bool
 	if ns := r.PathValue("namespace"); ns != "" {
 		members = make(map[string]bool)
-		for _, svc := range s.cfg.Namespaces[ns].Services {
-			members[svc] = true
+		for _, id := range s.cfg.Namespaces[ns].members(kind) {
+			members[id] = true
 		}
 	}
 	if members == nil && kind != spec.KindSecret && len(sel) == 0 {
@@ -669,6 +673,9 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	})
 	out := make([]*spec.Object, 0, len(objs))
 	for _, o := range objs {
+		if members != nil && !s.visibleMember(r, o) {
+			continue
+		}
 		if kind == spec.KindSecret {
 			if o, err = s.openSecret(o, false); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
@@ -694,7 +701,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	s.wait(r, kind)
 	index := s.store.KindIndex(kind) // before the read, so never newer than it
 	o := s.store.Get(kind, r.PathValue("name"))
-	if o == nil {
+	if o == nil || !s.visibleMember(r, o) {
 		writeErr(w, http.StatusNotFound, fmt.Errorf("no %s %q", kind, r.PathValue("name")))
 		return
 	}
@@ -704,6 +711,10 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+	}
+	if s.cfg.Namespaces[r.PathValue("namespace")].Isolation != nil {
+		o = o.Clone()
+		o.History = nil
 	}
 	writeJSON(w, index, o)
 }

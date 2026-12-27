@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/zoctl/nothing/internal/spec"
 	"github.com/zoctl/nothing/internal/store"
@@ -17,6 +18,7 @@ import (
 type Namespaces map[string]ServiceNamespace
 
 type ServiceNamespace struct {
+	Isolation   *Tenant  `json:"isolation,omitempty"`
 	Services    []string `json:"services"`
 	MaxReplicas int32    `json:"maxReplicas"`
 	MaxCPU      int64    `json:"maxCPU,omitempty"`
@@ -70,8 +72,9 @@ func (s *Server) inNamespace(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		name := r.PathValue("name")
-		if r.Method != http.MethodPost && (r.PathValue("kind") != spec.KindService || name != "" && !slices.Contains(ns.Services, name)) {
-			writeErr(w, 404, errors.New("not a Service in this namespace"))
+		members := ns.members(r.PathValue("kind"))
+		if r.Method != http.MethodPost && (len(members) == 0 || name != "" && !slices.Contains(members, name)) {
+			writeErr(w, 404, errors.New("not a member of this namespace"))
 			return
 		}
 		next(w, r)
@@ -95,11 +98,19 @@ func (limits budget) desired(o *spec.Object, changed bool) (budget, error) {
 	if o == nil {
 		return use, nil
 	}
-	var sp spec.ServiceSpec
-	if json.Unmarshal(o.Spec, &sp) != nil || sp.Every || sp.ReplicaCount() < 0 {
+	var sp struct {
+		Resources *spec.Resources `json:"resources"`
+		Replicas  *int            `json:"replicas"`
+		Every     bool            `json:"every"`
+	}
+	if json.Unmarshal(o.Spec, &sp) != nil || sp.Every || sp.Replicas != nil && *sp.Replicas < 0 {
 		return use, fmt.Errorf("%w: %s requires fixed replicas", errQuota, o.Ref())
 	}
-	n := int64(sp.ReplicaCount())
+	// A Job reserves one slot through completion, until deleted.
+	n := int64(1)
+	if o.Kind != spec.KindJob && sp.Replicas != nil {
+		n = int64(*sp.Replicas)
+	}
 	if n == 0 {
 		return use, nil
 	}
@@ -123,42 +134,51 @@ func (limits budget) desired(o *spec.Object, changed bool) (budget, error) {
 	return use, nil
 }
 
-// Plan outside the Raft lock. At append, compare the Service index after
+// Plan outside the Raft lock. At append, compare the workload index after
 // earlier entries have applied, so two requests can't spend the same spare.
 func (s *Server) quotaCheck(b *store.Batch, prior func() error) (func() error, error) {
 	if len(s.cfg.Namespaces) == 0 {
 		return prior, nil
 	}
+	if err := s.tenants.check(b); err != nil {
+		return nil, err
+	}
 	var puts map[string]*spec.Object
 	for _, op := range b.Ops {
-		if o := op.Object; op.Type == store.OpPut && o.Kind == spec.KindService {
+		if o := op.Object; op.Type == store.OpPut && (o.Kind == spec.KindService || o.Kind == spec.KindJob && s.tenants.owners[o.Ref()] != "") {
 			if puts == nil {
 				puts = make(map[string]*spec.Object)
 			}
-			if puts[o.Name] != nil {
-				return nil, fmt.Errorf("%w: duplicate Service write", errQuota)
+			if puts[o.Ref()] != nil {
+				return nil, fmt.Errorf("%w: duplicate workload write", errQuota)
 			}
-			puts[o.Name] = o
+			puts[o.Ref()] = o
 		}
 	}
 	if len(puts) == 0 {
 		return prior, nil
 	}
-	index := s.store.KindIndex(spec.KindService)
+	kinds := []string{spec.KindService}
+	if len(s.tenants.owners) > 0 {
+		kinds = append(kinds, spec.KindJob)
+	}
+	index := s.store.KindIndex(kinds...)
 	affected := false
 	for name, q := range s.cfg.Namespaces {
-		if !slices.ContainsFunc(q.Services, func(svc string) bool { return puts[svc] != nil }) {
+		refs := q.refs()
+		if !slices.ContainsFunc(refs, func(ref string) bool { return puts[ref] != nil }) {
 			continue
 		}
 		affected = true
 		limits := q.limits()
 		left := limits
 		var growing [len(quotaFields)]bool
-		for _, svc := range q.Services {
-			cur := s.store.Get(spec.KindService, svc)
+		for _, ref := range refs {
+			kind, id, _ := strings.Cut(ref, "/")
+			cur := s.store.Get(kind, id)
 			before, err := limits.desired(cur, false)
 			count := before
-			if next := puts[svc]; next != nil {
+			if next := puts[ref]; next != nil {
 				var e error
 				count, e = limits.desired(next, true)
 				if e != nil {
@@ -193,7 +213,7 @@ func (s *Server) quotaCheck(b *store.Batch, prior func() error) (func() error, e
 		return prior, nil
 	}
 	return func() error {
-		if s.store.KindIndex(spec.KindService) != index {
+		if s.store.KindIndex(kinds...) != index {
 			return store.ErrConflict
 		}
 		if prior != nil {

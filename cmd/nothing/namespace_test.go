@@ -32,12 +32,12 @@ func TestNamespaceCommands(t *testing.T) {
 	if err := apply(ctx, &out, c, []string{path}, true, []string{"blue"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"services", "-n", "blue", "-l", "team=a"}, {"-n", "blue", "svc", "web", "-o", "json"}} {
+	for _, args := range [][]string{{"services", "-n", "blue", "-l", "team=a"}, {"-n", "blue", "svc", "web", "-o", "json"}, {"jobs", "-n", "blue"}} {
 		if err := get(ctx, &out, c, args); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"POST " + base + "/apply?dry=1", "GET " + base + "/objects/Service?selector=team%3Da&index=0&wait=5m", "GET " + base + "/objects/Service/web?index=0&wait=5m"}
+	want := []string{"POST " + base + "/apply?dry=1", "GET " + base + "/objects/Service?selector=team%3Da&index=0&wait=5m", "GET " + base + "/objects/Service/web?index=0&wait=5m", "GET " + base + "/objects/Job?selector=&index=0&wait=5m"}
 	if fmt.Sprint(calls) != fmt.Sprint(want) {
 		t.Fatal(calls)
 	}

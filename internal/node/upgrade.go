@@ -15,7 +15,8 @@ import (
 	"github.com/zoctl/nothing/internal/spec"
 )
 
-const watchPath = "/v1/watch?kinds=Node,Instance,Secret,Config,Route"
+// A scoped tenant worker must advertise sandbox support even on bootstrap.
+const watchPath = "/v1/watch?kinds=Node,Instance,Secret,Config,Route&sandbox=1"
 
 func (a *Agent) noOfflinePlan() bool {
 	data, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "offline.json"))

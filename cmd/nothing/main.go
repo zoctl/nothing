@@ -53,7 +53,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
   nothing rollback KIND NAME [-to GEN [-uid U -version V]]   restore an earlier spec
   nothing promote ROUTE -version V -weight W   approve one ready canary step
   nothing canary check [-o json] ROUTE/UID/GENERATION   confirm one staged Route promotion
-  nothing admin mint -n NAMESPACE [-ttl 5m] NAME  administer Services in one namespace
+  nothing admin mint -n NAMESPACE [-ttl 5m] NAME  administer workloads in one namespace
   nothing promoter mint -route ROUTE -version V -weight W [-ttl 5m] NAME   delegate that promotion
   nothing promoter mint -rollback KIND/NAME/UID/VERSION/GEN [-ttl 5m] NAME   delegate one Service or Route restore
   nothing promoter mint -run workflow/NAME/UID/VERSION [-ttl 5m] NAME   delegate one Workflow start
@@ -636,8 +636,8 @@ func apply(ctx context.Context, out io.Writer, c *api.Client, paths []string, dr
 	}
 	if len(ns) > 0 {
 		for _, o := range objs {
-			if o.Kind != spec.KindService {
-				return errors.New("apply -n takes only Services")
+			if o.Kind != spec.KindService && o.Kind != spec.KindJob {
+				return errors.New("apply -n takes only Services or Jobs")
 			}
 		}
 	}
@@ -825,7 +825,7 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 		return errors.New("namespace administrator credentials do not support watches")
 	}
 	if len(ns) > 0 && len(rest) == 0 {
-		return errors.New("get -n requires services")
+		return errors.New("get -n requires services or jobs")
 	}
 	if len(rest) == 0 {
 		if *watch {
@@ -840,8 +840,8 @@ func get(ctx context.Context, out io.Writer, c *api.Client, args []string) error
 	if !ok {
 		return fmt.Errorf("no kind %q", rest[0])
 	}
-	if len(ns) > 0 && (kind != spec.KindService || len(rest) == 2 && spec.ValidName(rest[1], 50) != nil) {
-		return errors.New("get -n requires services [NAME]")
+	if len(ns) > 0 && (kind != spec.KindService && kind != spec.KindJob || len(rest) == 2 && spec.ValidName(rest[1], 50) != nil) {
+		return errors.New("get -n requires services or jobs [NAME]")
 	}
 	var index uint64
 	for {

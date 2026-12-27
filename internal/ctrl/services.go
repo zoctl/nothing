@@ -374,7 +374,7 @@ func (v *View) rebalance(s *spec.Service, cur []*spec.Instance, minReady time.Du
 	to, toSib, toLoad := "", 0, 0
 	for _, name := range sorted(v.Nodes) {
 		n, sn, ln := v.Nodes[name], sib[name], b.load[name]
-		if name == from || !allowed(from, name) || v.Now.Sub(n.Status.Since) < moveSettle ||
+		if v.TenantWorkers[name] != v.TenantOwners[s.Ref()] || name == from || !allowed(from, name) || v.Now.Sub(n.Status.Since) < moveSettle ||
 			sn > 0 && s.Spec.Placement.Spread == "node" {
 			continue
 		}
@@ -557,7 +557,7 @@ func (v *View) every(s *spec.Service) string {
 	for _, name := range sorted(v.Nodes) {
 		n := v.Nodes[name]
 		ins := byNode[name]
-		eligible := schedulable(n) &&
+		eligible := v.TenantWorkers[name] == v.TenantOwners[s.Ref()] && schedulable(n) &&
 			(len(s.Spec.Placement.Nodes) == 0 || s.Spec.Placement.Nodes.Matches(NodeLabels(n)))
 		if !eligible {
 			for _, in := range ins {

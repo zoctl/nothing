@@ -225,6 +225,11 @@ func (s *Server) workerGuard(name string, worker Worker) func() error {
 
 func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	isolated := s.tenants.workers[name] != ""
+	if isolated && r.URL.Query().Get("sandbox") != "1" {
+		writeErr(w, 403, errors.New("tenant worker requires sandbox support"))
+		return
+	}
 	kinds := []string{spec.KindNode, spec.KindInstance, spec.KindSecret, spec.KindConfig}
 	placement, _ := s.placement(name)
 	dedicated := placement.WorkspaceOnly
@@ -250,7 +255,7 @@ func (s *Server) workerWatch(w http.ResponseWriter, r *http.Request) {
 		index := s.store.KindIndex(kinds...)
 		// The key file isn't part of the watch index. Always send a full
 		// projection for a dedicated worker, empty when its run ends.
-		out := node.Watch{Index: index, Unchanged: !dedicated && index != 0 && asked == index && r.URL.Query().Get("unchanged") != ""}
+		out := node.Watch{Index: index, Unchanged: !isolated && !dedicated && index != 0 && asked == index && r.URL.Query().Get("unchanged") != ""}
 		if !out.Unchanged && (!dedicated || s.workspaceActive(name, pin)) {
 			out.Objects = s.workerObjects(name, pin)
 		}
@@ -282,6 +287,9 @@ func (s *Server) workerObjects(name, pin string) []*spec.Object {
 	for _, o := range s.list(spec.KindInstance) {
 		in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
 		if err != nil || in.Spec.Node != name || pin != "" && (in.Spec.Template.WorkspaceKey() != pin || in.Status.Phase == spec.PhaseLost) {
+			continue
+		}
+		if !s.tenants.assignment(in) {
 			continue
 		}
 		// The agent needs finished attempts to retain the shared directory

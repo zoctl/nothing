@@ -129,6 +129,10 @@ func (v *View) jobOnce(j *spec.Job, tries []*spec.Instance, node *spec.Node, st 
 	var name string
 	var ports map[string]int
 	if node != nil {
+		if v.TenantWorkers[node.Name] != v.TenantOwners[j.Ref()] {
+			st.Message = "outside tenant placement"
+			return
+		}
 		if reserved[node.Name] {
 			st.Message = node.Name + ": reserved for maintenance"
 			return
@@ -178,6 +182,9 @@ func (v *View) jobEvery(j *spec.Job, tries []*spec.Instance, st *spec.JobStatus,
 	}
 	for _, name := range names {
 		n := v.Nodes[name]
+		if v.TenantWorkers[name] != v.TenantOwners[j.Ref()] {
+			continue
+		}
 		if len(byNode[name]) == 0 || j.Spec.Parallel == 0 {
 			if !j.Spec.Placement.Nodes.Matches(NodeLabels(n)) || len(byNode[name]) == 0 && !reserved[name] && !schedulable(n) {
 				continue

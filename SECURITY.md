@@ -29,8 +29,13 @@ one before anything is made public. Only the latest release is fixed.
   the grant expires or is revoked. Use a separate preview cluster and
   trusted images only.
 - [Service namespaces](docs/cluster.md#service-namespaces) group names for
-  quotas. `apply -n` and `get -n` help administrators target those names,
-  not isolate tenants. Reservation quotas don't cap actual resource use.
+  quotas by default. `-n` alone is not an isolation boundary. Opting into
+  [isolation](docs/cluster.md#isolated-namespaces) reserves dedicated Linux
+  workers, restricts source references and requires approved containers
+  without host networking or host mounts. Quotas count reservations, not
+  actual use. A tenant can exhaust its worker or load the shared API.
+  Trust the kernel, runtime, worker operators and cluster administrators.
+  Use separate clusters for hostile code or independent control planes.
 - A [named observer](docs/api.md#named-observers) can read Raft status,
   metrics and scrape targets over TLS for up to an hour. `-allow` replaces
   those defaults and can grant cluster events, upgrade status and either
@@ -54,10 +59,12 @@ one before anything is made public. Only the latest release is fixed.
   Anyone with the credential can try over TLS until the version changes,
   the token expires (at most 15 minutes) or the grant is revoked.
 - A [namespace administrator](docs/cli.md#administer-one-namespace) can
-  read member Services and deploy arbitrary code under their names. That
-  code can use Secrets, reach other workloads and take over a host. Trust
-  these operators like cluster administrators. Use a single reviewed
-  deployment instead when the recipient shouldn't choose the code.
+  read and update member workloads. Without isolation, their code can use
+  Secrets, reach other workloads and take over a host. Trust those operators
+  like cluster administrators. Even with isolation, assume the administrator
+  can run code inside approved images and read every key in the namespace's
+  listed sources. Use a single reviewed deployment instead when the
+  recipient shouldn't choose the code.
 - [Operator roles](docs/cluster.md#operator-roles) are mandatory for
   namespace administrators, hook grants and service accounts, and optional
   for other named observers and promoters.

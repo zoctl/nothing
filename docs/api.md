@@ -9,8 +9,8 @@ the answer's `X-Nothing-Index` is the next N.
 | --- | --- |
 | `GET /v1/auth/can-i` | [Check permissions](#check-permissions) for the supplied bearer over TLS |
 | `POST /v1/apply` (`?dry=1`, `?generation=N`) | YAML or JSON, all or nothing; with a generation, one object and only over that generation of it (409 otherwise, 0 for one that is not there yet) |
-| `POST /v1/namespaces/{namespace}/apply` | Like apply, but all objects must be Services in the [namespace](cluster.md#service-namespaces). HTTPS with the cluster token or a [namespace administrator](#namespace-administrators). |
-| `GET /v1/namespaces/{namespace}/objects/Service`, `/Service/{name}` | With the cluster token over HTTPS, list members with the usual selector and blocking query options or get one (404 for a nonmember). Unknown namespace returns 403. [Namespace administrators](#namespace-administrators) can make nonblocking reads only. |
+| `POST /v1/namespaces/{namespace}/apply` | Like apply, but all objects must be member Services or [isolated Jobs](cluster.md#isolated-namespaces). HTTPS with the cluster token or a [namespace administrator](#namespace-administrators). |
+| `GET /v1/namespaces/{namespace}/objects/Service`, `/Service/{name}` (also `Job` when configured) | With the cluster token over HTTPS, list members with the usual selector and blocking query options or get one (404 for a nonmember). Unknown namespace returns 403. [Namespace administrators](#namespace-administrators) can make nonblocking reads only. |
 | `POST /v1/apply-checked` (`?dry=1`) | JSON apply conditional on the identity and version of every object, including unchanged ones |
 | `POST /v1/previews` | Cluster token or [exact plan grant](workflows.md#github-pull-request-hook) over HTTPS. Create a [PR preview](workflows.md#pull-request-previews) from JSON `app`, `pr` (number), `domain`, `image`, `ttl` (duration) and `approval` from the CLI plan. No query, 4 KiB maximum. Returns `name`, `uid`, `previewUntil` and `approval`, or 409 on a conflict. |
 | `POST /v1/previews/close` | Cluster token over HTTPS. [Close one preview](workflows.md#close-a-preview-early) with JSON `name`, `uid` (decimal string) and `previewUntil` from creation. No query, 4 KiB maximum. Returns those fields and `closed: true` when committed, or 409 for a missing or changed preview. |
@@ -215,6 +215,9 @@ Use literal paths. GET allows `selector`, `index=0` and `wait` (ignored),
 each at most once. POST allows no query or `?dry=1`. Wrong paths,
 nonmember reads and invalid credentials return 401. A nonmember in a
 batch fails the whole apply with 400. A managed target returns 409.
+Isolated reads omit history and incompatible objects. The worker watch
+requires `sandbox=1` on a reserved worker (403 if missing). This prevents
+accidental use of an old agent, not impersonation by a credential holder.
 
 ## Named observers
 

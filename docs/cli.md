@@ -193,18 +193,19 @@ nothing apply -n blue -dry -f web.yaml
 nothing apply -n blue -f web.yaml
 ```
 
-`apply -n` rejects the whole batch if any object isn't a Service listed in
-that namespace. `get -n` requires a Service kind, supports `-w` and won't
-return objects outside the group. An unknown namespace is an error. Neither
+`apply -n` rejects the whole batch if any object isn't a listed member.
+`get -n` takes Services or, for [isolated namespaces](cluster.md#isolated-namespaces)
+with Jobs, `nothing get jobs -n blue`. It supports `-w` with the cluster
+token and won't return objects outside the group. An unknown namespace is an error. Neither
 command creates a namespace or changes ownership. Without `-n`, reads and
 writes stay cluster-wide. Quotas apply either way.
 
 ## Administer one namespace
 
-Use this only for trusted administrators. The grant allows repeated
-reads, creates and updates, not just a reviewed change. The administrator
-can run arbitrary code, including code that reads Secrets or takes over a
-node. For a release handoff, prefer [one reviewed Service update](#delegate-one-service-update).
+The grant allows repeated reads, creates and updates, not just a reviewed
+change. Unless [isolation](cluster.md#isolated-namespaces) is enabled, use
+it only for trusted administrators: they can run arbitrary code, including
+code that reads Secrets or takes over a node. For a release handoff, prefer [one reviewed Service update](#delegate-one-service-update).
 
 Upgrade every server and the CLI first. Configure HTTPS without plain
 fallback, [namespace `blue`](cluster.md#service-namespaces),
@@ -338,7 +339,7 @@ use HTTPS. The command won't follow redirects or ignore a bad CA file.
 | Action | Resource |
 | --- | --- |
 | `get` | `status`, `metrics`, `targets`, `events`, `audit`, `upgrade/status`, `canary/NAME/UID/GENERATION`, `rotation/NAME/VERSION` or `KIND/NAME` |
-| `admin` | `namespace/NAME` (Service administration with `-n`) |
+| `admin` | `namespace/NAME` (workload administration with `-n`) |
 | `apply` | `KIND/NAME` for kinds accepted by `nothing apply` |
 | `deploy` | `service/NAME` (general apply) or `NAMESPACE/SERVICE/UID/VERSION/SHA256` ([one reviewed update](#delegate-one-service-update)) |
 | `scale` | `NAMESPACE/SERVICE/UID/VERSION/REPLICAS` (one checked scale) |

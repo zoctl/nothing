@@ -29,9 +29,10 @@ type launch struct {
 	// Exec says Args start with the run's own command, which replaces the
 	// image's entrypoint and command. Without it, Args go to the image's
 	// entrypoint in place of its command, as with docker run.
-	Exec bool
-	Env  map[string]string
-	Dir  string // the instance directory on the node
+	Exec     bool
+	isolated bool // private network, no host mounts
+	Env      map[string]string
+	Dir      string // the instance directory on the node
 	// Workspace is the directory a workflow run's jobs share, when it
 	// has one: it goes to the run's user as Dir does.
 	Workspace string
@@ -227,8 +228,8 @@ func NormalizeImage(ref string) string {
 	return name
 }
 
-// containerd runs images through ctr, on the node's network, with the
-// instance directory at /nothing.
+// Ordinary containerd runs share the host network and mount /nothing.
+// Isolated runs get neither, including no host resolver files.
 type containerd struct {
 	ctr, namespace string
 	runc           string // RuncLink's, when there is one
@@ -301,18 +302,21 @@ func (c containerd) Cleanup(id, _ string) {
 	quick(c.ctr, "-n", c.namespace, "containers", "rm", id)
 }
 
-// hostNameFiles are bound read-only into every containerd run, which shares
+// hostNameFiles are bound read-only into a normal containerd run, which shares
 // the node's network but would otherwise resolve names by the image's own
 // files, or not at all. A systemd-resolved stub in resolv.conf works as
 // is, the cluster's zone included when the host routes it there.
 var hostNameFiles = []string{"/etc/resolv.conf", "/etc/hosts"}
 
 func (c containerd) Start(l *launch) (*handle, error) {
+	if l.isolated && (l.Cgroup == nil || len(l.Mounts) != 0 || l.transfer || l.User != "65532:65532") {
+		return nil, errors.New("invalid tenant container launch")
+	}
 	multi, err := envFile(filepath.Join(l.Dir, "."+l.ID+".env"), l.Env)
 	if err != nil {
 		return nil, err
 	}
-	// A container run as a numeric user gets the instance directory, as an
+	// A normal container run as a numeric user gets the instance directory, as an
 	// exec run as a named one does, so it can read its secrets.
 	id := l.ID
 	if l.transfer {
@@ -320,19 +324,28 @@ func (c containerd) Start(l *launch) (*handle, error) {
 			return nil, err
 		}
 		id = l.attached.id
-	} else if uid, gid, ok := numericUser(l.User); ok && uid != os.Getuid() {
+	} else if uid, gid, ok := numericUser(l.User); !l.isolated && ok && uid != os.Getuid() {
 		chownTree(l.Dir, uid, gid)
 		chownWorkspace(l, uid, gid)
 	}
-	args := []string{"-n", c.namespace, "run", "--rm", "--net-host", "--env-file", filepath.Join(l.Dir, "."+l.ID+".env"),
-		"--label", "nothing.id=" + l.ID}
+	args := []string{"-n", c.namespace, "run", "--rm"}
+	hostFiles := hostNameFiles
+	if l.isolated {
+		if len(multi) > 0 {
+			return nil, errors.New("multiline tenant environment would expose values in ctr arguments")
+		}
+		hostFiles = nil
+	} else {
+		args = append(args, "--net-host")
+	}
+	args = append(args, "--env-file", filepath.Join(l.Dir, "."+l.ID+".env"), "--label", "nothing.id="+l.ID)
 	if c.runc != "" {
 		args = append(args, "--runc-binary", c.runc)
 	}
 	for _, kv := range multi {
 		args = append(args, "--env", kv)
 	}
-	for _, f := range hostNameFiles {
+	for _, f := range hostFiles {
 		if _, err := os.Stat(f); err == nil {
 			args = append(args, "--mount", "type=bind,src="+f+",dst="+f+",options=rbind:ro")
 		}

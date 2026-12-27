@@ -514,6 +514,7 @@ func (s *NodeStatus) Has(runtime string) bool {
 // Instance is one placed copy of a template, like a pod. The controllers
 // write the spec; the node running it writes the status.
 type InstanceSpec struct {
+	Tenant     string `json:"tenant,omitempty"` // set by the scheduler, never a workload label
 	Node       string `json:"node"`
 	Generation uint64 `json:"generation"` // of the owner's spec
 	// The preview Route and Service are created at the same Raft index.

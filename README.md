@@ -85,7 +85,7 @@ other way.
 
 | Doc | What's in it |
 | --- | --- |
-| [docs/cluster.md](docs/cluster.md) | the agent's config, operator roles, service accounts and revocation, Service namespaces, administrators and quotas, recovery nodes, a node by zgap, expiring worker credentials and one-run workers, fleet upgrades that wait for traffic to finish, supervisor handoff, crash recovery, quorum checks and timed fallback for supervisor trials, GC of old images and files, adding and removing servers |
+| [docs/cluster.md](docs/cluster.md) | the agent's config, operator roles, service accounts and revocation, namespaces, quotas, isolated workers and recovery nodes, a node by zgap, expiring worker credentials and one-run workers, fleet upgrades that wait for traffic to finish, supervisor handoff, crash recovery, quorum checks and timed fallback for supervisor trials, GC of old images and files, adding and removing servers |
 | [docs/tls.md](docs/tls.md) | the cluster CA, signer recovery, automatic node and private ingress certificate renewal, switching a running cluster |
 | [docs/objects.md](docs/objects.md) | a service or job's spec, `${...}`, stopping, rollouts and rollbacks, priority classes, manual preemption, placement, topology spread, rebalancing by reservation and pressure, resources and limits |
 | [docs/workflows.md](docs/workflows.md) | job dependencies, inputs and outputs, matrices, approvals, reusable definitions, run tokens, one-start grants, disposable builders, artifact mirrors, signed package publication and staging with migration checks and canary deadlines, push and approved PR hooks, revocable grants, GitHub commit status and expiring PR previews with early cleanup |

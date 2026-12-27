@@ -326,6 +326,10 @@ func (r *runner) run(ctx context.Context) {
 		r.supervise(ctx, in)
 		return
 	}
+	if in.Spec.Tenant != "" && (!t.Sandboxed() || r.transfer || r.a.cg == nil || !r.a.cg.cpu || !r.a.cg.memory) {
+		r.finish(spec.PhaseFailed, -1, "tenant requires sandbox profile and CPU and memory cgroups")
+		return
+	}
 	if b, _ := os.ReadFile(filepath.Join(r.dir, ".uid")); strings.TrimSpace(string(b)) != strconv.FormatUint(r.uid, 10) {
 		os.RemoveAll(r.dir) // another instance under the same name
 	}
@@ -429,6 +433,10 @@ func (r *runner) run(ctx context.Context) {
 	if c := r.a.cg; c != nil {
 		cg, err := c.instance(r.name, limitsOf(t.Resources))
 		if err != nil {
+			if in.Spec.Tenant != "" {
+				r.finish(spec.PhaseFailed, -1, "cannot enforce tenant limits")
+				return
+			}
 			// Run all the same: better unlimited than down.
 			r.a.cfg.Logf("%s: no cgroup, so no limits: %v", r.name, err)
 		} else {
@@ -822,7 +830,9 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 		"NOTHING_INSTANCE": in.Name, "NOTHING_OWNER": in.Owner, "NOTHING_NODE": r.a.cfg.Name,
 		"NOTHING_IP": r.a.cfg.IP, "NOTHING_DIR": dirIn, "NOTHING_RUN": tk.name,
 	}
-	if in.Spec.Restart == spec.RestartNever {
+	if in.Spec.Tenant != "" {
+		delete(env, "NOTHING_DIR")
+	} else if in.Spec.Restart == spec.RestartNever {
 		env["NOTHING_OUTPUT"] = path.Join(dirIn, outputFile)
 		if dirIn == r.dir {
 			env["NOTHING_OUTPUT"] = filepath.Join(r.dir, outputFile)
@@ -869,6 +879,7 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	}
 	l := &launch{ID: "nothing-" + in.Name + "-" + tk.name, Args: args, Image: tk.run.Image, Exec: tk.run.Exec != "", Env: env, Dir: r.dir,
 		Workdir: tk.run.Dir, User: tk.run.User, Stdout: tk.log, Stderr: tk.log, Cgroup: r.cg}
+	l.isolated = in.Spec.Tenant != ""
 	l.transfer = r.transfer
 	if l.transfer {
 		l.handoff = r.a.cfg.Handoff
@@ -880,7 +891,7 @@ func (r *runner) launchFor(in *spec.Instance, tk *task) (*launch, error) {
 	if t.Workspace != "" {
 		l.Workspace = r.workspace(t.Workspace)
 	}
-	if tk.rt.Name() != spec.RuntimeExec {
+	if tk.rt.Name() != spec.RuntimeExec && !l.isolated {
 		l.Mounts = append(l.Mounts, mount{Host: r.dir, Path: dirIn})
 		if t.Workspace != "" {
 			l.Mounts = append(l.Mounts, mount{Host: r.workspace(t.Workspace), Path: workspaceIn})

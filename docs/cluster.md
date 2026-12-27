@@ -23,7 +23,7 @@ ingress: {listen: ":8080"}
 | `gitRepositories` | TLS servers only: [Repository pins and approvals](#git-reconciliation) |
 | `trialSoak` | optional [supervisor slot observation period](#observe-an-empty-node-before-acceptance) before accepting a candidate |
 | `operatorRolesFile` | TLS servers only: [roles and live revocation](#operator-roles) for named grants |
-| `namespaces` | TLS servers only: [Service ownership, quotas, delegated scaling and updates](#service-namespaces) |
+| `namespaces` | TLS servers only: [Service ownership, quotas, isolation and delegation](#service-namespaces) |
 | `stageSigner` | TLS servers only: require a [signed package statement](workflows.md#require-a-signed-package-statement) for staging |
 | `workersFile` | TLS servers only: protected JSON map of static worker enrollments |
 | `workerNetwork` | TLS servers only: [network enrollment](#network-enrollment) with a common placement template instead of `workersFile` |
@@ -685,8 +685,9 @@ token for each reviewed step. `read/rotation/db` requires an observer token
 for [one version](cli.md#check-secret-rotation) of Secret/db. It doesn't
 allow reading the object. `admin/blue` requires a separate signed
 grant for `blue`, a configured namespace and `tuning.audit: true`.
-It permits repeated Service reads and applies, including arbitrary code
-that can use Secrets. Give it only to trusted administrators. No role
+It permits repeated reads and applies. Without [isolation](#isolated-namespaces),
+that includes arbitrary host code with access to Secrets. Trust those
+administrators like cluster operators. No role
 opens the web console. The cluster token, legacy run and scrape tokens,
 workers and backups keep their separate permissions.
 
@@ -750,9 +751,9 @@ still enforces the old policy, so pause writes and wait for all servers to
 agree before relying on the new limits or issuing credentials.
 
 Each Service name can belong to just one namespace, even after deletion and
-recreation. Names stay cluster-wide. Unlisted names have no quota. This
-isn't tenant isolation: it doesn't restrict reads, Jobs, node placement or
-whoever holds the cluster token from deploying under a different name.
+recreation. Names stay cluster-wide. Unlisted names have no quota. Without
+[isolation](#isolated-namespaces), this policy doesn't restrict Jobs, node
+placement or source references. The cluster token remains privileged.
 `scalers` lists names eligible for a [single scale grant](cli.md#delegate-one-scale).
 `deployers` lists names eligible for [one reviewed Service update](cli.md#delegate-one-service-update).
 Neither list grants the other action or limits the separate `admin/blue`
@@ -777,6 +778,69 @@ capacity between members. Deletes free quota once committed. The leader
 checks writes including Git sync, autoscaling and rollbacks. Leave room for
 the prior generation: a guard that can't restore it within quota ends
 `incomplete`.
+
+### Isolated namespaces
+
+Use `isolation` for a team running offline computations on its own Linux
+workers. Start with unused names and fresh [scoped workers](#scoped-workers).
+Give each a separate credential, CPU and memory cgroup controllers and
+`runtimes: [containerd]` on the host and in its static enrollment. No host
+volumes, workspace enrollment, handoff or shared hosts. Start the workers
+only after upgrading every server and installing identical policy:
+
+```yaml
+tuning: {audit: true}
+namespaces:
+  blue:
+    services: [blue]
+    maxReplicas: 2
+    maxCPU: 200
+    maxMemory: 128
+    isolation:
+      workers: [worker1]
+      images: [example.com/project/run@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
+      jobs: [blue-job]
+      secrets: [blue]
+      configs: [blue]
+```
+
+Replace the example digest in both files with an approved image. A cluster
+operator provisions the sources. Issue only an [admin/blue grant](cli.md#administer-one-namespace)
+to the team. For example, apply this with `nothing apply -n blue -f job.yaml`:
+
+```yaml
+kind: Job
+name: blue-job
+spec:
+  run:
+    image: example.com/project/run@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    runtime: containerd
+    user: "65532:65532"
+  resources: {cpu: 100, memory: 64, limit: {cpu: 100}}
+  env: {A: "${secret.blue.key}", B: "${config.blue.value}"}
+```
+
+- Workers, Jobs and sources are exclusive by kind and name. No other
+  workload can use those workers or reference those sources. The signing
+  Secret is never available. Treat all keys of each listed source as shared
+  with the whole team. Use single-line values in `env`, not command arguments.
+- Use the same template for a Service with fixed `replicas`. Jobs can set
+  `retries`, `backoff`, `deadline` and `cancel`. Each Job reserves one slot
+  and its resources until deleted by a cluster operator, even after exit.
+  Avoid Job names ending in a hyphen and digits: they're reserved for
+  generated Jobs. Both kinds require CPU of at least 10 millicores and
+  positive memory. Caps must equal reservations. Memory defaults to that cap.
+- Only `run` (image, runtime, user, optional in-container command, arguments
+  and environment), `env` and `resources` are available on the template.
+  No labels, ports, placement, host network, host mounts, `/nothing`, Job
+  output file, probes or sidecars. The supervisor refuses to start without
+  enforced CPU and memory limits. This is not a VM or a cap on total disk,
+  processes, API traffic or overlapping generations. See [security](../SECURITY.md).
+
+Policy changes do not migrate workloads. Revoke grants, stop and remove
+members and outstanding assignments, remove conflicting source references
+and retire the workers before reassigning names or changing boundaries.
+Never mix policies during active use, including recovery or downgrade.
 
 ## Servers
 

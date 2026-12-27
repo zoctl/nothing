@@ -123,7 +123,7 @@ func (v *View) resourcePair(s *spec.Service, copies map[string][]*spec.Instance,
 	var gain float64
 	for _, to := range targets {
 		n := v.Nodes[to]
-		if !v.moveHeartbeat(n) || v.Now.Sub(n.Status.Since) < moveSettle || len(copies[to]) > 0 && t.Placement.Spread == "node" {
+		if v.TenantWorkers[to] != v.TenantOwners[s.Ref()] || !v.moveHeartbeat(n) || v.Now.Sub(n.Status.Since) < moveSettle || len(copies[to]) > 0 && t.Placement.Spread == "node" {
 			continue
 		}
 		dst := on[to]

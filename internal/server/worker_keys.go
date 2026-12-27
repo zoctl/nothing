@@ -224,6 +224,7 @@ func (worker Worker) validAt(now time.Time) bool {
 // Read the key file once per placement pass, outside both locks. A rotation
 // must not borrow the old key's heartbeat, even on an unchanged Node.
 func (s *Server) workerGrants(v *ctrl.View) {
+	v.TenantOwners, v.TenantWorkers = s.tenants.owners, s.tenants.workers
 	if s.cfg.WorkerKeysFile == "" {
 		return
 	}
