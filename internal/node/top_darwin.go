@@ -7,12 +7,17 @@ import (
 	"time"
 )
 
+func hostMemory() uint64 {
+	if v, ok := sysctlBytes("hw.memsize", 8); ok {
+		return binary.LittleEndian.Uint64(v)
+	}
+	return 0
+}
+
 // host fills in the node's memory and load from sysctl and vm_stat; macOS
 // has no CPU counters without cgo, so processes adds up ps's %cpu.
 func host(u *Usage) {
-	if v, ok := sysctlBytes("hw.memsize", 8); ok {
-		u.MemTotal = binary.LittleEndian.Uint64(v)
-	}
+	u.MemTotal = hostMemory()
 	// struct loadavg { fixpt_t ldavg[3]; long fscale; }
 	if v, ok := sysctlBytes("vm.loadavg", 24); ok {
 		if scale := float64(binary.LittleEndian.Uint64(v[16:])); scale > 0 {

@@ -35,7 +35,8 @@ ingress: {listen: ":8080"}
 | `dataDir` | `/var/lib/nothing`: Raft's log and snapshots, instance directories |
 | `labels` | what placement selects on |
 | `volumes` | host volumes: name to path |
-| `cpu`, `memory` | millicores and MiB to offer; the whole machine when 0 |
+| `cpu`, `memory` | millicores and MiB to offer; zero detects logical CPUs and host RAM on Linux and macOS at startup. Unknown RAM remains unbounded. Set explicit offers for constrained hosts. |
+| `capacityCeilings` | Optional server map, e.g. `{node1: {cpu: 3000, memory: 6144}}`. Cap each unscoped node's offer on heartbeat, including unknown offers from older supervisors. Configure identically on every server. Scoped workers always use their enrollment instead. |
 | `disk`, `iops` | optional [storage offers](objects.md#resources) in MiB and operations per second. Default 0 for both, never auto-detected. |
 | `recoveryOnly` | reserve the whole node for [lost Service replicas](objects.md#recovery-nodes). Default `false`. Not available on scoped workers. |
 | `pressure` | optional Linux thresholds for [new assignments](objects.md#node-pressure), e.g. `{cpu: 80, memory: 10, io: 20, disk: 90}`. Omit a resource to skip sampling it. |
@@ -821,7 +822,10 @@ spec:
 ```
 
 - Workers, Jobs and sources are exclusive by kind and name. No other
-  workload can use those workers or reference those sources. The signing
+  workload can use those workers or reference those sources. Keep Route TLS,
+  Pool credentials and etcd users separate. Ordinary agent watches omit isolated
+  sources. Before enabling isolation remove old references, restart agents
+  and rotate any previously shared credentials. The signing
   Secret is never available. Treat all keys of each listed source as shared
   with the whole team. Use single-line values in `env`, not command arguments.
 - Use the same template for a Service with fixed `replicas`. Jobs can set

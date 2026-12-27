@@ -36,8 +36,8 @@ type Config struct {
 	Address        string // this agent's API, for logs
 	Labels         map[string]string
 	Volumes        map[string]string // name: path on this node
-	CPU            int               // millicores to offer; 0 for no limit
-	Memory         int               // MiB to offer; 0 for no limit
+	CPU            int               // millicores to offer; 0 for host capacity
+	Memory         int               // MiB to offer; 0 for host capacity
 	Disk           int32             // MiB offered to placement, not free space
 	IOPS           int32
 	RecoveryOnly   bool
@@ -199,6 +199,12 @@ func (w *Watch) Merge(had []*spec.Object) ([]*spec.Object, bool) {
 var checkHC = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func New(cfg Config) *Agent {
+	if cfg.CPU == 0 {
+		cfg.CPU = goruntime.NumCPU() * 1000
+	}
+	if cfg.Memory == 0 {
+		cfg.Memory = int(hostMemory() >> 20)
+	}
 	if cfg.HeartbeatEvery == 0 {
 		cfg.HeartbeatEvery = 10 * time.Second
 	}

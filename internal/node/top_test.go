@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestOfferedCapacity(t *testing.T) {
+	for _, cfg := range []Config{{}, {CPU: 125}, {Memory: 64}} {
+		a := New(cfg)
+		cpu, mem := cfg.CPU, cfg.Memory
+		if cpu == 0 {
+			cpu = runtime.NumCPU() * 1000
+		}
+		if mem == 0 {
+			mem = int(hostMemory() >> 20)
+		}
+		if a.cfg.CPU != cpu || a.cfg.Memory != mem || (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && mem <= 0 {
+			t.Fatalf("offered %d/%d want %d/%d", a.cfg.CPU, a.cfg.Memory, cpu, mem)
+		}
+	}
+}
+
 func TestParsePidStat(t *testing.T) {
 	// The command holds a space and a parenthesis.
 	line := "4242 (my (odd) cmd) S 1 4242 4242 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 3 0 12345 1000000 300 18446744073709551615"

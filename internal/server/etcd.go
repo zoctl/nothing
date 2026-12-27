@@ -307,6 +307,9 @@ func (g *gateway) userToken(user, password string) string {
 }
 
 func (g *gateway) users() (map[string]string, error) {
+	if g.s.tenants.reservedSecret(g.cfg.Users) {
+		return nil, fmt.Errorf("isolated Secret cannot authenticate etcd users")
+	}
 	o := g.s.store.Get(spec.KindSecret, g.cfg.Users)
 	if o == nil {
 		return nil, fmt.Errorf("secret %s for the etcd users isn't there", g.cfg.Users)

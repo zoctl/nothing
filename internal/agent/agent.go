@@ -49,27 +49,28 @@ type Config struct {
 	Servers []string `json:"servers"`
 	// Server makes this agent a server. One whose advertise address isn't
 	// in Servers joins the running cluster through them.
-	Server            bool                  `json:"server"`
-	Namespaces        server.Namespaces     `json:"namespaces,omitempty"`
-	OperatorRolesFile string                `json:"operatorRolesFile,omitempty"`
-	StageSigner       *server.StageSigner   `json:"stageSigner,omitempty"`
-	WorkersFile       string                `json:"workersFile,omitempty"`
-	WorkerNetwork     *server.WorkerNetwork `json:"workerNetwork,omitempty"`
-	WorkerKeysFile    string                `json:"workerKeysFile,omitempty"`
-	Workers           server.Workers        `json:"-"`
-	BackupTokenSHA256 string                `json:"backupTokenSHA256,omitempty"`
-	BackupKeysFile    string                `json:"backupKeysFile,omitempty"`
-	Token             string                `json:"token,omitempty"`
-	TokenFile         string                `json:"tokenFile,omitempty"`
-	TLS               *TLS                  `json:"tls,omitempty"`
-	Labels            map[string]string     `json:"labels,omitempty"`
-	Volumes           map[string]string     `json:"volumes,omitempty"`
-	CPU               int                   `json:"cpu,omitempty"`    // millicores to offer; all when 0
-	Memory            int                   `json:"memory,omitempty"` // MiB to offer; all when 0
-	Disk              int32                 `json:"disk,omitempty"`
-	IOPS              int32                 `json:"iops,omitempty"`
-	RecoveryOnly      bool                  `json:"recoveryOnly,omitempty"`
-	Pressure          map[string]int        `json:"pressure,omitempty"`
+	Server            bool                      `json:"server"`
+	CapacityCeilings  map[string]server.Ceiling `json:"capacityCeilings,omitempty"`
+	Namespaces        server.Namespaces         `json:"namespaces,omitempty"`
+	OperatorRolesFile string                    `json:"operatorRolesFile,omitempty"`
+	StageSigner       *server.StageSigner       `json:"stageSigner,omitempty"`
+	WorkersFile       string                    `json:"workersFile,omitempty"`
+	WorkerNetwork     *server.WorkerNetwork     `json:"workerNetwork,omitempty"`
+	WorkerKeysFile    string                    `json:"workerKeysFile,omitempty"`
+	Workers           server.Workers            `json:"-"`
+	BackupTokenSHA256 string                    `json:"backupTokenSHA256,omitempty"`
+	BackupKeysFile    string                    `json:"backupKeysFile,omitempty"`
+	Token             string                    `json:"token,omitempty"`
+	TokenFile         string                    `json:"tokenFile,omitempty"`
+	TLS               *TLS                      `json:"tls,omitempty"`
+	Labels            map[string]string         `json:"labels,omitempty"`
+	Volumes           map[string]string         `json:"volumes,omitempty"`
+	CPU               int                       `json:"cpu,omitempty"`    // millicores to offer; all when 0
+	Memory            int                       `json:"memory,omitempty"` // MiB to offer; all when 0
+	Disk              int32                     `json:"disk,omitempty"`
+	IOPS              int32                     `json:"iops,omitempty"`
+	RecoveryOnly      bool                      `json:"recoveryOnly,omitempty"`
+	Pressure          map[string]int            `json:"pressure,omitempty"`
 	// Cgroup is where instances' cgroups go on Linux, under cgroup v2's
 	// mount: /nothing when empty, off for none (and no limits).
 	Cgroup               string `json:"cgroup,omitempty"`
@@ -377,6 +378,11 @@ func (c *Config) fill() error {
 	}
 	if c.Token == "" {
 		return errors.New("token or tokenFile is required")
+	}
+	for name, limit := range c.CapacityCeilings {
+		if !c.Server || spec.ValidName(name, 63) != nil || limit.CPU < 1 || limit.Memory < 1 {
+			return errors.New("capacityCeilings needs a server, valid node names and positive cpu and memory")
+		}
 	}
 	if err := c.checkGitRepositories(); err != nil {
 		return err
@@ -771,6 +777,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		cfg := server.Config{
 			ID: c.Advertise, Peers: c.Servers, Dir: filepath.Join(c.DataDir, "raft"), Token: c.Token,
 			HTTP: hc, Scheme: c.scheme(), Logf: logf, Workers: c.Workers, WorkerKeysFile: c.WorkerKeysFile,
+			CapacityCeilings:  c.CapacityCeilings,
 			Namespaces:        c.Namespaces,
 			StageSigner:       c.StageSigner,
 			OperatorRolesFile: c.OperatorRolesFile,

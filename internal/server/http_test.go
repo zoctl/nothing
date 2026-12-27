@@ -765,3 +765,16 @@ func TestListFromWatchJSONIsTheList(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestCapacityCeiling(t *testing.T) {
+	for _, in := range []spec.NodeStatus{{}, {CPU: 2000, Memory: 4096}, {CPU: 1000, Memory: 128}} {
+		(Ceiling{CPU: 1000, Memory: 128}).bound(&in)
+		if in.CPU != 1000 || in.Memory != 128 {
+			t.Fatal(in)
+		}
+		(Ceiling{CPU: 2000, Memory: 256}).bound(&in)
+		if in.CPU != 1000 || in.Memory != 128 {
+			t.Fatal(in)
+		}
+	}
+}

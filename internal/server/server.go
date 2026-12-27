@@ -30,7 +30,24 @@ import (
 	"github.com/zoctl/nothing/internal/store"
 )
 
+// Ceiling lets a rolling control upgrade bound older supervisors that
+// still report zero (unknown). A smaller local offer always wins.
+type Ceiling struct {
+	CPU    int `json:"cpu"`
+	Memory int `json:"memory"`
+}
+
+func (c Ceiling) bound(s *spec.NodeStatus) {
+	if s.CPU == 0 || s.CPU > c.CPU {
+		s.CPU = c.CPU
+	}
+	if s.Memory == 0 || s.Memory > c.Memory {
+		s.Memory = c.Memory
+	}
+}
+
 type Config struct {
+	CapacityCeilings  map[string]Ceiling
 	ID                string   // this server's advertised host:port; its Raft ID
 	Peers             []string // every server's host:port, this one included
 	Dir               string   // Raft's directory

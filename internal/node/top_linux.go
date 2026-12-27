@@ -54,3 +54,9 @@ func processes() ([]proc, float64) {
 	}
 	return out, 0
 }
+
+func hostMemory() uint64 {
+	b, _ := os.ReadFile("/proc/meminfo")
+	total, _ := parseMeminfo(string(b))
+	return total
+}

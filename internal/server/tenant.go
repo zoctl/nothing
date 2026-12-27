@@ -144,6 +144,10 @@ func (p tenantPolicy) workload(o *spec.Object) bool {
 
 // All writers, including rollback and controller-created instances, pass
 // through the same admission check. Stops must still be possible.
+func (p tenantPolicy) reservedSecret(name string) bool {
+	return p.sources[spec.KindSecret+"/"+name] != ""
+}
+
 func (p tenantPolicy) check(b *store.Batch) error {
 	if len(p.owners) == 0 {
 		return nil
@@ -155,6 +159,12 @@ func (p tenantPolicy) check(b *store.Batch) error {
 		o := op.Object
 		var ok bool
 		switch o.Kind {
+		case spec.KindRoute:
+			var route spec.RouteSpec
+			ok = json.Unmarshal(o.Spec, &route) == nil && !p.reservedSecret(route.BackendTLS)
+		case spec.KindPool:
+			var pool spec.PoolSpec
+			ok = json.Unmarshal(o.Spec, &pool) == nil && (pool.AWS == nil || !p.reservedSecret(pool.AWS.Secret)) && (pool.GCP == nil || !p.reservedSecret(pool.GCP.Secret))
 		case spec.KindInstance:
 			in, err := spec.Decode[spec.InstanceSpec, spec.InstanceStatus](o)
 			ok = err == nil && (in.Spec.Desired == spec.DesiredStop || p.assignment(in))

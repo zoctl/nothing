@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -136,6 +137,21 @@ func TestTenantAPI(t *testing.T) {
 	t.Fatal("tenant instances not placed")
 }
 
+func TestInfrastructureSources(t *testing.T) {
+	p, err := tenantConfig().tenantPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, body string }{{"Route", `{"backendTLS":"blue"}`}, {"Pool", `{"aws":{"secret":"blue"}}`}, {"Pool", `{"gcp":{"secret":"blue"}}`}} {
+		for _, name := range []string{"blue", "external"} {
+			o := &spec.Object{Meta: spec.Meta{Kind: tc.kind, Name: "example"}, Spec: json.RawMessage(strings.ReplaceAll(tc.body, "blue", name))}
+			if e := p.check(&store.Batch{Ops: []store.Op{store.Put(o)}}); (e != nil) != (name == "blue") {
+				t.Errorf("%s %s: %v", tc.kind, name, e)
+			}
+		}
+	}
+}
+
 func TestTenantAssignment(t *testing.T) {
 	c := tenantConfig()
 	p, err := c.tenantPolicy()
@@ -163,5 +179,28 @@ func TestTenantAssignment(t *testing.T) {
 	}
 	if got := s.workerObjects("blue", ""); len(got) != 1 || got[0].Name != "i-0" {
 		t.Fatal("stale projection")
+	}
+}
+
+func TestTenantSourcesOffAgentWatch(t *testing.T) {
+	p, err := tenantConfig().tenantPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store.New(), tenants: p, watched: make(map[string]*watched)}
+	for _, name := range []string{"blue", "shared"} {
+		if err := guardWrite(s.store, store.Put(&spec.Object{Meta: spec.Meta{Kind: spec.KindConfig, Name: name}, Spec: json.RawMessage(`{"data":{"key":"value"}}`)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full, index := s.watchPart(spec.KindConfig)
+	for _, asked := range []uint64{0, 1} {
+		w := httptest.NewRecorder()
+		s.watchDelta(w, []string{spec.KindConfig}, asked, index)
+		for _, out := range []string{string(full), w.Body.String()} {
+			if strings.Contains(out, "blue") || !strings.Contains(out, "shared") {
+				t.Fatal(out)
+			}
+		}
 	}
 }

@@ -653,7 +653,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 			members[id] = true
 		}
 	}
-	if members == nil && kind != spec.KindSecret && len(sel) == 0 {
+	if members == nil && kind != spec.KindSecret && len(sel) == 0 && !(kind == spec.KindConfig && len(s.tenants.sources) > 0) {
 		// All of a kind, as a watch sends them: the JSON kept for the
 		// agents is the JSON of this list.
 		part, index := s.watchPart(kind)
@@ -907,6 +907,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			IdleUpgrade: hb.Status.IdleUpgrade,
 			FleetOnly:   hb.Status.FleetOnly,
 		}
+	} else if limit, ok := s.cfg.CapacityCeilings[name]; ok {
+		limit.bound(&hb.Status)
 	}
 	s.mu.Lock()
 	ended, gone := s.gone[name]
@@ -1081,6 +1083,9 @@ func (s *Server) watchDelta(w http.ResponseWriter, kinds []string, asked, index 
 	for _, kind := range kinds {
 		list, _ := s.store.List(kind, nil)
 		for _, o := range list {
+			if s.tenants.sources[o.Ref()] != "" {
+				continue
+			}
 			if o.Version > asked {
 				c := o
 				if kind == spec.KindSecret {
@@ -1175,6 +1180,9 @@ func (s *Server) watchPart(kind string) ([]byte, uint64) {
 		buf.Grow(len(had.json) + 512)
 	}
 	for _, o := range objs {
+		if s.tenants.sources[o.Ref()] != "" {
+			continue
+		}
 		stored := o
 		if had != nil {
 			if b, ok := had.each[o]; ok {

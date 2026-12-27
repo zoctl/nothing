@@ -64,6 +64,9 @@ func (s *Server) poolLoop() {
 
 func (s *Server) poolGroup(p *spec.Pool, groups map[string]*poolGroup) (cloud.Group, error) {
 	name := cmpOr(p.Spec.AWS != nil, func() string { return p.Spec.AWS.Secret }, func() string { return p.Spec.GCP.Secret })
+	if s.tenants.reservedSecret(name) {
+		return nil, fmt.Errorf("isolated Secret cannot authenticate a Pool")
+	}
 	o := s.store.Get(spec.KindSecret, name)
 	if o == nil {
 		return nil, fmt.Errorf("no secret %s", name)
