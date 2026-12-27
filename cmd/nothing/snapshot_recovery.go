@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -23,6 +26,7 @@ type recoveryOptions struct {
 	oldFile, newFile string
 	peers            files
 	omit             server.RecoveryOmissions
+	trialInput       io.Reader
 	replacementDrill bool
 }
 
@@ -39,13 +43,28 @@ func (r recoveryOptions) prepare(data []byte) (*store.Batch, error) {
 		}
 		seen[ip] = true
 	}
-	old, err := readSnapshotFile(r.oldFile, 4096, true)
-	if err != nil {
-		return nil, errors.New("need a private original cluster token file")
-	}
-	next, err := readSnapshotFile(r.newFile, 128, true)
-	if err != nil {
-		return nil, errors.New("need a private replacement token file from nothing token")
+	var old, next []byte
+	var err error
+	if r.trialInput != nil {
+		if !r.replacementDrill || r.oldFile != "" || r.newFile != "" {
+			return nil, errors.New("-trial-stdin requires drill -replacement without token files")
+		}
+		old, err = io.ReadAll(io.LimitReader(r.trialInput, 4097))
+		if err != nil || len(old) > 4096 {
+			return nil, errors.New("invalid original token input")
+		}
+		var b [32]byte
+		rand.Read(b[:])
+		next = []byte(hex.EncodeToString(b[:]))
+	} else {
+		old, err = readSnapshotFile(r.oldFile, 4096, true)
+		if err != nil {
+			return nil, errors.New("need a private original cluster token file")
+		}
+		next, err = readSnapshotFile(r.newFile, 128, true)
+		if err != nil {
+			return nil, errors.New("need a private replacement token file from nothing token")
+		}
 	}
 	st := store.New()
 	if err := st.Restore(data); err != nil {

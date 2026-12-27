@@ -126,6 +126,31 @@ func TestSnapshotReplacementDrill(t *testing.T) {
 	options := []string{"-old-token-file", oldFile, "-new-token-file", newFile,
 		"-peer", "10.1.0.1:4650", "-peer", "10.1.0.2:4650", "-peer", "10.1.0.3:4650"}
 	args := slices.Concat(base, []string{"-isolated", "-replacement"}, options)
+	runSnapshot(t, false, append(args, "-trial-stdin")...)
+	runSnapshot(t, false, append(base, "-isolated", "-trial-stdin")...)
+	t.Run("stdin", func(t *testing.T) {
+		trial := slices.Concat(base, []string{"-isolated", "-replacement", "-trial-stdin"}, options[4:])
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, err = w.WriteString(old + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		prev := os.Stdin
+		os.Stdin = r
+		defer func() { os.Stdin = prev }()
+		var report bytes.Buffer
+		if err := snapshotCmd(t.Context(), &report, append(trial, "-o", "json")); err != nil {
+			t.Fatal(err)
+		}
+		var got recoveryReport
+		if json.Unmarshal(report.Bytes(), &got) != nil || !got.ReplacementDrill || got.SeedWritten || got.SeedBootIndex <= got.RecoveredIndex || !got.SecretsTested || strings.Contains(report.String(), old) {
+			t.Fatal("bad stdin replacement trial")
+		}
+	})
 	runSnapshot(t, false, slices.Concat(base, []string{"-replacement"}, options)...)
 	runSnapshot(t, false, slices.Concat(base, []string{"-isolated"}, options)...)
 	runSnapshot(t, false, append(args, "-dir", filepath.Join(scratch, "seed"))...)

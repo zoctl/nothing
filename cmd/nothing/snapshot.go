@@ -30,7 +30,7 @@ const snapshotUsage = `usage:
   nothing snapshot verify -key-file KEY -in FILE
   nothing snapshot restore -key-file KEY -in FILE -isolated -dir NEW_DIR
   nothing snapshot drill -key-file KEY -in FILE -isolated [-max-duration DURATION] [-o json]
-      [-replacement -old-token-file OLD -new-token-file NEW -peer IP:PORT (repeat for 3 or 5 voters) [-omit-pools] [-omit-cluster-ca]]
+      [-replacement (-trial-stdin | -old-token-file OLD -new-token-file NEW) -peer IP:PORT (repeat for 3 or 5 voters) [-omit-pools] [-omit-cluster-ca]]
   nothing snapshot recover -key-file KEY -in FILE -isolated -dir NEW_DIR
       -old-token-file OLD -new-token-file NEW [-omit-pools] [-omit-cluster-ca]
       -peer IP:PORT (repeat for 3 or 5 voters) [-o json]
@@ -68,7 +68,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	key := fs.String("key-file", "", "")
 	in := fs.String("in", "", "")
 	var dest string
-	var isolated, online bool
+	var isolated, online, trialStdin bool
 	var recovery recoveryOptions
 	var format string
 	var limit time.Duration
@@ -89,6 +89,7 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 	case "drill":
 		fs.DurationVar(&limit, "max-duration", 0, "")
 		fs.BoolVar(&recovery.replacementDrill, "replacement", false, "")
+		fs.BoolVar(&trialStdin, "trial-stdin", false, "")
 	case "recover":
 		fs.StringVar(&dest, "dir", "", "")
 	case "restore":
@@ -103,10 +104,13 @@ func snapshotWithClient(ctx context.Context, out io.Writer, args []string, clien
 		return errors.New(snapshotUsage)
 	}
 	if op == "drill" && !recovery.replacementDrill &&
-		(recovery.oldFile != "" || recovery.newFile != "" || recovery.omit.Pools || recovery.omit.ClusterCA || len(recovery.peers) != 0) {
+		(trialStdin || recovery.oldFile != "" || recovery.newFile != "" || recovery.omit.Pools || recovery.omit.ClusterCA || len(recovery.peers) != 0) {
 		return errors.New("replacement options need drill -replacement")
 	}
 
+	if trialStdin {
+		recovery.trialInput = os.Stdin
+	}
 	aead, err := snapshotCipher(*key)
 	if err != nil {
 		return err

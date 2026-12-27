@@ -1857,7 +1857,12 @@ nothing snapshot drill -replacement -isolated -in backup.enc -key-file recovery.
   -peer 10.0.0.21:4650 -peer 10.0.0.22:4650 -peer 10.0.0.23:4650 -o json
 ```
 
-`-replacement` checks the token files and three or five voter addresses
+For a trial without token files, replace both token flags with `-trial-stdin`
+and pipe the original token from a trusted secret manager (4096 bytes maximum).
+The drill generates a disposable replacement in memory. `recover` doesn't
+accept this option. Temporary voter storage still needs an encrypted disk.
+
+`-replacement` checks the tokens and three or five voter addresses
 as `recover` does. It commits the recovery changes on the temporary voters,
 including Secret resealing and status resets. If the archive contains Pools,
 add `-omit-pools` to remove them from the copy. Use `-omit-cluster-ca` to
