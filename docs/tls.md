@@ -115,7 +115,8 @@ Both methods use the same safeguards:
 Don't give a scoped worker the cluster token for this. If you keep the CA
 key offline, keep using `request` and `sign`. If the old certificate
 expires, issue a new one manually. Renewal doesn't rotate the node key,
-renew the CA or manage public ingress certificates.
+renew the CA or contact a public issuer. For public ingress, use the
+supervisor's separate [ACME client](network.md#public-ingress-with-acme).
 
 ## Switch a running cluster
 

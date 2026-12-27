@@ -205,8 +205,61 @@ ingress:
 This requires cluster TLS without `plain` and a full node. It works with
 or without `tls.renew` on the API certificate.
 
-For public certificates use an external issuer or terminate TLS at a proxy.
-Ingress doesn't request certificates from a public CA or authenticate clients.
+### Public ingress with ACME
+
+A full node's supervisor can request and renew a public certificate for
+one DNS name. It answers the CA's `tls-alpn-01` challenge on the HTTPS
+listener. No port 80, DNS credentials, cluster signing key or separate
+ACME client are needed. Ingress doesn't authenticate clients.
+
+1. Review the CA's terms, including publication of the name in certificate
+   transparency logs. Check CAA permits that CA. Point all A and AAAA
+   records at this supervisor. Forward public TCP 443 to its listener,
+   without terminating TLS. A systemd socket must match `listen`.
+2. Create a dedicated directory owned by the supervisor, mode `0700`,
+   outside workload and cluster TLS directories. Keep it across upgrades.
+3. Replace `cert`, `key` and `renew` with `acme` in the managed config.
+   Use a lowercase ASCII DNS name, not an IP, wildcard or list. Set
+   `acceptTerms` only if you agree. For example, with Let's Encrypt:
+
+```yaml
+ingress:
+  listen: ":443"
+  tls:
+    acme:
+      host: web.example.com
+      directory: https://acme-v02.api.letsencrypt.org/directory
+      stateDir: /var/lib/nothing/edge
+      acceptTerms: true
+```
+
+4. Restart the supervisor. Check the `ingress ACME` log and test the
+   chain and name from outside with `openssl s_client -connect
+   web.example.com:443 -servername web.example.com -verify_hostname
+   web.example.com -verify_return_error`. Monitor expiry. The listener
+   refuses normal TLS until it has a verified certificate. Both SNI and
+   HTTP Host must match `host`. Check the Routes, including catchalls,
+   before making the name public. Routes and requests never trigger orders.
+
+Use a CA with same-origin HTTPS endpoints, ES256 accounts without external
+account binding and TLS-ALPN validation. Redirects aren't followed. To test
+with a staging CA, use its directory, a separate `stateDir` and `roots`
+(an absolute path to its PEM trust anchors for **issued certificates only**).
+The ACME API itself must have a system-trusted certificate. Omit `roots`
+for normal system trust. Never add staging roots to production clients.
+
+The supervisor locks `stateDir` and keeps the account key, leaf key and
+chain together in `acme.json` (`0600`). Don't share, print or commit it.
+Use a different directory if you change the host or CA. A valid cache works
+without contacting the CA until renewal is due. In the final third of the
+certificate's lifetime the supervisor orders a replacement with a fresh
+key, verifies the name, key, chain and expiry, and replaces the file by
+rename before switching new handshakes. A failed attempt leaves the old
+pair in use until expiry. Retries wait an hour or longer if the CA asks.
+
+For multiple ingress nodes behind one address, multiple names, or a proxy
+that terminates TLS, manage the certificate at the proxy or provision the
+[PEM files](#https-ingress) on each node. Challenges aren't replicated.
 
 ### Draining requests
 

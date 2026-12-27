@@ -27,6 +27,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/zoctl/nothing/internal/acme"
 	"github.com/zoctl/nothing/internal/api"
 	"github.com/zoctl/nothing/internal/dns"
 	"github.com/zoctl/nothing/internal/ingress"
@@ -232,8 +233,9 @@ type Listen struct {
 }
 
 type IngressTLS struct {
-	Cert  string         `json:"cert"`
-	Key   string         `json:"key"`
+	ACME  *acme.Config   `json:"acme,omitempty"`
+	Cert  string         `json:"cert,omitempty"`
+	Key   string         `json:"key,omitempty"`
 	Renew *RenewalPolicy `json:"renew,omitempty"`
 }
 
@@ -246,7 +248,14 @@ func (f *IngressTLS) UnmarshalJSON(b []byte) error {
 	if err := dec.Decode(&pair); err != nil {
 		return err
 	}
-	if !filepath.IsAbs(pair.Cert) || !filepath.IsAbs(pair.Key) || filepath.Clean(pair.Cert) == filepath.Clean(pair.Key) {
+	if pair.ACME != nil {
+		if pair.Cert != "" || pair.Key != "" || pair.Renew != nil {
+			return errors.New("ingress.tls.acme conflicts with cert, key and renew")
+		}
+		if err := pair.ACME.Validate(); err != nil {
+			return err
+		}
+	} else if !filepath.IsAbs(pair.Cert) || !filepath.IsAbs(pair.Key) || filepath.Clean(pair.Cert) == filepath.Clean(pair.Key) {
 		return errors.New("ingress.tls needs distinct absolute cert and key paths")
 	}
 	*f = IngressTLS(pair)
@@ -429,6 +438,9 @@ func (c *Config) fill() error {
 		if len(c.TCPRoutes) > 0 {
 			return errors.New("tcpRoutes not available on scoped workers")
 		}
+		if c.Ingress != nil && c.Ingress.TLS.ACME != nil {
+			return errors.New("ACME ingress unavailable on scoped workers")
+		}
 		// The packaged defaults enable both listeners. A scoped watch
 		// doesn't carry routing or service discovery data.
 		c.Ingress = nil
@@ -497,6 +509,20 @@ func (c *Config) fill() error {
 
 func (l *Listen) ingressServer(handler http.Handler) *http.Server {
 	s := &http.Server{Addr: cmp.Or(l.Listen, ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	if cfg := l.TLS.ACME; cfg != nil {
+		// SNI alone doesn't constrain HTTP/2 :authority or HTTP/1.1 Host.
+		s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := r.Host
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+			if !strings.EqualFold(host, cfg.Host) {
+				w.WriteHeader(http.StatusMisdirectedRequest)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
+	}
 	if l.H2C {
 		s.Protocols = new(http.Protocols)
 		s.Protocols.SetHTTP1(true)
@@ -716,8 +742,16 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		return err
 	}
 	var ingressTLS *tls.Config
+	var issuer *acme.Manager
 	if supervise && c.Ingress != nil {
-		if ingressTLS, err = c.Ingress.TLS.server(); err != nil {
+		if cfg := c.Ingress.TLS.ACME; cfg != nil {
+			issuer, err = acme.Open(*cfg)
+			if err != nil {
+				return fmt.Errorf("ingress ACME: %w", err)
+			}
+			defer issuer.Close()
+			ingressTLS = issuer.TLSConfig()
+		} else if ingressTLS, err = c.Ingress.TLS.server(); err != nil {
 			return fmt.Errorf("ingress: %w", err)
 		}
 	}
@@ -783,6 +817,11 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 	defer cancel()
 	errc := make(chan error, 4+len(c.TCPRoutes))
 	var ingressSrv *http.Server
+	ingressReady := make(chan struct{})
+	startIngress := func(ln net.Listener) {
+		go func() { errc <- serve(ingressSrv, ln, ingressTLS, false) }()
+		close(ingressReady)
+	}
 	var ag *node.Agent
 	var later []node.Runtime
 	var router *ingress.Router
@@ -880,7 +919,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 					go zone.Serve(ctx, activated.udp, activated.tcp)
 				}
 				if activated.ingress != nil {
-					go func() { errc <- serve(ingressSrv, activated.ingress, ingressTLS, false) }()
+					startIngress(activated.ingress)
 				}
 				logf("serving systemd DNS or ingress sockets after first watch")
 			})
@@ -958,7 +997,7 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 		if err != nil {
 			return err
 		}
-		go func() { errc <- serve(ingressSrv, il, ingressTLS, false) }()
+		startIngress(il)
 		logf("ingress on %s", listen)
 	}
 
@@ -981,13 +1020,23 @@ func servePart(ctx context.Context, c *Config, version, part string, acceptTrial
 			}
 		}
 	}
-	// Only control writes certificates, including for a split supervisor.
+	// Only control writes certificates signed by the cluster CA.
 	if control && c.hasRenewals() {
 		done := make(chan struct{})
 		go func() { defer close(done); c.renewCertificates(ctx, hc, logf) }()
 		defer func() { <-done }()
 	}
 	var controllers sync.WaitGroup
+	if issuer != nil {
+		// The supervisor owns the listener that answers TLS-ALPN challenges.
+		controllers.Go(func() {
+			select {
+			case <-ingressReady:
+				issuer.Run(ctx, logf)
+			case <-ctx.Done():
+			}
+		})
+	}
 	if srv != nil && len(c.Autoscalers) != 0 {
 		client := &api.Client{Addrs: []string{"https://" + c.Advertise}, HTTP: hc, Token: c.Token}
 		controllers.Go(func() { c.RunAutoscalers(ctx, client, c.Autoscalers, srv.Raft().ReadyTerm, logf) })

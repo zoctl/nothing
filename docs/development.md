@@ -202,6 +202,7 @@ gh attestation verify "$file" --hostname github.com --repo zoctl/nothing \
 | `internal/node` | the node agent: runtimes, files, fetches, probes, logs, usage |
 | `internal/dns` | the cluster zone |
 | `internal/ingress` | the HTTP router |
+| `internal/acme` | supervisor's ACME client, TLS-ALPN challenges and certificate cache |
 | `internal/agent` | the config and wiring them into one process |
 | `internal/e2e` | whole clusters in one process over an in-memory network |
 | `internal/testpipe` | buffered in-memory connections for agent and recovery tests |
