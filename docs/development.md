@@ -158,7 +158,9 @@ everything lock -upgrade
 
 ## Release provenance
 
-Run `make check` before pushing a new `v*` tag. The release workflow runs
+Run `make check`, create each new release tag with `git tag -s` and check
+it with `git verify-tag` before pushing. Never replace a published tag.
+Pushing a `v*` tag starts the release workflow. It runs
 checks on Linux (including macOS cross builds and `sh install_test.sh`),
 then `make release` with zgap. Before publishing, it signs GitHub build
 attestations for the binaries, both zgap packages and `checksums.txt` in
@@ -189,6 +191,23 @@ gh attestation verify "$file" --hostname github.com --repo zoctl/nothing \
   --cert-identity "https://github.com/zoctl/nothing/.github/workflows/release.yml@refs/tags/$tag" \
   --source-ref "refs/tags/$tag" --deny-self-hosted-runners
 ```
+
+### Verifying the published v0.4.0 tag
+
+`v0.4.0` was published without an embedded signature. The [detached SSH
+signature](v0.4.0.tag.sig) covers the exact annotated tag, including the
+commit it points to. It was signed after publication. `git verify-tag`
+won't find a detached signature. With an independently trusted public key
+under the principal `release` in an OpenSSH allowed signers file, run:
+
+```sh
+git cat-file tag refs/tags/v0.4.0 | ssh-keygen -Y verify -n git \
+  -I release -f "$ALLOWED_SIGNERS" -s docs/v0.4.0.tag.sig
+```
+
+Signed commit `4cf1f444afc86804c6142e0d729cf9eeaf564d65` records the tag
+object, source commit and SHA-256 of the published `checksums.txt`. Verify
+build provenance separately as above.
 
 ## Layout
 
