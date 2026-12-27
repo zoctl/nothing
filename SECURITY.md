@@ -11,6 +11,10 @@ one before anything is made public. Only the latest release is fixed.
 - The [operator UI](docs/web.md) grants the same control as the cluster
   token. Its Unix socket has no login of its own. Protect the socket,
   require authentication on every request and keep it off the public web.
+  With [draft PR submission](docs/web.md#submit-a-draft-from-the-console),
+  every console user can also open drafts from any pushed branch in the
+  configured repository. Protect the separate `nothing pr serve` socket
+  as that same authority. Keep the GitHub token out of the UI and agents.
 - [Permission checks](docs/api.md#check-permissions) over TLS let any
   bearer check its own scope on one server. The checks don't read objects
   or perform the operation. The limits below apply to the operations themselves.

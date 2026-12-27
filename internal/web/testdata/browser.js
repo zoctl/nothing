@@ -27,7 +27,8 @@
     "history?group=pressure&hours=1":{end:3600,step:30,window:300,series:{cpu:[{metric:{instance:"a"},values:[[3600,"3"]]}]}},
     "report/explain/Service/web":{nodes:[{node:"a",rank:1}]},
     "report/rotation/Secret/db":{version:"2",consumers:[{instance:"Instance/web-1",detail:"Earlier version"}]},
-    "git-drift":{gitset:"prod",commit:"abc",matching:0,differences:[{object:"Service/web",result:"Changed"}]},
+    "git-drift":{gitset:"prod",commit:"a".repeat(40),matching:0,differences:[{object:"Service/web",result:"Changed"}],
+      github:{repo:"org/deploy",base:"main",dir:"env"},canSubmit:true},
   };
   let failure;
   function fail(message) {
@@ -37,6 +38,10 @@
   window.onerror = (message) => fail(message);
   window.onunhandledrejection = (e) => fail(e.reason);
   window.fetch = async (path, options = {}) => {
+    if (path === "git-pr/preview" && options.method === "POST")
+      return Response.json({headSHA:"b".repeat(40),ticket:"once"});
+    if (path === "git-pr/submit" && options.method === "POST" && JSON.parse(options.body).ticket === "once")
+      return Response.json({number:42});
     if (path === "simulate" && options.method === "POST" && options.body === '{"worstDomain":"rack"}')
       return Response.json({domains:1,unlabeled:0,services:1,risks:[
         {object:"Raft",remaining:0,required:1},{object:"Service/web",remaining:0,required:1}]});
@@ -91,6 +96,14 @@
     await close();
     await open("git-drift");
     await expect("#fields", "Changed");
+    el("#topic").value = "work/web";
+    el("#topic").dispatchEvent(new Event("input"));
+    await expect("#buttons button", "Preview draft PR");
+    await click("#buttons button");
+    await expect("#fields", "Review work/web");
+    await expect("#buttons button", "Create draft PR");
+    await click("#buttons button");
+    await expect('#fields a[href="https://github.com/org/deploy/pull/42"]', "org/deploy #42");
     await close();
     await open("simulate");
     el("#loss-domain").value = "rack";

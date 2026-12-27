@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/zoctl/nothing/internal/web"
 	"testing"
 )
 
@@ -102,5 +104,55 @@ func TestDraftPR(t *testing.T) {
 	run(args, false)
 	if calls != 1 {
 		t.Fatal("followed redirect")
+	}
+
+	// Exercise the same approval through the private broker. Only it sees
+	// the token; neither the repository nor the base is client-selectable.
+	redirect = false
+	gotHead = head
+	writes, calls = 0, 0
+	broker := handlerTransport{prBroker(repo, "main", token, transport)}
+	for _, target := range []web.GitHubLinks{{Repo: "other/deploy", Base: "main"}, {Repo: repo, Base: "other"}} {
+		if _, err := prClient(broker, target)(t.Context(), base, topic, ""); err == nil || calls != 0 {
+			t.Fatal("broker accepted a different target")
+		}
+	}
+	draft := prClient(broker, web.GitHubLinks{Repo: repo, Base: "main"})
+	plan, err := draft(t.Context(), base, topic, "")
+	if err != nil || plan.Approval != p.Approval || plan.HeadSHA != head || calls != 2 || writes != 0 {
+		t.Fatal("broker preview differs from CLI")
+	}
+	head = changed
+	if _, err := draft(t.Context(), base, topic, plan.Approval); err == nil || writes != 0 {
+		t.Fatal("broker submitted a stale draft")
+	}
+	head = gotHead
+	if created, err := draft(t.Context(), base, topic, plan.Approval); err != nil || created.Number != 12 || writes != 1 {
+		t.Fatal("broker did not confirm draft")
+	}
+	gotHead = changed
+	if _, err := draft(t.Context(), base, topic, plan.Approval); err == nil || writes != 2 {
+		t.Fatal("broker confirmed a different draft or retried")
+	}
+}
+
+func TestGitPRFlags(t *testing.T) {
+	t.Setenv("NOTHING_GITHUB_PR_TOKEN", "github_pat_fixture")
+	t.Setenv("NOTHING_TOKEN", "fixture")
+	if err := dispatch(t.Context(), io.Discard, "web", nil); err == nil || !strings.Contains(err.Error(), "NOTHING_GITHUB_PR_TOKEN") {
+		t.Fatal("allowed PR token in web")
+	}
+	if err := dispatch(t.Context(), io.Discard, "pr", []string{"serve", "-socket", "/run/draft.sock", "-repo", "org/deploy", "-base", "main"}); err == nil || !strings.Contains(err.Error(), "without cluster") {
+		t.Fatal("allowed cluster token in pr serve")
+	}
+	t.Setenv("NOTHING_GITHUB_PR_TOKEN", "")
+	for _, args := range [][]string{
+		{"-git-pr-socket", "/run/draft.sock"},
+		{"-git-pr-socket", "relative", "-git-repo", "/repo", "-git-dir", "env", "-git-set", "prod", "-git-github", "org/deploy:main"},
+		{"-git-pr-socket", "/run/draft.sock", "-git-remote", "https://github.com/org/deploy.git", "-git-branch", "other", "-git-dir", "env", "-git-set", "prod", "-git-github", "org/deploy:main"},
+	} {
+		if err := dispatch(t.Context(), io.Discard, "web", args); err == nil || !strings.Contains(err.Error(), "-git-pr-socket") {
+			t.Fatal("accepted bad PR socket configuration")
+		}
 	}
 }

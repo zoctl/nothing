@@ -39,12 +39,20 @@ func Serve(ctx context.Context, c *api.Client, socket, origin string, sources So
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || origin != "https://"+u.Host || !filepath.IsAbs(socket) || c.Token == "" || len(c.Addrs) == 0 {
 		return errors.New("web requires -origin https://HOST, -socket /absolute/path and cluster credentials")
 	}
-	dir, err := os.Stat(filepath.Dir(socket))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0027 != 0 {
-		return errors.New("web requires a private socket directory (0750 or stricter)")
-	}
 	// Don't follow a redirect with cluster credentials. The API forwards writes itself.
 	c.HTTP.CheckRedirect = noRedirect
+	return ServePrivate(ctx, socket, handler(c, origin, sources))
+}
+
+// ServePrivate listens only on a Unix socket in the service's private directory.
+func ServePrivate(ctx context.Context, socket string, h http.Handler) error {
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket {
+		return errors.New("expected an absolute socket path")
+	}
+	dir, err := os.Stat(filepath.Dir(socket))
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0027 != 0 {
+		return errors.New("expected a private socket directory (0750 or stricter)")
+	}
 	l, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -53,7 +61,7 @@ func Serve(ctx context.Context, c *api.Client, socket, origin string, sources So
 	if err = os.Chmod(socket, 0660); err != nil {
 		return err
 	}
-	s := &http.Server{Handler: handler(c, origin, sources), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute}
+	s := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { s.Close() })
 	defer stop()
 	if err = s.Serve(l); errors.Is(err, http.ErrServerClosed) {
@@ -136,7 +144,7 @@ func handler(c *api.Client, origin string, sources Sources) http.Handler {
 		respond(w, out, nil)
 	})
 	if sources.Git != nil {
-		m.HandleFunc("GET /git-drift", gitDrift(c, sources.Git))
+		registerGit(m, c, sources.Git)
 	}
 	m.HandleFunc("GET /report/{cmd}", report(c))
 	m.HandleFunc("GET /report/{cmd}/{kind}/{name}", report(c))

@@ -365,7 +365,7 @@ moved or the read failed, refresh to retry. There's no cached fallback.
 Open Git drift on Overview or an object in the set. With either source,
 the console lists Services, Routes, Configs, Schedules and Workflows on one
 server that reports startup catch-up. The browser can't choose a source,
-branch, directory or set. Only one comparison runs at a time. No periodic
+base branch, directory or set. Only one comparison runs at a time. No periodic
 Git reads, working tree changes, dry applies or cluster writes.
 
 - Changed lists field paths only by default. Labels, maps and lists each
@@ -400,7 +400,7 @@ live state and the console still has cluster root access.
 
 1. Open Git drift. View manifests links to `-git-dir` at the exact commit
    compared. Make sure the source matches that GitHub repository and the
-   commit is available there. The console doesn't check either.
+   commit is available there. Links alone don't check either.
 2. Edit in Git and push a topic branch to the same repository. Use simple
    branch names like `deploy/web-2` (letters, digits, `_`, `-`, `.`, `/`).
 3. Enter the pushed branch in the report. Compare opens GitHub in a new
@@ -416,6 +416,47 @@ The links use your browser's GitHub session. No GitHub credential goes
 in the console. The URLs contain the repository and either the commit and
 manifest directory or the two branches. The console doesn't send cluster
 objects or the referring page URL to GitHub.
+
+### Submit a draft from the console
+
+To add a Create draft PR button, run a separate `nothing pr serve` process
+as a dedicated user with no cluster access. Give only that process
+`NOTHING_GITHUB_PR_TOKEN` as for [nothing pr](cli.md#open-a-draft-pr):
+Contents read and Pull requests write for one repository. Use a private
+runtime directory owned by that user (0750), umask 0077 and a primary
+group shared only with the UI user. The socket is 0660. Never proxy it.
+Anyone who can connect can open drafts. Keep the UI and broker off
+untrusted workers. Review what opening a draft can trigger in your CI.
+
+```sh
+# Broker service
+nothing pr serve -socket /run/drafts/pr.sock -repo example/deploy -base main
+
+# UI service, without the GitHub token
+nothing web -socket /run/operator/ui.sock -origin https://ops.example.com \
+  -git-repo /srv/deploy -git-dir manifests -git-set prod \
+  -git-github example/deploy:main -git-pr-socket /run/drafts/pr.sock
+```
+
+The repository and base must match on both sides. A remote Git source
+must use the same base branch. This covers the entire PR, not just files
+under `-git-dir`. Only enable it if all operators may open drafts from
+any pushed branch in the repository.
+
+1. Open Git drift and enter the pushed branch. Choose Preview draft PR.
+   The broker checks the GitHub base against the compared commit and
+   reads the topic tip. No write yet.
+2. Check the title, repository, branches, both commits and the linked
+   diff. Choose Create draft PR within five minutes. Keep the requests on
+   one UI process. It holds one pending preview in memory. Another preview,
+   a failed comparison, a new base or a restart invalidates it.
+3. The broker checks both tips again before submitting and verifies the
+   returned draft. Follow the link and check the final diff. A push can
+   race creation. On any submission error, check GitHub before retrying.
+   Each submission spends the preview even if the reply is lost.
+
+This doesn't push, merge, approve a Repository revision or run sync.
+Omit `-git-pr-socket` to keep links and the standalone CLI only.
 
 ## Deployment timeline
 

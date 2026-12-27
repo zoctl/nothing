@@ -922,6 +922,10 @@ the resulting tips and reports a mismatch, but the draft can still exist.
 Inspect GitHub before retrying. Protect both branches and review the final
 diff before merging. No merge, push, cluster write or sync runs here.
 
+For [submission from Git drift](web.md#submit-a-draft-from-the-console),
+`nothing pr serve -socket PATH -repo OWNER/REPO -base BRANCH` runs the same
+checks behind a private Unix socket. Only that process gets the PR token.
+
 ## Guard a rollout
 
 After applying a fixed-replica Service, run `nothing guard -generation 4 web`

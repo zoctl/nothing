@@ -14,7 +14,8 @@ import (
 	"strings"
 )
 
-const prUsage = "nothing pr -repo OWNER/REPO -base BRANCH -at COMMIT -head TOPIC [-approve DIGEST]"
+const prServeUsage = "nothing pr serve -socket PATH -repo OWNER/REPO -base BRANCH"
+const prUsage = "nothing pr -repo OWNER/REPO -base BRANCH -at COMMIT -head TOPIC [-approve DIGEST]\n  " + prServeUsage
 
 type draftPR struct {
 	Base  string `json:"base"`
@@ -32,6 +33,9 @@ type prPlan struct {
 }
 
 func prCmd(ctx context.Context, out io.Writer, args []string, transport http.RoundTripper) error {
+	if len(args) > 0 && args[0] == "serve" {
+		return servePR(ctx, out, args[1:], transport)
+	}
 	var p prPlan
 	fs := flag.NewFlagSet("pr", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -50,16 +54,53 @@ func prCmd(ctx context.Context, out io.Writer, args []string, transport http.Rou
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err = fmt.Fprintln(out, prUsage)
 		return err
-	} else if err != nil || fs.NArg() != 0 || !hookRepo.MatchString(p.Repo) || strings.HasSuffix(p.Repo, "/.") || strings.HasSuffix(p.Repo, "/..") ||
-		!gitBranch(p.Request.Base) || !gitBranch(p.Request.Head) || p.Request.Base == p.Request.Head ||
-		!hookSHA.MatchString(p.BaseSHA) || strings.Trim(p.BaseSHA, "0") == "" {
+	} else if err != nil || fs.NArg() != 0 || !p.valid() {
 		return errors.New("usage: " + prUsage)
 	}
+	token, err := prToken()
+	if err != nil {
+		return err
+	}
+	number, err := p.run(ctx, token, approval, transport)
+	if err != nil {
+		return err
+	}
+	if approval == "" {
+		return printJSON(out, p)
+	}
+	_, err = fmt.Fprintf(out, "https://github.com/%s/pull/%d\n", p.Repo, number)
+	return err
+}
+
+func validPRTarget(repo, base string) bool {
+	return hookRepo.MatchString(repo) && !strings.HasSuffix(repo, "/.") && !strings.HasSuffix(repo, "/..") && gitBranch(base)
+}
+
+func (p prPlan) valid() bool {
+	return validPRTarget(p.Repo, p.Request.Base) && gitBranch(p.Request.Head) && p.Request.Base != p.Request.Head &&
+		hookSHA.MatchString(p.BaseSHA) && strings.Trim(p.BaseSHA, "0") != ""
+}
+
+func prToken() (string, error) {
 	token := os.Getenv("NOTHING_GITHUB_PR_TOKEN")
 	if !(strings.HasPrefix(token, "github_pat_") || strings.HasPrefix(token, "ghs_")) || strings.ContainsAny(token, " \r\n\t") ||
 		os.Getenv("NOTHING_GITHUB_STATUS_TOKEN") != "" || hasClusterOrHookCredentials() {
-		return errors.New("set NOTHING_GITHUB_PR_TOKEN without cluster, hook or status credentials")
+		return "", errors.New("set NOTHING_GITHUB_PR_TOKEN without cluster, hook or status credentials")
 	}
+	return token, nil
+}
+
+func (p *prPlan) seal() {
+	p.Request.Title = "Review " + p.Request.Head
+	p.Request.Draft = true
+	p.Approval = ""
+	data, _ := json.Marshal(p)
+	p.Approval = fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// Re-read both tips even on approval. The CLI and the socket broker use
+// the same plan and send exactly one POST, never a retry.
+func (p *prPlan) run(ctx context.Context, token, approval string, transport http.RoundTripper) (int, error) {
 	client := githubClient(transport)
 	request := func(path string, body []byte, result any) error {
 		method, code := http.MethodGet, http.StatusOK
@@ -95,30 +136,27 @@ func prCmd(ctx context.Context, out io.Writer, args []string, transport http.Rou
 			Object struct{ Type, SHA string }
 		}
 		if err := request("/git/ref/heads/"+branch, nil, &ref); err != nil {
-			return err
+			return 0, err
 		}
 		if ref.Ref != "refs/heads/"+branch || ref.Object.Type != "commit" || !hookSHA.MatchString(ref.Object.SHA) || strings.Trim(ref.Object.SHA, "0") == "" {
-			return errors.New("unexpected GitHub branch reply")
+			return 0, errors.New("unexpected GitHub branch reply")
 		}
 		if i == 0 && ref.Object.SHA != p.BaseSHA {
-			return errors.New("base branch changed; refresh the checkout and review drift again")
+			return 0, errors.New("base branch changed; refresh the checkout and review drift again")
 		}
 		if i == 1 {
 			p.HeadSHA = ref.Object.SHA
 		}
 	}
 	if p.HeadSHA == p.BaseSHA {
-		return errors.New("branches have the same tip")
+		return 0, errors.New("branches have the same tip")
 	}
-	p.Request.Title = "Review " + p.Request.Head
-	p.Request.Draft = true
-	data, _ := json.Marshal(p)
-	p.Approval = fmt.Sprintf("%x", sha256.Sum256(data))
+	p.seal()
 	if approval == "" {
-		return printJSON(out, p)
+		return 0, nil
 	}
 	if approval != p.Approval {
-		return errors.New("approval does not match this draft and both branch tips")
+		return 0, errors.New("approval does not match this draft and both branch tips")
 	}
 	// GitHub takes branch names, not expected tips. Check the response too:
 	// a concurrent push may have changed what the draft contains.
@@ -136,13 +174,12 @@ func prCmd(ctx context.Context, out io.Writer, args []string, transport http.Rou
 	}
 	body, _ := json.Marshal(p.Request)
 	if err := request("/pulls", body, &got); err != nil {
-		return fmt.Errorf("%w; check GitHub before retrying", err)
+		return 0, fmt.Errorf("%w; check GitHub before retrying", err)
 	}
 	if got.Number <= 0 || !got.Draft || got.State != "open" || got.Base.Ref != p.Request.Base || got.Head.Ref != p.Request.Head ||
 		got.Base.SHA != p.BaseSHA || got.Head.SHA != p.HeadSHA ||
 		!strings.EqualFold(got.Base.Repo.FullName, p.Repo) || !strings.EqualFold(got.Head.Repo.FullName, p.Repo) {
-		return errors.New("draft may differ from approval; check GitHub before retrying")
+		return 0, errors.New("draft may differ from approval; check GitHub before retrying")
 	}
-	_, err := fmt.Fprintf(out, "https://github.com/%s/pull/%d\n", p.Repo, got.Number)
-	return err
+	return got.Number, nil
 }

@@ -26,6 +26,7 @@ type GitSource struct {
 	ShowValues bool
 	GitHub     *GitHubLinks
 	Read       func(context.Context) (string, []*spec.Object, error)
+	Draft      DraftFunc
 }
 
 // GitHubLinks contains only public URL components, never the local checkout path.
@@ -37,6 +38,7 @@ type GitHubLinks struct {
 
 type gitComparison struct {
 	GitHub      *GitHubLinks    `json:"github,omitempty"`
+	CanSubmit   bool            `json:"canSubmit,omitempty"`
 	Set         string          `json:"gitset"`
 	Commit      string          `json:"commit"`
 	Time        time.Time       `json:"time"`
@@ -52,10 +54,22 @@ type gitDifference struct {
 	Fields   []string `json:"fields,omitempty"`
 }
 
-func gitDrift(c *api.Client, source *GitSource) http.HandlerFunc {
-	// A comparison can start a Git process per manifest. Don't queue them.
+func registerGit(m *http.ServeMux, c *api.Client, source *GitSource) {
+	// Serialize comparisons and approvals so a new base invalidates old previews.
 	var busy sync.Mutex
-	return func(w http.ResponseWriter, r *http.Request) {
+	var review prReview
+	enabled := source.GitHub != nil && source.Draft != nil
+	if enabled {
+		m.HandleFunc("POST /git-pr/{step}", func(w http.ResponseWriter, r *http.Request) {
+			if !busy.TryLock() {
+				http.Error(w, "Git operation already running", http.StatusTooManyRequests)
+				return
+			}
+			defer busy.Unlock()
+			review.handle(w, r, source)
+		})
+	}
+	m.HandleFunc("GET /git-drift", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			http.Error(w, "Git drift takes no arguments", http.StatusBadRequest)
 			return
@@ -66,8 +80,18 @@ func gitDrift(c *api.Client, source *GitSource) http.HandlerFunc {
 		}
 		defer busy.Unlock()
 		data, err := source.compare(r.Context(), c)
+		if enabled {
+			if err != nil || len(data.Commit) != 40 {
+				review = prReview{}
+			} else {
+				data.CanSubmit = true
+				if review.commit != data.Commit {
+					review = prReview{commit: data.Commit}
+				}
+			}
+		}
 		respond(w, data, err)
-	}
+	})
 }
 
 func (s *GitSource) compare(ctx context.Context, c *api.Client) (*gitComparison, error) {

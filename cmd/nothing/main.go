@@ -80,7 +80,7 @@ const usage = `nothing: one binary that runs services, jobs and workflows across
                                          hops between them, j k scroll, q quits)
   nothing web -socket PATH -origin URL [-metrics URL] [-audit]
               [(-git-repo PATH | -git-remote URL -git-branch NAME) -git-dir DIR -git-set NAME
-               [-git-values] [-git-github OWNER/REPO:BASE]]
+               [-git-values] [-git-github OWNER/REPO:BASE [-git-pr-socket PATH]]]
               [` + monitorUsage + `]
                                          private browser UI
   ` + artifactUsage + `
@@ -367,12 +367,23 @@ func dispatch(ctx context.Context, out io.Writer, cmd string, args []string) err
 		set := fs.String("git-set", "", "gitset label to compare")
 		values := fs.Bool("git-values", false, "show live and Git values for selected policy fields")
 		github := fs.String("git-github", "", "offer GitHub PRs instead of live edits (OWNER/REPO:BASE)")
+		prSocket := fs.String("git-pr-socket", "", "private nothing pr serve socket for draft submission")
 		if len(parse(fs, args)) != 0 {
 			return errors.New("web takes flags only")
 		}
 		git, err := webGit(*repo, *remote, *branch, *dir, *set, *github)
 		if err != nil {
 			return err
+		}
+		if os.Getenv("NOTHING_GITHUB_PR_TOKEN") != "" {
+			return errors.New("keep NOTHING_GITHUB_PR_TOKEN out of web; use nothing pr serve separately")
+		}
+		if *prSocket != "" {
+			if git == nil || git.GitHub == nil || !filepath.IsAbs(*prSocket) || filepath.Clean(*prSocket) != *prSocket ||
+				*prSocket == *socket || *branch != "" && *branch != git.GitHub.Base {
+				return errors.New("-git-pr-socket needs a separate absolute socket and -git-github with a matching base branch")
+			}
+			git.Draft = prClient(prTransport(*prSocket), *git.GitHub)
 		}
 		if *values {
 			if git == nil {
@@ -580,8 +591,7 @@ func webGit(repo, remote, branch, dir, set, github string) (*web.GitSource, erro
 	var links *web.GitHubLinks
 	if github != "" {
 		project, base, _ := strings.Cut(github, ":")
-		if !hookRepo.MatchString(project) || strings.HasSuffix(project, "/.") || strings.HasSuffix(project, "/..") ||
-			!gitBranch(base) {
+		if !validPRTarget(project, base) {
 			return nil, errors.New("-git-github requires OWNER/REPO:BASE with a simple branch name")
 		}
 		links = &web.GitHubLinks{Repo: project, Base: base, Dir: dir}

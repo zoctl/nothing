@@ -1302,12 +1302,12 @@ function dependenciesView(r) {
 function githubLink(repo, path, label) {
   return `<a class="pill" target="_blank" rel="noopener noreferrer" href="https://github.com/${esc(repo)}/${esc(path)}">${esc(label)}</a>`;
 }
-function proposalView({ github, commit }) {
+function proposalView({ github, commit, canSubmit }) {
   if (!github) return "";
   const { repo, dir, base } = github;
   return `<section><h2>Propose a change in ${esc(repo)}</h2>` +
     githubLink(repo, `tree/${commit}/${dir}`, "View manifests at HEAD on GitHub") +
-    `<p>Push your change to a branch in this repository. Compare against ${esc(base)} and confirm the PR on GitHub. Branch tips may differ from this checkout.</p>` +
+    `<p>Push your change to a branch in this repository. Compare against ${esc(base)}${canSubmit ? " or preview a draft here" : " and confirm the PR on GitHub"}. Branch tips may differ from this checkout.</p>` +
     '<label>Pushed branch <input id="topic" autocomplete="off" spellcheck="false" maxlength="256"></label>' +
     '<div id="compare" role="status"></div></section>';
 }
@@ -1321,6 +1321,48 @@ function proposalLink({ repo, base }, topic, commit) {
   if (!/^[0-9a-f]{40}$/.test(commit)) return link;
   return link + `<p>Or preview a draft PR on a separate machine with GitHub access. The base must still match this checkout.</p>` +
     `<code>nothing pr -repo ${esc(repo)} -base ${esc(base)} -at ${commit} -head ${esc(topic)}</code>`;
+}
+function bindProposal({ github, commit, canSubmit }) {
+  if (!github) return;
+  const input = $("#topic"), result = $("#compare");
+  let preview;
+  input.oninput = () => {
+    result.innerHTML = proposalLink(github, input.value, commit);
+    if (preview) preview.disabled = !result.querySelector("a");
+  };
+  if (!canSubmit) return;
+  const { repo, base } = github;
+  preview = button("Preview draft PR", async (id) => {
+    const topic = input.value;
+    input.disabled = true;
+    let plan;
+    try {
+      plan = await api("git-pr/preview", { commit, topic });
+    } finally {
+      input.disabled = false;
+    }
+    if (id !== revision || topic !== input.value) return;
+    modal("Review draft PR", `<h2>Review ${esc(topic)}</h2>` +
+      `<p>${esc(repo)} · draft only</p>` +
+      `<p>Base: ${esc(base)} <code>${esc(commit)}</code></p>` +
+      `<p>Head: ${esc(topic)} <code>${esc(plan.headSHA)}</code></p>` +
+      githubLink(repo, `compare/${commit}...${plan.headSHA}`, "Review this exact diff on GitHub") +
+      "<p>Review the diff before submitting. Branches can move. This opens a draft, not a merge or sync.</p>");
+    button("Create draft PR", async () => {
+      modal("Creating draft PR", "Check GitHub before retrying if this is interrupted.");
+      const pending = revision;
+      try {
+        const { number } = await api("git-pr/submit", { commit, topic, ticket: plan.ticket });
+        if (revision === pending)
+          modal("Draft PR created", githubLink(repo, `pull/${number}`, `${repo} #${number}`));
+      } catch (e) {
+        if (revision === pending)
+          modal("Draft not confirmed", `<p>${esc(e.message)}</p>Check GitHub before retrying.`);
+      }
+    });
+    button("Back to drift", () => action("git-drift"));
+  });
+  preview.disabled = true;
 }
 function driftView(r) {
   return (
@@ -1510,11 +1552,7 @@ async function revisions(o) {
 }
 async function action(a) {
   if (a === "simulate") return simulator();
-  if (a === "git-drift") return showReport("Git drift", "git-drift", driftView, (data) => {
-    if (!data.github) return;
-    const input = $("#topic"), result = $("#compare");
-    input.oninput = () => { result.innerHTML = proposalLink(data.github, input.value, data.commit); };
-  });
+  if (a === "git-drift") return showReport("Git drift", "git-drift", driftView, bindProposal);
   if (a === "capacity") return showReport("Capacity", "report/capacity", capacityView);
   if (a === "why-pending") return showReport("Pending work", "report/why-pending", pendingView);
   const o = obj();
