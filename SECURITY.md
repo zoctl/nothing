@@ -109,6 +109,10 @@ one before anything is made public. Only the latest release is fixed.
   [Worker provisioning](docs/cli.md#provision-a-disposable-worker) runs a
   local hook as the operator. Trust it like the cluster administrator.
   Never take the hook, its paths or its configuration from the build.
+- [Remote execution](docs/ci-distributed.md) has its own trust boundary.
+  Writers can run code on workers and populate the shared cache. Workers
+  see inputs and can supply false results. Use separate TLS identities,
+  trusted builds only and no signing credentials on these accounts.
 - Without top-level `tls`, the cluster API uses plain HTTP, with the
   token in every request ([TLS](docs/tls.md)).
 - [Automatic renewal](docs/tls.md#scheduled-renewal) needs the CA key in

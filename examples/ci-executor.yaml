@@ -1,0 +1,61 @@
+# Trusted actions only. See docs/ci-distributed.md for the TLS identities.
+kind: Service
+name: ev-server
+spec:
+  placement: {nodes: {name: build1}}
+  rollout: {surge: 0, unavailable: 1}
+  ports: ["grpc:8980"]
+  run:
+    user: ev-server
+    exec: /usr/local/bin/everything serve
+    args:
+      - -listen=${node.ip}:${port.grpc}
+      - -dir=/var/cache/ev-server
+      - -size=512M
+      - -age=7d
+      - -users=/var/lib/ev-build/users
+      - -tls-cert=/var/lib/ev-build/server.pem
+      - -tls-key=/var/lib/ev-build/server.key
+      - -tls-client-ca=/var/lib/ev-build/clients.pem
+  ready: {tcp: true, port: grpc, every: 30s}
+  resources: {cpu: 150, memory: 256, limit: {cpu: 750, memory: 512}}
+---
+kind: Service
+name: ev-build
+spec:
+  placement: {nodes: {name: build1}}
+  rollout: {surge: 0, unavailable: 1}
+  run:
+    user: ev-worker
+    exec: /usr/local/bin/everything worker
+    args:
+      - -j=1
+      - -timeout=10m
+      - -platform=lane=build
+      - -dir=/var/cache/ev-worker
+      - -size=512M
+      - -ca=/var/lib/ev-build/server.pem
+      - -cert=/var/lib/ev-build/worker.pem
+      - -key=/var/lib/ev-build/worker.key
+      - grpcs://192.168.10.10:8980
+  resources: {cpu: 250, memory: 512, limit: {cpu: 1000, memory: 1024}}
+---
+kind: Service
+name: ev-test
+spec:
+  placement: {nodes: {name: build2}}
+  rollout: {surge: 0, unavailable: 1}
+  run:
+    user: ev-worker
+    exec: /usr/local/bin/everything worker
+    args:
+      - -j=1
+      - -timeout=10m
+      - -platform=lane=test
+      - -dir=/var/cache/ev-worker
+      - -size=512M
+      - -ca=/var/lib/ev-build/server.pem
+      - -cert=/var/lib/ev-build/worker.pem
+      - -key=/var/lib/ev-build/worker.key
+      - grpcs://192.168.10.10:8980
+  resources: {cpu: 250, memory: 512, limit: {cpu: 1000, memory: 1024}}

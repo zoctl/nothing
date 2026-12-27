@@ -1,0 +1,50 @@
+# Exercise both execution lanes and a cache hit without a Git mirror.
+kind: Workflow
+name: ci-remote-check
+spec:
+  deadline: 3m
+  jobs:
+    check:
+      placement: {nodes: {name: build1}}
+      retries: 0
+      resources: {cpu: 100, memory: 128, limit: {cpu: 500, memory: 256}}
+      run:
+        user: ev-client
+        env:
+          EVERYTHING_REMOTE_CA: /var/lib/ev-build/server.pem
+          EVERYTHING_REMOTE_CERT: /var/lib/ev-build/client.pem
+          EVERYTHING_REMOTE_KEY: /var/lib/ev-build/client.key
+        exec: sh -eu -c
+        args:
+          - |
+            umask 077
+            export HOME="$NOTHING_DIR"
+            mkdir src
+            cd src
+            : >everything.hcl
+            cat >BUILD.hcl <<'EOF'
+            genrule "app" {
+              srcs = ["input"]
+              outs = ["app"]
+              cmd = "cat input input > app"
+              platform = { lane = "build" }
+            }
+            test "check" {
+              srcs = [":app", "input"]
+              cmd = "cat input input | cmp - app"
+              platform = { lane = "test" }
+            }
+            EOF
+            # Force a miss even after restoring a snapshot with old run IDs.
+            dd if=/dev/urandom of=input bs=32 count=1 2>/dev/null
+            test "$(wc -c <input)" -eq 32
+            for pass in cold warm; do
+              export EVERYTHING_CACHE="$NOTHING_DIR/$pass"
+              /usr/local/bin/everything test -remote-exec grpcs://192.168.10.10:8980 //... >"../$pass".log 2>&1 || { cat "../$pass".log; exit 1; }
+              cat "../$pass".log
+            done
+            grep -Eq '^built +//:app .* remote$' ../cold.log
+            grep -Eq '^PASS +//:check .* remote$' ../cold.log
+            grep -Eq '^PASS +//:check \(remote cache\)$' ../warm.log
+            grep -Fq '0 ran, 1 cached; 1 test: 1 passed; 2 remote' ../warm.log
+            printf 'execution=build,test\ncache=hit\n' >> "$NOTHING_OUTPUT"

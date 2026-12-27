@@ -1,0 +1,35 @@
+# A single client submits the graph. Only the client needs Git.
+kind: Workflow
+name: ci-remote
+spec:
+  inputs: {ref: ""}
+  deadline: 30m
+  jobs:
+    verify:
+      placement: {nodes: {name: build1}}
+      retries: 0
+      run:
+        user: ev-client
+        env:
+          REF: "${inputs.ref}"
+          REPO: /srv/git/app.git
+          GIT_ALLOW_PROTOCOL: file
+          EVERYTHING_REMOTE_CA: /var/lib/ev-build/server.pem
+          EVERYTHING_REMOTE_CERT: /var/lib/ev-build/client.pem
+          EVERYTHING_REMOTE_KEY: /var/lib/ev-build/client.key
+        exec: sh -eu -c
+        args:
+          - |
+            case "$REF" in ''|*[!0-9a-f]*) exit 1;; esac
+            case "$${#REF}" in 40|64) ;; *) exit 1;; esac
+            umask 077
+            export HOME="$NOTHING_DIR" EVERYTHING_CACHE="$NOTHING_DIR/cache"
+            git clone --no-local --no-checkout --no-tags --single-branch -b main "$REPO" src
+            cd src
+            test "$(git rev-parse --verify "$REF^{commit}")" = "$REF"
+            git merge-base --is-ancestor "$REF" refs/remotes/origin/main
+            git checkout --detach "$REF"
+            test "$(git rev-parse HEAD)" = "$REF"
+            /usr/local/bin/everything build -remote-exec grpcs://192.168.10.10:8980 //:app
+            /usr/local/bin/everything test -remote-exec grpcs://192.168.10.10:8980 //...
+            printf 'commit=%s\n' "$REF" >> "$NOTHING_OUTPUT"

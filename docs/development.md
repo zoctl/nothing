@@ -31,7 +31,11 @@ back by digest. Run as a non-root user. It executes the generated launch
 command against the retrieved package in a temporary directory and tests
 both approvals with simulated HTTPS. No release node serves traffic. It
 previews GitHub statuses for passing and failing commits without contacting GitHub.
-The [two-worker fixture](ci-distributed.md) also checks that a failing
+`TestRemoteBuildServices` checks the TLS and placement settings and
+`TestRemoteBuildWorkflow` uses a fake client with real Git to check revision
+selection and failure propagation. For real action placement and cache hits,
+run [ci-remote-check](ci-distributed.md) against the deployed Services.
+The [two-worker fixture](ci-distributed.md#independent-jobs-without-a-server) also checks that a failing
 `everything test` blocks the join even when `everything build` succeeds.
 
 ```sh

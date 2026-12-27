@@ -284,8 +284,8 @@ nothing run build -i ref="$(git -C app rev-parse HEAD)" -f  # app is a checkout 
   repository's root and take its files from the build outputs, for
   example `from: .everything/out/app`. Use a package OS and architecture
   that match the outputs.
-- To split independent build and test jobs across workers instead, see
-  [the distributed example](ci-distributed.md).
+- To run an executor, two sandboxed workers and a shared cache as Services,
+  or split independent jobs without a server, see [distributed builds](ci-distributed.md).
 - `EVERYTHING_CACHE` keeps action results, toolchains and module caches
   across checkouts on that node. For distributed builds, add
   `EVERYTHING_REMOTE_EXEC: grpcs://build.example.com:443` and
