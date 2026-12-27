@@ -488,10 +488,14 @@ application data. Check health and traffic after the change.
 
 ## Make changes
 
-Create or edit one Service, Job, Workflow, Schedule, Route, Config or Pool
-as JSON or YAML. Preview runs a dry apply. Apply checks the generation
-again. If someone else changed the spec, reopen the editor. Delete
-requires typing the name.
+On a Service, Job, Workflow, Schedule, Route, Pool, Repository or Config list
+or detail page, Create starts with a JSON example of that kind. Other pages
+start with a Service. The example Pool has `max: 0` and the example
+Schedule starts suspended.
+
+Create or edit one object as JSON or YAML. Preview runs a dry apply. Apply
+checks the generation again. If someone else changed the spec, reopen the
+editor. Delete requires typing the name.
 Changes are live, not edits to files in source control. A failed write
 isn't replayed on another server. Inspect the result before retrying.
 

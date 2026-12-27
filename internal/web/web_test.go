@@ -207,7 +207,7 @@ func TestUpgradeState(t *testing.T) {
 	}
 }
 
-func testViews(t *testing.T, checks string) {
+func testViews(t *testing.T, checks string) []byte {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -224,9 +224,11 @@ const fetch = () => new Promise(() => {}), setInterval = () => {};
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(setup + string(app) + checks)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
+	return out
 }
 
 func TestIncidentSamplesAcrossTopFailures(t *testing.T) {
@@ -612,6 +614,36 @@ func TestIdleStream(t *testing.T) {
 		t.Fatal(err, w.Body)
 	}
 }
+
+func TestCreateExamples(t *testing.T) {
+	out := testViews(t, `
+const assert = require("node:assert/strict");
+const examples = {};
+for (const kind of kinds) {
+  examples[kind] = exampleObject(kind);
+  assert.deepEqual(exampleObject(kind + "/existing"), examples[kind]);
+}
+for (const path of ["", "Topology/Job/demo", "Node", "Instance", "Run", "Secret", "constructor"])
+  assert.deepEqual(exampleObject(path), examples.Service);
+console.log(JSON.stringify(examples));
+`)
+	var examples map[string]json.RawMessage
+	if err := json.Unmarshal(out, &examples); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range spec.Applied {
+		if kind == spec.KindSecret {
+			continue
+		}
+		_, _, body, err := (change{Action: "preview", Document: string(examples[kind])}).request()
+		if err != nil {
+			t.Errorf("%s example: %v", kind, err)
+		} else if got := body.(*spec.Object).Kind; got != kind {
+			t.Errorf("%s example creates a %s", kind, got)
+		}
+	}
+}
+
 func TestEditorRoundTrip(t *testing.T) {
 	const doc = `{"kind":"Service","name":"demo","labels":{"group":"blue"},"spec":{"replicas":0,"run":{"exec":"/bin/example"}}}`
 	_, _, body, err := (change{Action: "preview", Document: doc}).request()

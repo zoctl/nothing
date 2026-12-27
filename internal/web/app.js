@@ -19,16 +19,39 @@ const kinds = [
     "Config",
     "Secret",
   ],
-  editable = [
-    "Service",
-    "Job",
-    "Workflow",
-    "Schedule",
-    "Route",
-    "Pool",
-    "Repository",
-    "Config",
-  ];
+  exampleSpecs = {
+    Service: { replicas: 0, run: { exec: "/bin/example" } },
+    Job: { run: { exec: "echo hello" } },
+    Workflow: {
+      jobs: {
+        first: { run: { exec: "echo first" } },
+        second: { needs: ["first"], run: { exec: "echo second" } },
+      },
+    },
+    Schedule: {
+      cron: "0 9 * * *",
+      zone: "UTC",
+      suspend: true,
+      job: { run: { exec: "echo hello" } },
+    },
+    Route: { host: "app.example.com", service: "example" },
+    Pool: {
+      labels: { pool: "example" },
+      min: 0,
+      max: 0,
+      node: { arch: "amd64", cpu: 2000, memory: 4096 },
+      aws: { region: "us-east-1", group: "example-workers", secret: "example-scaler" },
+    },
+    Repository: {
+      url: "https://example.com/deploy.git",
+      branch: "main",
+      path: "manifests",
+      interval: "1m",
+      mode: "report",
+    },
+    Config: { data: { greeting: "hello" } },
+  },
+  editable = (kind) => Object.hasOwn(exampleSpecs, kind);
 const date = (s) => (s ? new Date(s).toLocaleString() : "not set"),
   bytes = (n) =>
     n == null
@@ -602,7 +625,7 @@ function detail(o) {
       btn("rerun", "Rerun");
   const compare = gitManaged(o) && state.gitset === o.labels.gitset;
   const propose = compare && state.gitPR;
-  if (editable.includes(k) && !o.owner) {
+  if (editable(k) && !o.owner) {
     if (!propose) actions += btn("edit", "Edit");
     actions += btn("history", deployment(o) ? "Deployment timeline" : "Revisions");
     if (!propose) actions += btn("delete", "Delete", "bad");
@@ -1065,14 +1088,15 @@ function ready(title, request) {
     refresh();
   });
 }
+function exampleObject(path) {
+  const section = path.split("/")[0],
+    kind = editable(section) ? section : "Service";
+  return { kind, name: "example", spec: exampleSpecs[kind] };
+}
 function editor(o) {
   const original = o
     ? { kind: o.kind, name: o.name, labels: o.labels, spec: o.spec }
-    : {
-        kind: "Service",
-        name: "example",
-        spec: { replicas: 0, run: { exec: "/bin/example" } },
-      };
+    : exampleObject(route());
   modal(
     o ? "Edit " + ref(o) : "Create an object",
     '<p>One YAML or JSON document. Preview before applying. Use Secret references for credentials.</p><textarea aria-label="Object" spellcheck="false"></textarea>',

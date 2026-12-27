@@ -13,8 +13,9 @@ The drift tests use Git 2.45 or newer (`--no-lazy-fetch`).
 To check the [console](web.md) in headless Chrome or Chromium, set
 `NOTHING_TEST_CHROME` to the executable. The test uses fresh profiles,
 wide and narrow windows, a local page and synthetic responses. It checks
-navigation, reports, filters, the incident timeline and draft PR submission,
-not the HTTPS proxy, sign-in, GitHub or live changes.
+navigation, the Pool and Job examples in Create, reports, filters, the
+incident timeline and draft PR submission, not the HTTPS proxy, sign-in,
+GitHub or live changes.
 
 ```sh
 NOTHING_TEST_CHROME=chromium go test -race ./internal/web -run '^TestBrowser$' -count=1

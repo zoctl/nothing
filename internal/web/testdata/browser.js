@@ -116,6 +116,12 @@
     await click("#fields button.primary");
     await expect("#impact", "Quorum lost");
     await close();
+    for (const kind of ["Pool", "Job"]) {
+      await click(`nav a[href="#${kind}"]`);
+      await click("#new");
+      if (JSON.parse(el("#fields textarea").value).kind !== kind) throw Error("Create " + kind);
+      await close();
+    }
     await click('nav a[href="#Maintenance"]');
     await expect("#view", "Supervisor: v1");
     await click('a[href="#Node/a"]');
