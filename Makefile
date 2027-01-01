@@ -4,8 +4,7 @@
 BINDIR ?= $(HOME)/.local/bin
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
-# The agent needs Unix (process groups, signals); macOS builds are for
-# the CLI and for tests.
+# The agent uses Unix process groups and signals on Linux and macOS.
 PLATFORMS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 linux/arm
 # What `package` puts in the zgap bundle, and the bundle's architecture.
 ARCH ?= arm64

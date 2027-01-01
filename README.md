@@ -52,7 +52,7 @@ Where there's no binary it builds the same tag with Go. The checksums
 come from the same release, so they catch a bad download, not a
 tampered release. For signed build attestations see [release
 provenance](docs/development.md#release-provenance). The agent runs on
-Linux; on macOS the binary is the CLI.
+Linux and macOS. The zgap packages target Linux.
 
 ## Start a cluster
 
@@ -67,8 +67,10 @@ zgap deploy nothing-0.2.0-linux-arm64.zgap --sudo --target admin@10.0.0.11 \
   --set TOKEN="$(cat token)"
 ```
 
-The same on the other two, with their own `NAME` and `ADVERTISE`. Then,
-from anywhere that reaches one:
+Repeat on the other two nodes with their own `NAME` and `ADVERTISE`.
+In `examples/web.yaml`, replace the example URL with a release binary for
+your nodes that accepts `-listen` and serves `/healthz`. Set the database
+URL and route for your app. Then, from anywhere that reaches a server:
 
 ```sh
 export NOTHING_ADDR=http://10.0.0.11:4650 NOTHING_TOKEN="$(cat token)"

@@ -20,6 +20,7 @@ spec:
     user: nobody
     fetch:
       - url: https://example.com/web-linux-arm64
+        as: web
   env:
     DATABASE_URL: ${secret.web.databaseURL}
   ready: {http: /healthz, every: 10s, timeout: 2s}
